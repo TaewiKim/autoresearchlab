@@ -19,7 +19,10 @@ function fixture(t) {
   const state = path.join(cwd, ".research-lab", "state");
   fs.mkdirSync(state, { recursive: true });
   const write = (kind, value) => fs.writeFileSync(path.join(state, `${cycleId}-${kind}.json`), JSON.stringify(value));
-  write("lab-director-hypothesis", { status: "withdrawn", selected_hypothesis: null });
+  // No recorded status: a withdrawn lead leaves the conclusion unscored
+  // (conclusion_review_withdrawn_lead.test.js), so these disposition checks
+  // run on a lead whose identity is simply missing.
+  write("lab-director-hypothesis", { selected_hypothesis: null });
   const gate = {
     gatekeeper_review_status: "parsed", score: 25, gate_passed: false,
     rubric: [{ name: "novelty", score: 20 }, { name: "reproducibility", score: 35 }],

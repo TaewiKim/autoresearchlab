@@ -8,6 +8,125 @@ const assert = require("node:assert/strict");
 
 const { ensureDir, readJson, writeJson } = require("../src/shared/json");
 const { buildGateReview } = require("../src/reporting/gate_review");
+const { pipelineHealthFindings } = require("../src/orchestrator/pipeline_health");
+const { historyPath, readReviewHistory } = require("../src/reporting/review_history");
+
+test("candidate reviews and repeated withdrawals leave the independent gate unscored", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-11-27: Gatekeepers 2231,
+  // 2233, 2235 and 2238 reviewed candidates while no lead was selected.
+  // The shared gate writer published 18, 39, 29 and 20, each reset to 0 by
+  // the next Director projecting the same withdrawal over Runner 868.
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "researchlab-withdrawn-gate-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  const cycleId = "cycle-a-20260919";
+  const rubrics = ["novelty", "technical_quality", "reproducibility", "clarity", "impact"];
+  const at = (time) => new Date(`2026-11-27T${time}Z`);
+  const measured = [
+    [2231, "challenge", [49, 42, 0, 0, 0], "09:20:40.111", "09:21:37.777", 18, 2249, "09:26:19.085", "09:27:12.315"],
+    [2233, "approve", [72, 61, 0, 0, 64], "11:30:03.221", "11:31:00.260", 39, 2262, "11:34:55.528", "11:35:48.566"],
+    [2235, "challenge", [66, 47, 34, 0, 0], "13:55:54.224", "13:56:46.198", 29, 2277, "14:00:09.135", "14:01:16.444"],
+    [2238, "challenge", [60, 0, 0, 0, 40], "17:21:20.078", "17:22:18.190", 20, 2291, "17:25:25.931", "17:26:21.183"],
+  ];
+  const laneId = "followup-runner-868";
+  const evidenceRevision = { analysis_contract_id: null, validation_lane_id: laneId };
+  const history = { root, cycleId, kind: "gate-review" };
+  const file = historyPath(root, cycleId, history.kind);
+  const finding = () => pipelineHealthFindings({ cwd, cycleId, now: +at("17:52:06.532") })
+    .find((item) => item.subtype === "gate_oscillation");
+  const measuredRow = (time, score, scores) => ({
+    ts: at(time).toISOString(), kind: history.kind, score, subject: null, evidence_revision: evidenceRevision,
+    rubric: Object.fromEntries(rubrics.map((name, i) => [name, scores[i]])),
+  });
+  ensureDir(path.dirname(file));
+  fs.writeFileSync(file, measured.flatMap(([, , scores, , reviewedAt, score, , , resetAt]) => [
+    measuredRow(reviewedAt, score, scores),
+    measuredRow(resetAt, 0, [0, 0, 0, 0, 0]),
+  ]).map((row) => JSON.stringify(row)).join("\n") + "\n");
+  assert.equal(finding()?.signature, "pipeline_health:gate_oscillation:e3b0c44298fc1c14");
+  assert.match(finding().detail, /11:35=0, 14:01=0, 17:26=0.*5 distinct states/);
+  fs.unlinkSync(file);
+
+  const writeAt = (filePath, value, time) => {
+    writeJson(filePath, value);
+    fs.utimesSync(filePath, time, time);
+  };
+  const leadPath = path.join(root, "state", `${cycleId}-lab-director-hypothesis.json`);
+  const withdraw = (director, time) => writeAt(leadPath, {
+    status: "withdrawn", selected_hypothesis: null, requery_decision: "restart",
+    generated_by: `followup-lab-director-${director}`,
+  }, at(time));
+  const runnerPath = path.join(root, "lanes", cycleId, laneId, "result.json");
+  writeAt(runnerPath, {
+    status: "completed",
+    validation_summary: { overall_status: "passed", checks_passed: 2, blueprints_passed: 1 },
+  }, new Date("2026-11-25T06:21:10.910Z"));
+  const researcherView = { summary: {
+    objective: "Robot imitation coverage",
+    primary_evidence: { lane_id: laneId, source_result_path: runnerPath },
+  } };
+  const conclusionReview = { review: {
+    mode: "nudge", conclusion_gate_passed: false, conclusion_score: 79,
+    design_ceiling_rubrics: ["technical_quality", "reproducibility", "impact"],
+    conclusion_rubric: rubrics.map((name, i) => ({ name, score: [100, 68, 66, 86, 77][i] })),
+  } };
+  const build = () => buildGateReview({ cwd, cycleId, researcherView, conclusionReview }).review;
+  const blocker = "Technical quality: too few explicit falsification tests are attached to hypotheses";
+  const writeReview = (lane, action, plannerMetadata, result, time) => {
+    const dir = path.join(root, "lanes", cycleId, `followup-gatekeeper-${lane}`);
+    writeJson(path.join(dir, "role-plan.json"), { role: "gatekeeper", action_type: action, planner_metadata: plannerMetadata });
+    writeJson(path.join(dir, "final-status.json"), { status: "completed" });
+    writeAt(path.join(dir, "result.json"), { extracted_json: result }, at(time));
+  };
+  const advisoryPlan = {
+    target_rubric: "novelty", gate_review_lead_key: null, latest_validation_lane_id: null,
+    current_lead_under_review: { status: "withdrawn", primary_family: null },
+  };
+  const candidateReview = (verdict, scores) => ({
+    verdict, reviewer_focus_rubric: "novelty",
+    rubric: rubrics.map((name, i) => ({ name, score: scores[i], applicable: scores[i] > 0,
+      reasons: scores[i] > 0 ? ["Candidate evidence"] : [] })),
+    blocker_adjudications: [{ blocker, decision: "superseded" }],
+  });
+  withdraw(2247, "09:10:04.524");
+  t.mock.timers.enable({ apis: ["Date"], now: at(measured[0][4]) });
+  const reviews = [];
+  for (const [lane, verdict, scores, resultAt, reviewedAt, , director, projectedAt, resetAt] of measured) {
+    writeReview(lane, "novelty_followup", advisoryPlan, candidateReview(verdict, scores), resultAt);
+    t.mock.timers.setTime(+at(reviewedAt));
+    reviews.push(build());
+    t.mock.timers.setTime(+at(resetAt));
+    withdraw(director, projectedAt);
+    reviews.push(build());
+  }
+  const rows = readReviewHistory(history);
+  assert.equal(finding(), undefined, `replayed gate scores: ${JSON.stringify(rows.map((row) => row.score))}`);
+  assert.deepEqual([...new Set(rows.map((row) => row.score))], [null]);
+  assert.ok(rows.every((row) => row.subject === null && row.evidence_revision.validation_lane_id === laneId));
+  assert.ok(reviews.every((review) => !review.gate_passed && review.gatekeeper_review_status === "deferred"
+    && review.rubric.length === 0 && review.gatekeeper_pending_rubrics.length === 0));
+  assert.ok(reviews[0].gate_blocker_adjudications.some((item) => item.blocker === blocker));
+
+  // A candidate review that finishes after a successor is selected still
+  // cannot supply that lead's rubric. A review of the successor can.
+  const successor = { statement: "Does coverage explain robot imitation performance across policy classes?" };
+  writeAt(leadPath, { status: "selected", selected_hypothesis: successor }, at("17:31:00.000"));
+  writeReview(2239, "novelty_followup", advisoryPlan, candidateReview("approve", [100, 100, 100, 100, 100]), "17:32:00.000");
+  t.mock.timers.setTime(+at("17:33:00.000"));
+  const selected = build();
+  assert.equal(selected.gatekeeper_review_lane_id, null);
+  assert.equal(selected.gatekeeper_review_status, "missing");
+  assert.deepEqual(selected.gatekeeper_review_status_by_rubric, []);
+  writeReview(2240, "independent_gate_review_followup", {
+    target_rubric: "novelty", gate_review_lead_key: selected.current_hypothesis_identity.lead_key,
+  }, { verdict: "reject", reviewer_focus_rubric: "novelty",
+    rubric: [{ name: "novelty", score: 35, reasons: ["Reviewed the selected lead"] }] }, "17:34:00.000");
+  t.mock.timers.setTime(+at("17:35:00.000"));
+  const reviewed = build();
+  assert.equal(reviewed.gatekeeper_review_lane_id, "followup-gatekeeper-2240");
+  assert.equal(reviewed.rubric.find((item) => item.name === "novelty").score, 35);
+  assert.equal(reviewed.gate_passed, false);
+});
 
 test("deferred gate review keeps staged conclusion score instead of zeroing pending gate rubrics", () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "researchlab-gate-deferred-score-"));

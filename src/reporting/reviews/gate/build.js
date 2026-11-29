@@ -38,6 +38,7 @@ const {
 const {
   aggregateGatekeeperReviews,
   collectParsedGatekeeperReviews,
+  wasBriefedDuringWithdrawal,
 } = require("./gatekeeper_reviews");
 const {
   externalValidationGateReview,
@@ -256,6 +257,7 @@ function buildGateReview({
   const combinedCandidates = [...gatekeeperCandidates, ...falsifierCandidates];
   const gatekeeperCollection = collectParsedGatekeeperReviews(combinedCandidates);
   const currentIdentity = currentHypothesisIdentity({ root, cycleId, summary });
+  const gateReviewDeferred = currentIdentity.withdrawn || !conclusionReadyForGate;
   const progressSignals = gateProgressSignals(summary, { root, cycleId });
   const scientificValueGate = scientificValueGateReview({
     summary,
@@ -288,20 +290,27 @@ function buildGateReview({
         }
       : item,
   );
+  // MEASURED ON cycle-a-20260919, 2026-11-27: candidate reviews
+  // scored 18, 39, 29 and 20 with no selected lead. Each Director restatement
+  // of the withdrawal advanced the file mtime and reset the gate to zero.
+  // A withdrawn lead has no gate to score. Explicit blocker decisions and
+  // restart recommendations can still inform the Director's next decision.
   const aggregateReviewBase = aggregateGatekeeperReviews({
     parsedReviews: filteredGatekeeperCollection.activeReviews,
     expectedRubrics,
   });
-  const aggregateReview = maybeApplyStagedGateFallback({
-    aggregateReview: aggregateReviewBase,
-    expectedRubrics,
-    filteredGatekeeperCollection,
-    progressSignals,
-    conclusion,
-    approval,
-    conclusionReadyForGate,
-    scientificValueGate,
-  });
+  const aggregateReview = currentIdentity.withdrawn
+    ? { ...aggregateReviewBase, verdict: "", pendingRubrics: [], reviews: [], rubric: [] }
+    : maybeApplyStagedGateFallback({
+        aggregateReview: aggregateReviewBase,
+        expectedRubrics,
+        filteredGatekeeperCollection,
+        progressSignals,
+        conclusion,
+        approval,
+        conclusionReadyForGate,
+        scientificValueGate,
+      });
   // A pass is confirmed by a second review of the same evidence. Owner decision
   // 2026-10-30, after a round that passed at 81 was a reject at 77 seven minutes
   // later: only a gate that would otherwise pass asks, so the extra reviews are
@@ -309,14 +318,14 @@ function buildGateReview({
   // about are held pending, which is also what releases the re-review hold on
   // 'nothing new since the last round' (dependency_gates, gate_review_has_nothing_new).
   const confirmationRubrics =
-    conclusionReadyForGate && aggregateReview.verdict === "approve"
+    !gateReviewDeferred && aggregateReview.verdict === "approve"
       ? uniqueStrings(aggregateReview.unconfirmedRubrics || [])
       : [];
   aggregateReview.confirmationRubrics = confirmationRubrics;
   // MEASURED ON cycle-a-20260919, 2026-10-04: five unstamped reviews
   // of retired leads occupied focused rubrics after a lead replacement. Once a
   // correctly bound review arrives, re-request each still-unbound rubric once.
-  const gatekeeperPendingRubrics = conclusionReadyForGate
+  const gatekeeperPendingRubrics = !gateReviewDeferred
     ? uniqueStrings([
         ...(aggregateReview.pendingRubrics || []),
         ...confirmationRubrics,
@@ -405,9 +414,9 @@ function buildGateReview({
   const stagedReviewRubric =
     (Array.isArray(conclusion?.conclusion_rubric) ? conclusion.conclusion_rubric : []) ||
     (Array.isArray(approval?.approval_rubric) ? approval.approval_rubric : []);
-  const rawReviewRubric = !conclusionReadyForGate
-    ? stagedReviewRubric
-    : aggregateReview.rubric.length > 0
+  const rawReviewRubric = currentIdentity.withdrawn
+    ? []
+    : conclusionReadyForGate && aggregateReview.rubric.length > 0
       ? aggregateReview.rubric
       : stagedReviewRubric;
   const reviewRubricResolution = applyPromotionArtifactResolutions({
@@ -707,18 +716,15 @@ function buildGateReview({
         JSON.stringify(item.lab_director_blocker_review_requests || [])
     ) === index,
   ).map(withImpactFirstActionMandate);
-  const baseGatePassed =
-    conclusionReadyForGate;
   const gatePassed =
-    !currentIdentity.withdrawn &&
+    !gateReviewDeferred &&
     aggregateReview.verdict === "approve" &&
     gatekeeperPendingRubrics.length === 0 &&
     scientificValueGate.required_for_gate !== true &&
     externalValidationReview.required_for_gate !== true &&
     openSourceAgentReview.required_for_gate !== true &&
-    !searchAgentContractPending &&
-    baseGatePassed;
-  const mode = !conclusionReadyForGate
+    !searchAgentContractPending;
+  const mode = gateReviewDeferred
     ? "defer"
     : scientificValueGate.required_for_gate === true
       ? "reject"
@@ -751,7 +757,9 @@ function buildGateReview({
     ...(openSourceAgentReview.blocker ? [openSourceAgentReview.blocker] : []),
     ...(searchAgentContractBlocker ? [searchAgentContractBlocker] : []),
     ...(mode === "reject" ? ["independent gate review rejected the current lead package"] : []),
-    ...(mode === "defer" ? ["gate review deferred until conclusion review becomes eligible"] : []),
+    ...(currentIdentity.withdrawn
+      ? ["gate review deferred until the LabDirector selects a successor"]
+      : mode === "defer" ? ["gate review deferred until conclusion review becomes eligible"] : []),
   ]);
   const rawBlockerResolution = applyPromotionArtifactResolutions({
     rubric: [],
@@ -838,19 +846,17 @@ function buildGateReview({
     },
     lab_director_response_normalized: labDirectorResponse || null,
     lab_director_response: labDirectorResponse?.raw || null,
-    gatekeeper_review_status: !conclusionReadyForGate
+    gatekeeper_review_status: gateReviewDeferred
         ? "deferred"
         : gatekeeperPendingRubrics.length === 0 && aggregateReview.reviews.length === expectedRubrics.length
         ? "parsed"
         : aggregateReview.reviews.length > 0
           ? "partial"
-          : gatekeeperCandidates.length > 0
+          : gatekeeperCandidates.some((candidate) => !wasBriefedDuringWithdrawal(candidate))
             ? filteredGatekeeperCollection.supersededReviews.length > 0
               ? "superseded"
               : "parse_failed"
-            : !conclusionReadyForGate
-              ? "deferred"
-              : "missing",
+            : "missing",
     gatekeeper_review_lane_id: aggregateReview.reviews.length > 0 ? aggregateReview.reviews[0].lane_id : null,
     gatekeeper_review_source_action_match: aggregateReview.reviews.length > 0 ? aggregateReview.reviews[0].source_action_match : null,
     gatekeeper_expected_rubrics: expectedRubrics,

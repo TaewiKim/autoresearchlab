@@ -109,6 +109,10 @@ function normalizeBlockerAdjudications(values) {
     : [];
 }
 
+function wasBriefedDuringWithdrawal(candidate) {
+  return candidate?.rolePlan?.planner_metadata?.current_lead_under_review?.status === "withdrawn";
+}
+
 function collectParsedGatekeeperReviews(candidates) {
   const parsedReviews = [];
   const statusByRubric = new Map();
@@ -123,7 +127,8 @@ function collectParsedGatekeeperReviews(candidates) {
   for (const candidate of Array.isArray(candidates) ? candidates : []) {
     const targetRubric = String(candidate?.target_rubric || "").trim();
     const parsed = parseGatekeeperLaneOutput(candidate);
-    if (targetRubric && !statusByRubric.has(targetRubric)) {
+    const briefedWhileWithdrawn = wasBriefedDuringWithdrawal(candidate);
+    if (!briefedWhileWithdrawn && targetRubric && !statusByRubric.has(targetRubric)) {
       setRubricStatus(targetRubric, {
         rubric: targetRubric,
         lane_id: candidate.laneId,
@@ -152,11 +157,13 @@ function collectParsedGatekeeperReviews(candidates) {
         null,
       briefed_primary_family:
         candidate?.rolePlan?.planner_metadata?.current_lead_under_review?.primary_family || null,
+      briefed_while_withdrawn: briefedWhileWithdrawn,
       briefed_validation_lane_id:
         candidate?.rolePlan?.planner_metadata?.latest_validation_lane_id || null,
       briefed_analysis_contract_id:
         candidate?.rolePlan?.planner_metadata?.latest_validation_summary?.analysis_contract_validation?.contract_id || null,
     });
+    if (briefedWhileWithdrawn) continue;
     setRubricStatus(focusRubric, {
       rubric: focusRubric,
       lane_id: candidate.laneId,
@@ -244,7 +251,11 @@ function aggregateGatekeeperReviews({ parsedReviews, expectedRubrics }) {
     .map((review, index) => ({ review, index }))
     .sort((a, b) => Number(b.review.source_mtime || 0) - Number(a.review.source_mtime || 0) || a.index - b.index)
     .map((entry) => entry.review);
-  for (const review of orderedReviews) {
+  // MEASURED ON cycle-a-20260919, 2026-11-27: novelty follow-ups
+  // carried a withdrawn lead in their plans. Their rubric scores describe
+  // candidates and cannot score a claim even if they finish after selection.
+  const scoresClaim = (review) => !review.briefed_while_withdrawn;
+  for (const review of orderedReviews.filter(scoresClaim)) {
     if (!reviewsByFocus.has(review.focus_rubric)) reviewsByFocus.set(review.focus_rubric, []);
     reviewsByFocus.get(review.focus_rubric).push(review);
   }
@@ -256,7 +267,7 @@ function aggregateGatekeeperReviews({ parsedReviews, expectedRubrics }) {
     // another, so there is nothing to confirm them against.
     if (evidenceKey(reviews[0]) !== null && samples.length < MIN_CONFIRMING_REVIEWS) unconfirmedRubrics.push(focus);
   }
-  for (const review of parsedReviews || []) {
+  for (const review of (parsedReviews || []).filter(scoresClaim)) {
     for (const item of Array.isArray(review.rubric) ? review.rubric : []) {
       const name = String(item?.name || "").trim();
       if (!name || item?.applicable === false || !Number.isFinite(Number(item?.score))) continue;
@@ -501,6 +512,7 @@ function parseGatekeeperLaneOutput(candidate) {
 }
 
 module.exports = {
+  wasBriefedDuringWithdrawal,
 
   aggregateGatekeeperReviews,
 

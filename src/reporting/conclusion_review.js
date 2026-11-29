@@ -560,6 +560,41 @@ function averageApplicableRubricScore(rubric) {
   return Math.round(applicable.reduce((sum, item) => sum + Number(item.score), 0) / applicable.length);
 }
 
+function leadIsWithdrawn(root, cycleId, fs) {
+  try {
+    const lead = JSON.parse(fs.readFileSync(path.join(root, "state", `${cycleId}-lab-director-hypothesis.json`), "utf8"));
+    return lead?.status === "withdrawn";
+  } catch {
+    return false;
+  }
+}
+
+function successorDecisionAction(summary) {
+  const derivableCandidates = Array.isArray(summary?.derivable_hypothesis_candidates)
+    ? summary.derivable_hypothesis_candidates
+    : [];
+  const openValidationGaps = Array.isArray(summary?.open_validation_gaps) ? summary.open_validation_gaps : [];
+  return {
+    type: "lab_director_requery_followup",
+    priority: "high",
+    preferred_role: "lab-director",
+    target_rubric: "hypothesis_strategy",
+    target_score: null,
+    current_score: null,
+    lead_status: "withdrawn",
+    blocker_reasons: [],
+    candidate_count: derivableCandidates.length,
+    candidate_hypotheses: compactHypotheses(derivableCandidates, 5),
+    open_validation_gaps: compactValidationGaps(openValidationGaps, 5),
+    challenge_questions: [
+      "Which successor, if any, does the evidence now support selecting?",
+      "If none qualifies yet, what is the next piece of work that would qualify one, and which role should run it?",
+    ],
+    description:
+      "The lead is withdrawn, so there is no conclusion or gate score to raise. Decide the successor: select one when the evidence supports it, or order the work that would qualify one.",
+  };
+}
+
 function buildConclusionReview({ cwd = process.cwd(), cycleId, researcherView, fs = require("fs") }) {
   const root = runtimeRoot(cwd);
   const summary = researcherView?.summary || researcherView || {};
@@ -641,6 +676,53 @@ function buildConclusionReview({ cwd = process.cwd(), cycleId, researcherView, f
     });
     appendReviewOnce({ root, cycleId, slot: "conclusion_review:waiting", review, dialogueEventType: "labdirector_conclusion_review", fsImpl: fs });
 
+    return { reviewPath, review };
+  }
+
+  // MEASURED ON cycle-a-20260919, 2026-11-28/29: with the lead
+  // withdrawn since 11-25 this review still read "approval-ready, 79" from the
+  // retired lead's rubric and recommended seven score-driven routes (targets 80
+  // and 95). Directors 2300-2341 spent 26 hours auditing those routes and
+  // waiting for an operator to confirm them, and opened no other lane. A
+  // withdrawn lead has no conclusion to score: keep the historical values for
+  // audit and ask the Director only for the successor decision.
+  if (leadIsWithdrawn(root, cycleId, fs)) {
+    const review = {
+      ts: new Date().toISOString(),
+      cycle_id: cycleId,
+      type: "conclusion_review",
+      mode: "wait",
+      exploratory_score: null,
+      conclusion_score: null,
+      conclusion_band: "inapplicable-no-lead",
+      conclusion_blockers: [],
+      conclusion_rubric: rubric.map((item) => ({ ...item, applicable: false })),
+      raw_conclusion_score: rawScore,
+      raw_conclusion_blockers: rawBlockers,
+      raw_conclusion_rubric: rawRubric,
+      historical_conclusion_score: score,
+      evidence_readiness: evidenceReadiness,
+      all_rubrics_approved: false,
+      exploratory_gate_passed: false,
+      conclusion_gate_passed: false,
+      recommended_followup_actions: [successorDecisionAction(summary)],
+      researcher_view_path: researcherView?.jsonPath || null,
+      report_path: summary.source_paths?.report || null,
+      objective: summary.objective || null,
+    };
+    recordReviewSnapshot({ root, cycleId, kind: "conclusion-review", review });
+    review.current_hypothesis_identity = selectedLeadReviewIdentity(root, cycleId, summary);
+    writeJson(reviewPath, review);
+    writeJson(legacyPath, {
+      ...review,
+      type: "approval_review",
+      approval_readiness_score: null,
+      approval_readiness_band: "inapplicable-no-lead",
+      approval_blockers: [],
+      approval_rubric: review.conclusion_rubric,
+      approval_gate_passed: false,
+    });
+    appendReviewOnce({ root, cycleId, slot: "conclusion_review:withdrawn", review, dialogueEventType: "labdirector_conclusion_review", fsImpl: fs });
     return { reviewPath, review };
   }
 
