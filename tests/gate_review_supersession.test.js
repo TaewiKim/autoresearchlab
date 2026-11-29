@@ -102,6 +102,9 @@ test("candidate reviews and repeated withdrawals leave the independent gate unsc
   const rows = readReviewHistory(history);
   assert.equal(finding(), undefined, `replayed gate scores: ${JSON.stringify(rows.map((row) => row.score))}`);
   assert.deepEqual([...new Set(rows.map((row) => row.score))], [null]);
+  const promotionRoutes = /^(baseline_confounder_waiver|robustness_display_addendum|competitor_screen|transportability_decision)_followup$/;
+  assert.ok(reviews.every((review) => !(review.recommended_followup_actions || []).some((action) => promotionRoutes.test(action.type))),
+    "a withdrawn lead has no claim to promote");
   assert.ok(rows.every((row) => row.subject === null && row.evidence_revision.validation_lane_id === laneId));
   assert.ok(reviews.every((review) => !review.gate_passed && review.gatekeeper_review_status === "deferred"
     && review.rubric.length === 0 && review.gatekeeper_pending_rubrics.length === 0));

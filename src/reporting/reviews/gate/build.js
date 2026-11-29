@@ -677,11 +677,16 @@ function buildGateReview({
   }));
   followupActionsRaw.push(...(openSourceAgentReview.recommended_actions || []));
   followupActionsRaw.push(...(scientificValueGate.recommended_actions || []));
-  followupActionsRaw.push(...promotionArtifactFollowupActions({
-    promotionArtifacts,
-    score,
-    blockers: challengeQuestions,
-  }));
+  // A withdrawn lead has no claim to promote, so there are no promotion
+  // artifacts to request (2026-11-29: baseline-waiver, robustness, competitor
+  // and transportability routes kept appearing here with the lead withdrawn).
+  if (!currentIdentity.withdrawn) {
+    followupActionsRaw.push(...promotionArtifactFollowupActions({
+      promotionArtifacts,
+      score,
+      blockers: challengeQuestions,
+    }));
+  }
   // FIX-AC (branch-agnostic): apply the pre-gate reporting re-route to EVERY
   // followup action regardless of which branch produced it. The
   // `!conclusionReadyForGate` branch above uses normalizeConclusionFollowupActions
