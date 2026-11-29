@@ -18,6 +18,7 @@ const {
 } = require("./promotion_artifacts");
 const { isReportingStandardRubric, reportingRubricApplies } = require("./reviews/gate/constants");
 const { recordReviewSnapshot } = require("./review_history");
+const { leadIsWithdrawn, successorDecisionAction } = require("./withdrawn_lead");
 const { selectedLeadReviewIdentity } = require("../agents/shared/lead_evidence_match");
 
 // Drop the biomedical reporting-standard rubrics (CONSORT/STROBE) for a non-bio
@@ -653,18 +654,21 @@ function buildApprovalReview({
         ...promotionArtifactFollowupActions({ promotionArtifacts, score: effectiveScore, blockers: effectiveBlockers }),
       ]);
 
+  // A withdrawn lead has nothing to approve: see withdrawn_lead.js.
+  const leadWithdrawn = leadIsWithdrawn(root, cycleId, fs);
   const review = attachUnifiedReviewFields({
     ts: new Date().toISOString(),
     cycle_id: cycleId,
     type: "approval_review",
-    mode,
-    approval_readiness_score: effectiveScore,
-    approval_readiness_band: effectiveBand,
+    mode: leadWithdrawn ? "wait" : mode,
+    approval_readiness_score: leadWithdrawn ? null : effectiveScore,
+    approval_readiness_band: leadWithdrawn ? "inapplicable-no-lead" : effectiveBand,
+    historical_approval_readiness_score: leadWithdrawn ? effectiveScore : undefined,
     heuristic_approval_readiness_score: heuristicScore,
     raw_heuristic_approval_readiness_score: score,
     heuristic_approval_readiness_band: summary.approval_readiness_band || "unknown",
-    approval_blockers: effectiveBlockers,
-    approval_rubric: rubric,
+    approval_blockers: leadWithdrawn ? [] : effectiveBlockers,
+    approval_rubric: leadWithdrawn ? rubric.map((item) => ({ ...item, applicable: false })) : rubric,
     promotion_artifact_resolution: artifactAdjusted.promotion_artifact_resolution,
     gate_blocker_adjudication_resolution: dispositionAdjusted.gate_blocker_adjudication_resolution,
     raw_approval_blockers: rawBlockers,
@@ -692,18 +696,20 @@ function buildApprovalReview({
       : null,
     all_rubrics_approved: allRubricsApproved,
     all_stage_gates_passed: staged ? stagedApproval.allStageGatesPassed : null,
-    approval_gate_passed: approvalGatePassed,
-    recommended_followup_actions: followupActions,
+    approval_gate_passed: leadWithdrawn ? false : approvalGatePassed,
+    recommended_followup_actions: leadWithdrawn ? [successorDecisionAction(summary)] : followupActions,
     researcher_view_path: researcherView.jsonPath,
     report_path: summary.source_paths?.report || null,
     objective: summary.objective || null,
   }, {
-    score: effectiveScore,
-    pass: approvalGatePassed,
-    blockers: effectiveBlockers,
-    recommendedActions: followupActions,
-    decisionMode: approvalGatePassed ? "approved" : mode === "nudge" ? "refine" : mode,
-    decisionReason: approvalGatePassed
+    score: leadWithdrawn ? null : effectiveScore,
+    pass: leadWithdrawn ? false : approvalGatePassed,
+    blockers: leadWithdrawn ? [] : effectiveBlockers,
+    recommendedActions: leadWithdrawn ? [successorDecisionAction(summary)] : followupActions,
+    decisionMode: leadWithdrawn ? "wait" : approvalGatePassed ? "approved" : mode === "nudge" ? "refine" : mode,
+    decisionReason: leadWithdrawn
+      ? "the lead is withdrawn: nothing to approve until a successor is selected"
+      : approvalGatePassed
       ? "approval gate passed"
       : stagedApproval?.decisionReason || effectiveBlockers[0] || "approval rubric blockers remain",
   });

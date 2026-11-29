@@ -62,3 +62,19 @@ test("a selected lead is scored as before", () => {
   assert.notEqual(r.conclusion_band, "inapplicable-no-lead");
   assert.ok(r.recommended_followup_actions.some((a) => a.type === "hypothesis_regeneration_followup"));
 });
+
+// The approval review is written separately and the gate reads both: on
+// 2026-11-29 it still wrote "approval-ready, 80" with nine routes after the
+// conclusion review had gone quiet.
+test("a withdrawn lead leaves the approval review unscored too", () => {
+  const { buildApprovalReview } = require("../src/reporting/approval_review");
+  const summary = { ...SUMMARY, approval_readiness_score: 80, approval_readiness_band: "approval-ready",
+    approval_rubric: SUMMARY.conclusion_rubric, approval_blockers: SUMMARY.conclusion_blockers };
+  const withdrawn = buildApprovalReview({ cwd: lab("withdrawn"), cycleId: "cyc", researcherView: { summary, jsonPath: null } }).review;
+  assert.equal(withdrawn.approval_readiness_score, null);
+  assert.equal(withdrawn.approval_readiness_band, "inapplicable-no-lead");
+  assert.equal(withdrawn.approval_gate_passed, false);
+  assert.deepEqual(withdrawn.recommended_followup_actions.map((a) => a.type), ["lab_director_requery_followup"]);
+  const selected = buildApprovalReview({ cwd: lab("selected"), cycleId: "cyc", researcherView: { summary, jsonPath: null } }).review;
+  assert.equal(typeof selected.approval_readiness_score, "number");
+});
