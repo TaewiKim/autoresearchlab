@@ -70,6 +70,42 @@ fn claim_id(claim: &str) -> String {
     format!("cm-{}", &crate::labdirector::sota_cards::sha256_hex(normalized.as_bytes())[..8])
 }
 
+/// Phrases that make a commitment wait on an actor or route this lab does not
+/// have. MEASURED ON cycle-a-20260919, 2026-11-25 to 11-30: 25 of 176
+/// commitments in force waited on "the authorized harness operator", an
+/// "authenticated deposit", "revision-bound native refresh receipts" or excluded
+/// "credentialed" rounds (the scholarly keys the operator set). No lane can
+/// satisfy any of them, so directors 2346-2393 issued no work for 48 rounds,
+/// and scouts stripped their API keys to avoid a "credentialed" round.
+const UNMEETABLE_ROUTE_PHRASES: &[&str] = &[
+    "harness operator",
+    "authorized custodian",
+    "authorised custodian",
+    "authorized local destination",
+    "authorized local intake",
+    "authorized dispatch",
+    "authorized recipient",
+    "authenticated deposit",
+    "authenticated local receipt",
+    "authenticated local kit",
+    "authenticated primary",
+    "authenticated saved",
+    "authenticated push-t custody",
+    "authenticated custody",
+    "custody handoff",
+    "native refresh receipt",
+    "native receipt",
+    "operator receipt",
+    "credentialed",
+];
+
+pub(crate) fn waits_on_unavailable_route(claim: &str) -> Option<&'static str> {
+    let lower = claim.to_lowercase();
+    UNMEETABLE_ROUTE_PHRASES.iter().copied().find(|phrase| lower.contains(phrase))
+}
+
+const UNAVAILABLE_ROUTE_RULE: &str = "Some commitments in force carry `waits_on_unavailable_route`: they wait on an actor or route this lab does not have. There is no harness operator, custodian, authorized recipient, deposit route or native receipt route, and none will appear, so such a commitment can never be met. What exists: an engineer (capability_provisioning_followup) downloads a released checkpoint, dataset or package from Hugging Face, GitHub or PyPI and records its path and SHA-256 (that is its custody record); a lab-runner trains a checkpoint no one released; a scout fetches an arXiv full text (search.py --fulltext) and queries the scholarly indexes with the Semantic Scholar and OpenAlex keys the operator set for them, so a round sent with those keys is the approved route, not a credential incident; routing outcomes are in .research-lab/state/<cycle>-work-order-dispatch-trace.json and the gate and conclusion review files, which any lane can read. Supersede each flagged commitment by id with the lane that would produce its input, or withdraw it with the reason.";
+
 fn in_force(commitment: &Value) -> bool {
     commitment.get("status").and_then(Value::as_str) == Some("in_force")
 }
@@ -338,14 +374,21 @@ pub(crate) fn commitments_director_context(paths: &AppPaths, cycle_id: &str) -> 
         .iter()
         .filter(|item| in_force(item) && of_this_lead(item))
         .map(|item| {
-            if item.get("recorded_by").and_then(Value::as_str) == Some("harness") {
+            let mut shown = if item.get("recorded_by").and_then(Value::as_str) == Some("harness") {
                 json!({"id": item.get("id"), "claim": item.get("claim"), "since": item.get("valid_from"), "recorded_by": "harness", "restated_by": item.get("restated_by")})
             } else {
                 json!({"id": item.get("id"), "claim": item.get("claim"), "since": item.get("valid_from"), "by": item.get("made_by"), "basis": item.get("basis")})
+            };
+            if let Some(phrase) = item.get("claim").and_then(Value::as_str).and_then(waits_on_unavailable_route) {
+                shown["waits_on_unavailable_route"] = json!(phrase);
             }
+            shown
         })
         .collect();
     standing.reverse();
+    // Flagged commitments first, so the truncation below never hides one.
+    standing.sort_by_key(|item| item.get("waits_on_unavailable_route").is_none());
+    let unavailable = standing.iter().filter(|item| item.get("waits_on_unavailable_route").is_some()).count();
     let total = standing.len();
     standing.truncate(MAX_IN_FORCE_SHOWN);
     let mut ended: Vec<Value> = all
@@ -358,6 +401,8 @@ pub(crate) fn commitments_director_context(paths: &AppPaths, cycle_id: &str) -> 
     json!({
         "in_force": standing,
         "in_force_total": total,
+        "waiting_on_unavailable_routes": unavailable,
+        "unavailable_route_rule": if unavailable > 0 { json!(UNAVAILABLE_ROUTE_RULE) } else { Value::Null },
         "in_force_for_other_leads": waiting,
         "recently_ended": ended,
         "updates_not_applied": register.get("feedback").cloned().unwrap_or_else(|| json!([])),
@@ -410,6 +455,39 @@ mod tests {
         assert_eq!(old["invalid_at"], json!("2026-11-20T00:00:00Z"));
         assert_eq!(old["end_reason"], json!("two seeds gave too wide an interval"));
         assert_eq!(old["superseded_by"], register["commitments"][1]["id"]);
+    }
+
+    // MEASURED 2026-11-30: 25 of 176 commitments in force waited on an operator,
+    // deposit or receipt route that does not exist, and the directors that read
+    // them issued no work for 48 rounds.
+    #[test]
+    fn a_commitment_waiting_on_a_route_the_lab_lacks_is_flagged_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            project_root: dir.path().to_path_buf(),
+            runtime_root: dir.path().join(".research-lab"),
+            data_root: dir.path().join("data"),
+            stats_driver_script: PathBuf::from("unused"),
+            literature_driver_script: PathBuf::from("unused"),
+        };
+        let mut register = register();
+        let mut updates = vec![json!({"op": "add", "claim": "Close wo-b73dcdd01c at completed offline custody-intake scope and use the cycle harness operator for the authenticated Push-T custody handoff."})];
+        updates.extend((0..45).map(|n| json!({"op": "add", "claim": format!("Seed block {n} stays reserved for independent confirmation runs.")})));
+        updates.push(json!({"op": "add", "claim": "Exclude Scout 905's credentialed OpenAlex round r905-02 and evidence dependent on it from research decisions."}));
+        apply_commitment_updates(&mut register, "followup-lab-director-2360", "2026-11-29T10:00:00Z", &updates);
+        std::fs::create_dir_all(paths.runtime_root.join("state")).unwrap();
+        write_json(&commitments_path(&paths, "c"), &register).unwrap();
+        let context = commitments_director_context(&paths, "c");
+        assert_eq!(context["waiting_on_unavailable_routes"], json!(2));
+        let shown = context["in_force"].as_array().unwrap();
+        assert_eq!(shown.len(), MAX_IN_FORCE_SHOWN);
+        assert_eq!(shown[0]["waits_on_unavailable_route"], json!("credentialed"));
+        assert_eq!(shown[1]["waits_on_unavailable_route"], json!("harness operator"));
+        assert!(shown[2].get("waits_on_unavailable_route").is_none());
+        let rule = context["unavailable_route_rule"].as_str().unwrap();
+        assert!(rule.contains("There is no harness operator"));
+        assert!(rule.contains("Supersede each flagged commitment by id"));
+        assert_eq!(waits_on_unavailable_route("Seeds [100,101] are reserved."), None);
     }
 
     #[test]
