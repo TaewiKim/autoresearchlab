@@ -641,7 +641,13 @@ function authoritativeGateFollowupActions({
   // completed run held +0.84 dB adaptive-vs-uniform at matched spp with a clean
   // falsification boundary; it could not narrow toward a result it was not shown.
   const establishedValidationResults = compactGateValidationResults(summary);
-  const score = Number(summary?.conclusion_readiness_score ?? summary?.approval_readiness_score ?? 0);
+  // A withdrawn lead has no readiness score. MEASURED ON
+  // cycle-a-20260919, 2026-11-29/30: the restart carried
+  // current_score 80, the withdrawn lead's raw conclusion score, and twenty
+  // director rounds asked for an independent ruling on that stale projection.
+  const score = leadWithdrawn
+    ? null
+    : Number(summary?.conclusion_readiness_score ?? summary?.approval_readiness_score ?? 0);
   const challengeQuestions = uniqueStrings([
     ...(aggregateReview?.major_objections || []),
     ...(aggregateReview?.missing_validations || []),
@@ -855,7 +861,12 @@ function authoritativeGateFollowupActions({
       data_graph: dataGraph,
       open_validation_gaps: compactGaps,
       validation_results: establishedValidationResults,
-      description:
+      ...(leadWithdrawn ? { lead_status: "withdrawn" } : {}),
+      description: leadWithdrawn
+        ? "The lead is withdrawn: there is no gate score, no gate blocker to adjudicate and no promoted set to reject. " +
+          "`validation_results` and `open_validation_gaps` describe the withdrawn lead's evidence, not a current claim. " +
+          "Decide the successor: select one when the evidence supports it, or order the next piece of work that would qualify one and name the role that runs it."
+        :
         "reject the current lead set and restart hypothesis generation from scratch using the gatekeeper objections, alternative hypotheses, and unresolved validation gaps as the new starting frame. " +
         "Scope the new lead to evidence this cycle can actually produce: check each claim element against `validation_results` (what completed runs already established) and against what an analyst could realistically author next, and state the claim at that scope rather than at the scope you wish were reachable — a restart that re-authors an unrunnable claim spends the remaining budget reaching the same reject.",
     });

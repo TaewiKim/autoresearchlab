@@ -670,11 +670,18 @@ function buildGateReview({
         })(),
       })
         .concat(externalValidationReview.recommended_actions || []);
-  followupActionsRaw.push(...buildLabDirectorBlockerReviewActions({
-    summary: actionSummary,
-    labDirectorResponse,
-    gateBlockers: rawConclusionBlockers,
-  }));
+  // A withdrawn lead has no gate blockers, so a director's blocker-review
+  // request has nothing to adjudicate. MEASURED ON cycle-a-20260919,
+  // 2026-11-29/30: the request appeared for one round as an
+  // independent_gate_review_followup scored 80, was never dispatched because
+  // the gate is deferred, vanished, and the next director reissued it.
+  if (!currentIdentity.withdrawn) {
+    followupActionsRaw.push(...buildLabDirectorBlockerReviewActions({
+      summary: actionSummary,
+      labDirectorResponse,
+      gateBlockers: rawConclusionBlockers,
+    }));
+  }
   followupActionsRaw.push(...(openSourceAgentReview.recommended_actions || []));
   followupActionsRaw.push(...(scientificValueGate.recommended_actions || []));
   // A withdrawn lead has no claim to promote, so there are no promotion
@@ -792,7 +799,7 @@ function buildGateReview({
     mode,
     gate_passed: gatePassed,
     conclusion_gate_passed: conclusion?.conclusion_gate_passed === true,
-    conclusion_gate_eligible: conclusionReadyForGate,
+    conclusion_gate_eligible: conclusionReadyForGate && !currentIdentity.withdrawn,
     approval_gate_passed: approval?.approval_gate_passed === true,
     rubric,
     scientific_gate_comments: conclusionComments,
@@ -875,7 +882,9 @@ function buildGateReview({
       latest_validation_lane_id: progressSignals.latestValidationLaneId,
       latest_validation_mtime: progressSignals.latestValidationMtime,
     },
-    validation_matches_current_lead: scientificValueGate.validation_matches_current_lead,
+    validation_matches_current_lead: currentIdentity.withdrawn
+      ? false
+      : scientificValueGate.validation_matches_current_lead,
     latest_validation_lane_id: scientificValueGate.latest_validation_lane_id,
     superseded_gatekeeper_reviews: filteredGatekeeperCollection.supersededReviews,
     superseded_current_lead_blockers: supersededCurrentLeadBlockers,

@@ -105,6 +105,31 @@ test("candidate reviews and repeated withdrawals leave the independent gate unsc
   const promotionRoutes = /^(baseline_confounder_waiver|robustness_display_addendum|competitor_screen|transportability_decision)_followup$/;
   assert.ok(reviews.every((review) => !(review.recommended_followup_actions || []).some((action) => promotionRoutes.test(action.type))),
     "a withdrawn lead has no claim to promote");
+  // MEASURED 2026-11-29/30: the restart carried current_score 80 and the
+  // gate called itself eligible over the withdrawn lead's runner, and each
+  // director's blocker-review request flickered into an undispatchable
+  // independent review. A withdrawn lead has no score and no blockers.
+  const directorDir = path.join(root, "lanes", cycleId, "followup-lab-director-2389");
+  writeJson(path.join(directorDir, "role-plan.json"), { role: "lab-director", action_type: "lab_director_requery_followup" });
+  writeJson(path.join(directorDir, "final-status.json"), { status: "completed" });
+  writeAt(path.join(directorDir, "result.json"), { extracted_json: {
+    decision_status: "final", requery_decision: "restart", decision: "restart", selected_hypothesis: null,
+    rationale: "Keep the lead withdrawn.",
+    gate_blocker_review_requests: [{ request_id: "empty_lead_validation_gap_projection", blocker,
+      target_rubric: "technical_quality", requested_action: "reconsider", rationale: "no lead" }],
+  } }, at("17:30:00.000"));
+  t.mock.timers.setTime(+at("17:31:00.000"));
+  const afterDirector = build();
+  const actions = afterDirector.recommended_followup_actions || [];
+  assert.ok(!actions.some((action) => action.type === "independent_gate_review_followup"),
+    `no blocker review under a withdrawn lead: ${JSON.stringify(actions.map((action) => action.type))}`);
+  assert.ok(actions.every((action) => action.current_score == null),
+    `no readiness score under a withdrawn lead: ${JSON.stringify(actions.map((action) => [action.type, action.current_score]))}`);
+  const restart = actions.find((action) => action.type === "gate_restart_followup");
+  if (restart) assert.match(restart.description, /^The lead is withdrawn/);
+  assert.equal(afterDirector.conclusion_gate_eligible, false);
+  assert.equal(afterDirector.validation_matches_current_lead, false);
+  fs.rmSync(directorDir, { recursive: true, force: true });
   assert.ok(rows.every((row) => row.subject === null && row.evidence_revision.validation_lane_id === laneId));
   assert.ok(reviews.every((review) => !review.gate_passed && review.gatekeeper_review_status === "deferred"
     && review.rubric.length === 0 && review.gatekeeper_pending_rubrics.length === 0));

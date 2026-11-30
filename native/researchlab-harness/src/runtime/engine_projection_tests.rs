@@ -1092,8 +1092,12 @@
             f["signature"] == "lane_churn:owner_selection:adaptive_search_followup"));
         assert!(!stuck["conclusion"]["conclusion_blockers"].as_array().unwrap().contains(&json!(old)));
         assert!(!stuck["approval"]["approval_blockers"].to_string().contains(old));
-        assert!(stuck["approval"]["approval_blockers"].to_string().contains(active));
-        assert_eq!(stuck["conclusion"]["conclusion_rubric"][0]["score"], json!(20));
+        // A withdrawn lead has no claim for the gate's active blocker to block.
+        // MEASURED 2026-11-28/29: carrying it after withdrawal kept the cycle
+        // in director-only rounds for 26 hours; the successor is reviewed afresh.
+        assert!(!stuck["approval"]["approval_blockers"].to_string().contains(active));
+        assert_eq!(stuck["conclusion"]["conclusion_score"], json!(null));
+        assert_eq!(stuck["conclusion"]["conclusion_band"], json!("inapplicable-no-lead"));
         assert_eq!(stuck["approval"]["approval_gate_passed"], json!(false));
         assert_eq!(lead_hold_read(&gate_path), gate);
         // The settled administrative prerequisite is now visible in both sinks.
