@@ -89,7 +89,7 @@ fn python_runtime_clause() -> String {
 
 fn research_network_clause_for(policy: Option<&str>) -> &'static str {
     if policy == Some("approved-scholarly-metadata-v1") {
-        "\n\nAPPROVED RESEARCH LOOKUPS: The user permits public scholarly search terms and paper identifiers to OpenAlex, Semantic Scholar, Crossref and arXiv only. Use the literature driver's approved GET-only metadata path for retrieval and citations; preserve its receipts in the search journal. Do not send local source code, documents, file contents, filesystem paths, credentials or research artifacts to these services. Do not upload files, use another host, or work around a denied request. Retrieve abstracts, citations and references through the approved indexes; a publisher/dataset link is a discovery pointer, not permission to visit that destination. Assess local dataset feasibility from the copied snapshot and approved paper metadata. If an additional service is necessary, retain the concrete gap for a later authorization instead of broadening access.\n"
+        "\n\nAPPROVED RESEARCH LOOKUPS: The user permits public scholarly search terms and paper identifiers to OpenAlex, Semantic Scholar, Crossref and arXiv only. Use the literature driver's approved GET-only metadata path for retrieval and citations; preserve its receipts in the search journal. Do not send local source code, documents, file contents, filesystem paths, other credentials or research artifacts to these services. The driver itself adds each service's own API key (RESEARCHLAB_S2_API_KEY, RESEARCHLAB_OPENALEX_API_KEY) to that service's requests only, and the operator set those keys for exactly that: run the driver with the environment you inherited, and never unset, blank or strip those variables. Without its key a source is off and the round records it disabled. Do not upload files, use another host, or work around a denied request. Retrieve abstracts, citations and references through the approved indexes; a publisher/dataset link is a discovery pointer, not permission to visit that destination. Assess local dataset feasibility from the copied snapshot and approved paper metadata. If an additional service is necessary, retain the concrete gap for a later authorization instead of broadening access.\n"
     } else {
         ""
     }
@@ -1288,6 +1288,12 @@ mod prompt_dedupe_tests {
         assert!(clause.contains("OpenAlex, Semantic Scholar, Crossref and arXiv only"));
         assert!(clause.contains("Do not send local source code"));
         assert!(clause.contains("GET-only"));
+        // MEASURED 2026-11-29: scouts 902-912 read "credentials" as the
+        // services' own keys and ran search.py under `env -u
+        // RESEARCHLAB_S2_API_KEY -u RESEARCHLAB_OPENALEX_API_KEY`, so every
+        // citation round recorded Semantic Scholar and OpenAlex as off.
+        assert!(clause.contains("other credentials"));
+        assert!(clause.contains("never unset, blank or strip those variables"));
     }
 
     #[test]
