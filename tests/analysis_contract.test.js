@@ -355,6 +355,54 @@ test("a result-informed lead rewrite retains measurements of the same registered
   assert.doesNotMatch(analyst.followup_description,/exactly one new immutable validation run/);
   assert.match(analyst.followup_description,/runs no further primary execution of this measurement specification/);
 });
+test("an archive audit revision gives analysts the existing yaw-cut measurement", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-11-30: adding archive audit
+  // requirements hid runner 869 from analysts 1877 and 1879. Their assignments
+  // requested fresh primary handoffs, and runners 871 and 872 repeated its results.
+  const { contractMeasurements } = require("../src/policy/analysis_contract");
+  const { cycle_id: cycleId, original_contract: original, contract_revision: revision, runners } =
+    require("./fixtures/cycle-a-repeated-primary.json");
+  const current = { ...original, ...revision,
+    operational_spec: { ...original.operational_spec, ...revision.operational_spec } };
+  const f = fixture();
+  t.after(() => fs.rmSync(f.cwd, { recursive: true, force: true }));
+  for (const record of runners) {
+    const dir = path.join(f.root, "lanes", cycleId, record.lane_id);
+    const table = path.join(dir, "primary_contrasts.csv");
+    f.write(path.join(dir, "lane-contract.json"), { role: "lab-runner" });
+    f.write(path.join(dir, "final-status.json"), record.final_status);
+    f.write(path.join(dir, "analysis-contract-preflight.json"), record.preflight);
+    f.write(path.join(dir, "result.json"), { analysis_contract_validation: record.analysis_contract_validation,
+      blueprint_executions: [{ tables: [{ name: "primary_contrasts.csv", path: table }] }] });
+    fs.writeFileSync(table, record.primary_contrasts);
+  }
+  const findings = pipelineHealthFindings({ cwd: f.cwd, cycleId, sinceMs: 0, now: Date.parse("2026-11-30T21:49:15.462Z") });
+  assert.deepEqual(findings.find((item) => item.signature === "pipeline_health:repeated_result:d9a30c40d99ea3a1")?.lane_ids,
+    runners.map((record) => record.lane_id));
+
+  // Replay assignment time, when only the original primary measurement existed.
+  const [first] = runners;
+  const dir = path.join(f.root, "lanes", cycleId, first.lane_id);
+  f.write(path.join(dir, "role-plan.json"), { planner_metadata: { analysis_request: {
+    analyst_handoff: { analysis_contract: original }
+  } } });
+  f.write(path.join(f.root, "state", `${cycleId}-cycle-run-state.json`), { lane_statuses: [{
+    lane_id: first.lane_id, status: first.final_status.status
+  }] });
+  const measured = contractMeasurements(f.root, cycleId, current);
+  assert.deepEqual(measured.map((item) => item.lane_id), [first.lane_id]);
+  const plan = {};
+  assert.equal(bindAnalystPlan(plan, current, null, measured), true);
+  assert.equal(plan.action_type, "runner_result_interpretation_followup");
+  assert.match(plan.followup_description, /positive_yaw_cut_gap_change=0\.31431159420289856/);
+  assert.doesNotMatch(plan.followup_description, /Prepare the executable validation/);
+  assert.equal(plan.planner_metadata.validation_results.analysis_contract_validation.contract_id, original.contract_id);
+  assert.equal(bindAnalystPlan(plan, current, null, measured), false);
+  const differentArchive = { ...current, operational_spec: {
+    ...current.operational_spec, evidence_archive_sha256: "b".repeat(64)
+  } };
+  assert.deepEqual(contractMeasurements(f.root, cycleId, differentArchive), []);
+});
 test("a withdrawn lead has no analysis contract, and a missing one is still an error", () => {
   // MEASURED ON cycle-a-20260919, 2026-11-02: a director withdrew the lead
   // and chose no successor; the projection recorded status "withdrawn" with no

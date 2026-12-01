@@ -73,10 +73,14 @@ function analysisContractIds(value, found = new Set()) {
   return found;
 }
 
-function clearStaleAnalysisContext(plan, contractId) {
+function clearStaleAnalysisContext(plan, contractId, measurement) {
   let changed = false;
   for (const field of ["failed_runner_context", "validation_results", "analysis_request", "review_action"]) {
-    const ids = analysisContractIds(plan.planner_metadata?.[field]);
+    const context = plan.planner_metadata?.[field];
+    if (field === "validation_results" && measurement?.result_path && measurement.result_path === context?.result_path
+        && measurement?.contract_id === context?.analysis_contract_validation?.contract_id
+        && plan.planner_metadata.analysis_request?.source === "measured-contract-interpretation") continue;
+    const ids = analysisContractIds(context);
     if (ids.size && !ids.has(contractId)) {
       delete plan.planner_metadata[field];
       changed = true;
@@ -131,6 +135,13 @@ function primaryMeasurementKey(contract) {
   if (!contract?.operational_spec || typeof contract.operational_spec !== "object") return null;
   const spec = { ...contract.operational_spec };
   for (const field of ["analysis_evidence_role", "canonical_statement", "canonical_estimands", "base_contract_id"]) delete spec[field];
+  // MEASURED ON cycle-a-20260919, 2026-11-30: archive audit requirements
+  // hid runner 869's result and analysts were sent to remeasure its yaw-cut
+  // contrasts. An audit of the same pinned inputs is separate from the estimate.
+  if (["dataset_sha256", "manifest_sha256", "evidence_archive_sha256"]
+      .every((field) => typeof spec[field] === "string" && /^[a-f0-9]{64}$/i.test(spec[field]))) {
+    delete spec.archive_reanalysis_protocol;
+  }
   const canonical = (value) => Array.isArray(value) ? value.map(canonical)
     : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]))
       : value;
@@ -176,7 +187,8 @@ function contractMeasurements(root, cycleId, contract) {
     } catch {
       contrasts = [];
     }
-    measured.push({ lane_id: lane.lane_id, result_path: path.join(dir, "result.json"), primary_contrasts: contrasts });
+    measured.push({ lane_id: lane.lane_id, contract_id: executedContractId,
+      result_path: path.join(dir, "result.json"), primary_contrasts: contrasts });
   }
   return measured.sort((left, right) => left.lane_id.localeCompare(right.lane_id, undefined, { numeric: true }));
 }
@@ -211,13 +223,14 @@ function directorOrder(plan) {
 
 function bindAnalystPlan(plan, contract, recovery = null, measurements = []) {
   plan.planner_metadata ||= {};
-  const staleContextCleared = clearStaleAnalysisContext(plan, contract.contract_id);
+  const staleContextCleared = clearStaleAnalysisContext(plan, contract.contract_id, measurements[0]);
   const previous = plan.planner_metadata?.analysis_contract;
-  const measuredBy = measurements.map((item) => item.lane_id);
+  const measurementIdentity = (item) => [item.lane_id, item.contract_id];
+  const measuredBy = measurements.map(measurementIdentity);
   const contractBound = previous?.contract_id === contract.contract_id
       && JSON.stringify(plan.assigned_hypotheses) === JSON.stringify([contract.statement])
       && plan.planner_metadata.analysis_contract_binding_version === 7
-      && JSON.stringify((plan.planner_metadata.analysis_contract_measurements || []).map((item) => item.lane_id)) === JSON.stringify(measuredBy)
+      && JSON.stringify((plan.planner_metadata.analysis_contract_measurements || []).map(measurementIdentity)) === JSON.stringify(measuredBy)
       && (contract.operational_spec || plan.followup_description?.includes("--register-spec"));
   const recoveryBound = !recovery || (plan.planner_metadata?.analysis_contract_recovery?.lane_id === recovery.lane_id
     && JSON.stringify(plan.planner_metadata.analysis_contract_recovery.problems) === JSON.stringify(recovery.analysis_contract_validation.problems));
@@ -266,7 +279,7 @@ function bindAnalystPlan(plan, contract, recovery = null, measurements = []) {
       result_path: measurement.result_path,
       primary_contrasts: measurement.primary_contrasts,
       analysis_contract_validation: {
-        contract_id: contract.contract_id,
+        contract_id: measurement.contract_id ?? contract.contract_id,
         status: "verified",
         evidence_role: "primary",
       },

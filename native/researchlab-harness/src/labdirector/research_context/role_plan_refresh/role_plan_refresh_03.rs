@@ -129,6 +129,18 @@ pub(crate) fn primary_measurement_spec(contract: &Value) -> Option<Value> {
     ] {
         spec.remove(field);
     }
+    // MEASURED ON cycle-a-20260919, 2026-11-30: archive audit
+    // requirements changed the contract ID after runner 869, so runners 871
+    // and 872 repeated its primary contrasts. Compare the pinned inputs and
+    // analysis design here. The full audit protocol remains in the contract.
+    if ["dataset_sha256", "manifest_sha256", "evidence_archive_sha256"]
+        .iter()
+        .all(|field| spec.get(*field).and_then(Value::as_str).is_some_and(|sha| {
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }))
+    {
+        spec.remove("archive_reanalysis_protocol");
+    }
     (!spec.is_empty()).then_some(Value::Object(spec))
 }
 
@@ -221,6 +233,28 @@ pub(crate) fn note_contract_already_measured(
             "effect": "no lab-runner is created for another primary execution of this registered measurement specification; its estimates are in the runners named. A supporting audit (analysis_evidence_role=supporting) still runs, and a substantively changed specification is a new measurement",
         }),
     );
+}
+
+pub(crate) fn hold_already_measured_primary_handoff(
+    paths: &AppPaths,
+    cycle_id: &str,
+    handoff_path: &str,
+    handoff: &Value,
+) -> Result<bool> {
+    let contract = &handoff["analysis_contract"];
+    let Some(contract_id) = contract.get("contract_id").and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty()) else {
+        return Ok(false);
+    };
+    if handoff_is_supporting_only(handoff) {
+        return Ok(false);
+    }
+    let measured = verified_primary_measurements(paths, cycle_id, contract)?;
+    if measured.len() < CONTRACT_MEASUREMENTS_BEFORE_HOLD {
+        return Ok(false);
+    }
+    note_contract_already_measured(paths, cycle_id, handoff_path, contract_id, &measured);
+    Ok(true)
 }
 
 /// Whether an interpretation lane answers `runner_lane_id`: it names that runner,
@@ -555,6 +589,12 @@ pub(crate) fn latest_runner_post_run_review_blocker(
                 .as_ref()
                 .map(|context| runner_context_is_exact_handoff(context, &latest_handoff_path))
                 != Some(true)
+                && !hold_already_measured_primary_handoff(
+                    paths,
+                    cycle_id,
+                    &latest_handoff_path,
+                    &read_json_cached(Path::new(&latest_handoff_path)).unwrap_or(Value::Null),
+                )?
             {
                 return Ok(Some(format!(
                     "waiting-for-latest-analyst-handoff-runner analyst_handoff_path={}",
@@ -833,22 +873,8 @@ pub(crate) fn push_analyst_handoff_followup_action(
     // numbers; with one lane at a time, the 24 repeats held the gatekeepers and
     // engineers for most of a day. What a further analyst can add is a
     // supporting audit, which still runs.
-    if !handoff_is_supporting_only(&handoff_payload) {
-        if let Some(contract_id) = handoff_payload
-            .pointer("/analysis_contract/contract_id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty())
-        {
-            let measured = verified_primary_measurements(
-                paths,
-                cycle_id,
-                handoff_payload.get("analysis_contract").unwrap_or(&Value::Null),
-            )?;
-            if measured.len() >= CONTRACT_MEASUREMENTS_BEFORE_HOLD {
-                note_contract_already_measured(paths, cycle_id, &handoff_path, contract_id, &measured);
-                return Ok(());
-            }
-        }
+    if hold_already_measured_primary_handoff(paths, cycle_id, &handoff_path, &handoff_payload)? {
+        return Ok(());
     }
 
     let handoff_checks = handoff_payload

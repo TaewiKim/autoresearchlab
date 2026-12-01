@@ -45,7 +45,11 @@ fn handoff_waiting_for_runner(paths: &AppPaths, cycle_id: &str, handoff_path: &s
     }
     // The same code on the same data under another handoff's name is the same
     // run; see runtime::handoff_seal::execution_identity.
-    Ok(crate::runtime::handoff_seal::execution_served_by(paths, cycle_id, handoff_path)?.is_none())
+    if crate::runtime::handoff_seal::execution_served_by(paths, cycle_id, handoff_path)?.is_some() {
+        return Ok(false);
+    }
+    let handoff = read_json_cached(Path::new(handoff_path)).unwrap_or(Value::Null);
+    Ok(!hold_already_measured_primary_handoff(paths, cycle_id, handoff_path, &handoff)?)
 }
 
 pub(crate) fn latest_executable_analyst_handoff_waiting_for_runner(
@@ -58,8 +62,8 @@ pub(crate) fn latest_executable_analyst_handoff_waiting_for_runner(
     handoff_waiting_for_runner(paths, cycle_id, &handoff_path)
 }
 
-/// Whether the newest executable handoff already has its runner -- run, running
-/// or queued. `None` when there is no executable handoff at all, which says
+/// Whether the newest executable handoff has a runner or its primary
+/// measurement already exists. `None` when there is no executable handoff, which says
 /// nothing about whether a runner is wanted.
 pub(crate) fn latest_executable_analyst_handoff_served(
     paths: &AppPaths,

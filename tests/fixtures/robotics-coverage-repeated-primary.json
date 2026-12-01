@@ -1,0 +1,168 @@
+{
+  "cycle_id": "cycle-a-20260919",
+  "original_contract": {
+    "contract_id": "analysis:f9c7d01c0d8d2f8c208972e210814808ac3a91604d9dad661ab948679de0ef06",
+    "cycle_id": "cycle-a-20260919",
+    "dataset": "planar_t_yaw_cut_fixed_panel_confirmation_v1",
+    "estimands": [
+      "For each yaw neighborhood, average the challenged-cut minus alternate-cut change in the paired Diffusion-minus-BC success gap over the fixed 24 starts and then over independent matched fit seeds. The challenged cuts are −0.05 rad for negative yaw and +0.05 rad for positive yaw.",
+      "Use the positive-yaw contrast as primary. Report both neighborhoods with simultaneous 95% confidence sequences and release the per-recipe paired discordance and continuous terminal errors."
+    ],
+    "falsification_conditions": [
+      "A qualifying simultaneous upper bound at or below +0.05 for the challenged-minus-alternate gap change in positive yaw falsifies the directional material-effect claim.",
+      "Two qualifying simultaneous intervals strictly inside (−0.05, +0.05) establish bounded stability on the fixed panel. Threshold overlap leaves the corresponding reporting decision unresolved.",
+      "A missing pair, changed checkpoint, failed periodic trace parity, or action mismatch before observation divergence invalidates attribution for the affected confirmation."
+    ],
+    "operational_spec": {
+      "acquisition_stopping": "At scheduled looks use the recorded acquisition sequence from the first seed, stop for a positive-yaw interval wholly beyond either margin, both intervals strictly inside, or the 96-seed cap.",
+      "base_contract_id": "analysis:24a48f0c1fc9a96344676ede45596c51ee64c0044699858540d2b08b68272379",
+      "benchmark_robustness_quantifier": "at least one qualifying simultaneous interval wholly beyond either margin",
+      "bounded_stability_quantifier": "both simultaneous intervals strictly inside (-0.05,+0.05)",
+      "canonical_estimands": [
+        "For each yaw neighborhood, average the challenged-cut minus alternate-cut change in the paired Diffusion-minus-BC success gap over the fixed 24 starts and then over independent matched fit seeds. The challenged cuts are −0.05 rad for negative yaw and +0.05 rad for positive yaw.",
+        "Use the positive-yaw contrast as primary. Report both neighborhoods with simultaneous 95% confidence sequences and release the per-recipe paired discordance and continuous terminal errors."
+      ],
+      "canonical_statement": "On the fixed simulated lineage_0 panel, moving the scalar yaw observation cut from −0.05 to +0.05 rad increases the compact Diffusion Policy minus chunked BC terminal-success gap by more than five percentage points in the positive-yaw neighborhood. Mixture of Frames v2 refits coordinate frames, and Demystifying Action Space Design v2 changes action coordinates and execution horizon. This test changes only the observation cut after freezing the checkpoints. A wrap can hurt both recipes equally, so prior work on encoding sensitivity does not predict a change in their gap.",
+      "comparator": "chunked_bc",
+      "confidence_sequence": {
+        "allocation": "Ville and union bound across two neighborhoods and two signs",
+        "bound_slack": 0.9,
+        "family_alpha": 0.05,
+        "max_bet": 0.4,
+        "range": [-2, 2],
+        "tail_count": 4,
+        "threshold": 80
+      },
+      "contrast_comparators": {"negative_yaw_cut_gap_change": "chunked_bc", "positive_yaw_cut_gap_change": "chunked_bc"},
+      "contrasts": {
+        "negative_yaw_cut_gap_change": {"alternate_cut": "+0.05", "challenged_cut": "-0.05", "yaw_neighborhood": "negative"},
+        "positive_yaw_cut_gap_change": {"alternate_cut": "-0.05", "challenged_cut": "+0.05", "yaw_neighborhood": "positive"}
+      },
+      "control_representation": "periodic",
+      "cut_codes": ["-0.05", "+0.05"],
+      "dataset_sha256": "79b8abf3a8f58d23ca66cbe77a10b11c9efb3692b6eebedd1e8cb08d5c68bfa8",
+      "endpoint": {"absolute_circular_yaw_rad_max": 0.85, "control_tick": 50, "xy_error_m_max": 0.09},
+      "evidence_archive_sha256": "e84eb31225a8ebfbdf37a2142d103b26ad3d6f5977c765aa5621914fc94cc336",
+      "falsification_quantifier": "positive-yaw simultaneous upper bound at or below +0.05",
+      "first_scalar_divergence_yaw_tolerance_rad": 2e-06,
+      "fixed_panel": {"anchors": 6, "lineage": "lineage_0", "starts_per_anchor_per_neighborhood": 4},
+      "in_support_pilot_success_min": 0.5,
+      "inference_qualification": "Condition on operation of the qualification gate. Exclude first two seeds whenever expansion used any success outcome. Evaluate the same anytime-valid sequence on eligible draws at the original acquisition looks and final acquisition stop. Reproduce the full acquisition sequence only to audit stopping; it is ineligible as primary inference.",
+      "look_every_acquired_seeds": 8,
+      "manifest_sha256": "c4ba347af358cb379135dacf4f5d9bfca38507092f9c27e693a0c529d01f0251",
+      "margin": 0.05,
+      "max_acquired_seeds": 96,
+      "primary_contrast_id": "positive_yaw_cut_gap_change",
+      "primary_representation": "scalar",
+      "qualification_seeds": [895299, 808250],
+      "recipe": "compact_diffusion",
+      "required_contrast_ids": ["positive_yaw_cut_gap_change", "negative_yaw_cut_gap_change"],
+      "seed_schedule": [
+        895299, 808250, 342567, 638337, 996258, 512572, 638679, 370569, 814736, 879754, 352471, 461350, 502211, 405097, 993843, 864557, 966121, 868882, 323497, 673342, 718244, 647509, 455076, 786829,
+        905126, 903212, 300131, 938291, 652724, 921555, 679528, 484721, 411604, 686057, 738295, 953053, 673294, 449443, 964895, 501462, 709195, 489001, 962075, 675030, 610772, 925648, 426017, 332163,
+        718398, 886708, 877619, 597198, 556734, 337993, 950329, 600592, 460172, 699692, 543229, 580986, 924337, 701429, 857285, 960089, 519958, 345209, 953087, 712257, 373544, 372714, 733300, 623487,
+        538204, 589170, 550585, 781294, 497074, 872642, 430348, 976959, 650094, 779202, 833287, 654368, 551010, 784753, 815012, 513779, 984805, 606426, 886117, 307294, 386030, 541675, 908066, 306615
+      ],
+      "simulation_fits_cap": 384,
+      "simulation_physics_step_cap": 18432000,
+      "simulation_wall_budget_seconds": 4500,
+      "support_quantifier": "positive-yaw simultaneous lower bound strictly above +0.05",
+      "validity_thresholds": {
+        "bank_or_training_mismatches_max": 0, "checkpoint_mismatches_max": 0,
+        "endpoint_or_disposition_mismatches_max": 0, "look_or_stopping_mismatches_max": 0,
+        "manifest_mismatches_max": 0, "missing_or_duplicate_episode_cells_max": 0,
+        "non_yaw_divergence_mismatches_max": 0, "paired_randomness_mismatches_max": 0,
+        "periodic_parity_mismatches_max": 0, "physical_binding_mismatches_max": 0,
+        "pre_divergence_action_mismatches_max": 0, "qualification_receipt_mismatches_max": 0,
+        "seed_prefix_mismatches_max": 0, "trace_or_sentinel_mismatches_max": 0
+      }
+    },
+    "primary_family": "paired_observation_cut_intervention",
+    "rival_mechanisms": ["Both recipes may lose success at the cut together, producing large recipe-specific effects and a small change in their gap.", "Ceiling performance can hide changes in the compact Diffusion recipe. Inspect continuous terminal errors and recipe-specific discordance to bound that interpretation.", "An unintended preprocessing, checkpoint, reset, or randomness change could create an apparent interaction. Exact identities and periodic replay test those explanations."],
+    "scope": null,
+    "statement": "On the fixed simulated lineage_0 panel, moving the scalar yaw observation cut from −0.05 to +0.05 rad increases the compact Diffusion Policy minus chunked BC terminal-success gap by more than five percentage points in the positive-yaw neighborhood. Mixture of Frames v2 refits coordinate frames, and Demystifying Action Space Design v2 changes action coordinates and execution horizon. This test changes only the observation cut after freezing the checkpoints. A wrap can hurt both recipes equally, so prior work on encoding sensitivity does not predict a change in their gap.",
+    "version": 1
+  },
+  "contract_revision": {
+    "contract_id": "analysis:23423ed6ff3d0da8ea0a4eb3b391b85cc935a93424727cae7f06cba2a88dc239",
+    "estimands": ["Positive yaw: Diffusion Policy minus chunked BC success gap at +0.05 rad minus the gap at −0.05 rad.", "Mirrored negative yaw: the same gap at −0.05 rad minus the gap at +0.05 rad."],
+    "falsification_conditions": ["With all registered validity controls passing, a simultaneous upper bound at or below +5 percentage points for the positive-yaw gap change falsifies the directional claim. An interval overlapping +5 points leaves the decision unresolved."],
+    "rival_mechanisms": ["Equal recipe losses would cancel in the gap.", "A binary ceiling can mask continuous deterioration.", "Reset, checkpoint, randomness, or preprocessing changes could mimic the interaction. Pairing and replay controls check those alternatives."],
+    "operational_spec": {
+      "archive_reanalysis_protocol": {
+        "acquisition_history_required": true,
+        "eligible_history_required": true,
+        "per_seed_paired_components_required": true,
+        "registered_control_tick_stride": 8,
+        "registered_reset_friction": 0.82,
+        "registered_reset_yaw_magnitudes_rad": [0.03, 0.04, 0.06, 0.07],
+        "seed_generation_receipt_required_for_unconditional_provenance_claim": true,
+        "seed_schedule_order_is_distinct_from_generation_provenance": true
+      },
+      "base_contract_id": "analysis:7fefd9b38d1b314880d017421b77cff55642a1f3eaf6cc616005bd7d0c55009b",
+      "canonical_estimands": ["Positive yaw: Diffusion Policy minus chunked BC success gap at +0.05 rad minus the gap at −0.05 rad.", "Mirrored negative yaw: the same gap at −0.05 rad minus the gap at +0.05 rad."]
+    }
+  },
+  "runners": [
+    {
+      "lane_id": "followup-runner-869",
+      "analyst_lane_id": "followup-analyst-1861",
+      "final_status": {"status": "completed", "completed_at": "2026-11-30T17:36:19Z"},
+      "preflight": {"contract_id": "analysis:f9c7d01c0d8d2f8c208972e210814808ac3a91604d9dad661ab948679de0ef06", "status": "ready", "evidence_role": "primary", "problems": []},
+      "analysis_contract_validation": {
+        "contract_id": "analysis:f9c7d01c0d8d2f8c208972e210814808ac3a91604d9dad661ab948679de0ef06",
+        "executed_code_sha256": ["73e64054dbc5eb7d35c9628e8116688d4a55877d72b6b27fb73e1163da488d70"],
+        "status": "verified", "evidence_role": "primary", "problems": []
+      },
+      "handoff": {
+        "handoff_checks": [{
+          "check_id": "CHK-YAW-CUT-FIXED-PANEL-CONFIRMATION-01",
+          "dataset_sha256": "79b8abf3a8f58d23ca66cbe77a10b11c9efb3692b6eebedd1e8cb08d5c68bfa8",
+          "column_mapping": [{"column": "primary", "key": "analysis_evidence_role"}]
+        }],
+        "handoff_seal": {"status": "sealed", "execution_id": "4d1af7f69b57d4a286f747e10d30444b8ed1d4041f1f04331e15955297093acf"}
+      },
+      "primary_contrasts": "contrast_id,comparator_label,status,estimate,simultaneous_lower,simultaneous_upper,eligible_seeds,acquired_seeds,across_seed_sd\npositive_yaw_cut_gap_change,chunked_bc,estimable,0.31431159420289856,0.06074394888066198,0.5677499086111747,46,48,0.14291566022189905\nnegative_yaw_cut_gap_change,chunked_bc,estimable,0.036231884057971016,-0.21552489388513602,0.28801463347223877,46,48,0.1034171910528435\n"
+    },
+    {
+      "lane_id": "followup-runner-871",
+      "analyst_lane_id": "followup-analyst-1877",
+      "final_status": {"status": "completed", "completed_at": "2026-11-30T21:26:58Z"},
+      "preflight": {"contract_id": "analysis:23423ed6ff3d0da8ea0a4eb3b391b85cc935a93424727cae7f06cba2a88dc239", "status": "ready", "evidence_role": "primary", "problems": []},
+      "analysis_contract_validation": {
+        "contract_id": "analysis:23423ed6ff3d0da8ea0a4eb3b391b85cc935a93424727cae7f06cba2a88dc239",
+        "executed_code_sha256": ["e319de7610c687983c3d631229c22aebc31523bb3075402fd101b0352e59dea4"],
+        "status": "verified", "evidence_role": "primary", "problems": []
+      },
+      "handoff": {
+        "handoff_checks": [{
+          "check_id": "chk-yaw-cut-fixed-panel-confirmation-v2",
+          "dataset_sha256": "79b8abf3a8f58d23ca66cbe77a10b11c9efb3692b6eebedd1e8cb08d5c68bfa8",
+          "column_mapping": [{"column": "primary", "key": "analysis_evidence_role"}]
+        }],
+        "handoff_seal": {"status": "sealed", "execution_id": "eab22f0f6b150547c3e8b90039f5c36545627d248ceed26e00195894324961ba"}
+      },
+      "primary_contrasts": "contrast_id,comparator_label,status,estimate,simultaneous_lower,simultaneous_upper,eligible_seeds,acquired_seeds,across_seed_sd\npositive_yaw_cut_gap_change,chunked_bc,estimable,0.31431159420289856,0.06074394888066181,0.5677499086111748,46,48,0.14291566022189905\nnegative_yaw_cut_gap_change,chunked_bc,estimable,0.036231884057971016,-0.21552489388513618,0.2880146334722389,46,48,0.1034171910528435\n"
+    },
+    {
+      "lane_id": "followup-runner-872",
+      "analyst_lane_id": "followup-analyst-1879",
+      "final_status": {"status": "completed", "completed_at": "2026-11-30T21:27:03Z"},
+      "preflight": {"contract_id": "analysis:23423ed6ff3d0da8ea0a4eb3b391b85cc935a93424727cae7f06cba2a88dc239", "status": "ready", "evidence_role": "primary", "problems": []},
+      "analysis_contract_validation": {
+        "contract_id": "analysis:23423ed6ff3d0da8ea0a4eb3b391b85cc935a93424727cae7f06cba2a88dc239",
+        "executed_code_sha256": ["87ad350011d259af82170646c2da0165f6fd6b69657163b67b991ec3543c0780"],
+        "status": "verified", "evidence_role": "primary", "problems": []
+      },
+      "handoff": {
+        "handoff_checks": [{
+          "check_id": "chk-yaw-cut-archive-reanalysis-1879",
+          "dataset_sha256": "79b8abf3a8f58d23ca66cbe77a10b11c9efb3692b6eebedd1e8cb08d5c68bfa8",
+          "column_mapping": [{"column": "primary", "key": "analysis_evidence_role"}]
+        }],
+        "handoff_seal": {"status": "sealed", "execution_id": "5b858b2077d0cade883faee9a95680b6e6c6e6f167ec52831b34082d3d39491c"}
+      },
+      "primary_contrasts": "contrast_id,comparator_label,status,estimate,simultaneous_lower,simultaneous_upper,eligible_seeds,acquired_seeds,across_seed_sd\npositive_yaw_cut_gap_change,chunked_bc,estimable,0.31431159420289856,0.060743948880661924,0.5677499086111747,46,48,0.14291566022189905\nnegative_yaw_cut_gap_change,chunked_bc,estimable,0.036231884057971016,-0.21552489388513607,0.28801463347223877,46,48,0.1034171910528435\n"
+    }
+  ]
+}

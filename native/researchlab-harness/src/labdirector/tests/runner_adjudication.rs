@@ -445,6 +445,82 @@ fn a_reprojected_lead_does_not_repeat_the_same_registered_measurement() {
 }
 
 #[test]
+fn archive_audit_revision_does_not_enqueue_repeat_primary_runners() {
+    // MEASURED ON cycle-a-20260919, 2026-11-30: runner 869 measured
+    // the sealed yaw-cut panel. An archive audit revision sent the same primary
+    // contrasts to runners 871 and 872 under fresh handoffs and scripts.
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/cycle-a-repeated-primary.json"
+    )).unwrap();
+    let temp = TempDir::new().unwrap();
+    let paths = build_paths(temp.path());
+    let cycle = fixture["cycle_id"].as_str().unwrap();
+    let runners = fixture["runners"].as_array().unwrap();
+    let original = &fixture["original_contract"];
+    let mut revised = original.clone();
+    for (field, value) in fixture["contract_revision"].as_object().unwrap() {
+        if field == "operational_spec" {
+            revised[field].as_object_mut().unwrap().extend(value.as_object().unwrap().clone());
+        } else {
+            revised[field] = value.clone();
+        }
+    }
+
+    let first = &runners[0];
+    let runner_dir = lane_root(&paths, cycle, first["lane_id"].as_str().unwrap());
+    let first_handoff = lane_root(&paths, cycle, first["analyst_lane_id"].as_str().unwrap())
+        .join("handoff-validation-plan.json");
+    fs::create_dir_all(&runner_dir).unwrap();
+    fs::create_dir_all(first_handoff.parent().unwrap()).unwrap();
+    write_json(&first_handoff, &first["handoff"]).unwrap();
+    write_json(&runner_dir.join("final-status.json"), &first["final_status"]).unwrap();
+    write_json(&runner_dir.join("analysis-contract-preflight.json"), &first["preflight"]).unwrap();
+    write_json(&runner_dir.join("role-plan.json"), &json!({
+        "planner_metadata": {"analysis_request": {"handoff_path": first_handoff,
+            "analyst_handoff": {"analysis_contract": original}}}
+    })).unwrap();
+    write_json(&runner_dir.join("result.json"), &json!({
+        "executed_handoff_path": first_handoff,
+        "analysis_contract_validation": first["analysis_contract_validation"]
+    })).unwrap();
+
+    for record in &runners[1..] {
+        let handoff_path = lane_root(&paths, cycle, record["analyst_lane_id"].as_str().unwrap())
+            .join("handoff-validation-plan.json");
+        let mut handoff = record["handoff"].clone();
+        handoff["analysis_contract"] = revised.clone();
+        handoff["handoff_checks"][0]["dataset"] = revised["dataset"].clone();
+        handoff["handoff_checks"][0]["exposures"] = json!(["cut_rad", "recipe"]);
+        handoff["validation_code_blueprints"] = json!([{"code": "import csv"}]);
+        fs::create_dir_all(handoff_path.parent().unwrap()).unwrap();
+        write_json(&handoff_path, &handoff).unwrap();
+        let analyst_dir = handoff_path.parent().unwrap();
+        write_json(&analyst_dir.join("run-state.json"), &json!({"role": "analyst"})).unwrap();
+        write_json(&analyst_dir.join("final-status.json"), &json!({"status": "completed"})).unwrap();
+        let actions_for = |payload| {
+            let mut actions = Vec::new();
+            push_analyst_handoff_followup_action(
+                &paths, cycle, &mut actions, "analyst-handoff", "latest-executable-analyst-handoff",
+                handoff_path.display().to_string(), payload, 285, "",
+            ).unwrap();
+            actions
+        };
+        assert!(actions_for(handoff.clone()).is_empty(), "{} would repeat runner 869", record["lane_id"]);
+        assert_eq!(latest_executable_analyst_handoff_served(&paths, cycle).unwrap(), Some(true));
+        let mut ranked = vec![json!({"brief_id": "analyst-handoff", "handoff_path": handoff_path})];
+        inject_latest_executable_analyst_handoff_action(&paths, cycle, &mut ranked).unwrap();
+        assert!(ranked.is_empty());
+        let mut changed = handoff.clone();
+        changed["analysis_contract"]["operational_spec"]["confidence_sequence"]["max_bet"] = json!(0.3);
+        assert_eq!(actions_for(changed).len(), 1);
+        handoff["handoff_checks"][0]["column_mapping"][0]["column"] = json!("supporting");
+        assert_eq!(actions_for(handoff).len(), 1);
+    }
+    let notices = fs::read_to_string(crate::core::support::harness_notices_path(&paths, cycle)).unwrap();
+    assert_eq!(notices.lines().filter(|line| line.contains("\"measured_by\":[\"followup-runner-869\"]")).count(), 2);
+}
+
+#[test]
 fn a_spent_followup_budget_is_said_once_per_budget() {
     let temp = TempDir::new().unwrap();
     let paths = build_paths(temp.path());

@@ -22,13 +22,17 @@ pub(crate) fn inject_latest_executable_analyst_handoff_action(
         return Ok(());
     }
     let handoff_key = normalized_path_key(&handoff_path);
-    if ranked_actions.iter().any(|action| {
+    let same_handoff_action = |action: &Value| {
         action.get("brief_id").and_then(Value::as_str) == Some("analyst-handoff")
             && direct_handoff_action_path(action)
                 .map(normalized_path_key)
                 .map(|path| path == handoff_key)
                 .unwrap_or(false)
-    }) {
+    };
+    if ranked_actions.iter().any(same_handoff_action) {
+        if hold_already_measured_primary_handoff(paths, cycle_id, &handoff_path, &handoff_payload)? {
+            ranked_actions.retain(|action| !same_handoff_action(action));
+        }
         return Ok(());
     }
     ranked_actions
