@@ -351,8 +351,13 @@ function undecidedExperimentFindings({ root, cycleId }) {
     target_rubric: "experiment_request_decision",
     required_for_gate: true,
     description:
-      `decide the experiment the author requested: ${text(item.experiment).slice(0, 200)}`
-      + " -- adopt or decline, with a reason either way",
+      (item.raised_by === "paper-gate:venue-evaluation-norm"
+        ? `the paper gate found the evaluation below ${text(item.venue) || "the target venue"}'s own norm`
+          + ` (${text(item.venue_norm).slice(0, 160)}). Decide whether to run more experiments to reach it:`
+          + ` ${text(item.experiment).slice(0, 200)}`
+        : `decide the experiment the author requested: ${text(item.experiment).slice(0, 200)}`)
+      + " -- adopt or decline, with a reason either way, in experiment_request_decisions copying"
+      + ` claim_it_would_support verbatim ("${text(item.claim_it_would_support).slice(0, 160)}")`,
     blocker_reasons: [text(item.claim_it_would_support)],
     experiment_request: item,
   }));

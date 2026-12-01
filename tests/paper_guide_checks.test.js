@@ -41,3 +41,10 @@ test("every figure must be the subject of a sentence", () => {
   const paper = { figure_panels: [{}, {}, {}], results: ["Figure 1 shows the gap. As shown in Fig. 3, it holds."] };
   assert.deepEqual(uncitedFigures(paper), [2]);
 });
+
+test("a limitations section the venue requires is not a breach of section 7", () => {
+  const venue = { format: { section_structure: "The author page requires ... a Limitations section." } };
+  const checks = guideChecks({ results: [prose(20)], limitations: ["scope of the panel"], target_venue: venue });
+  assert.ok(!item(checks, "strong_results_only").reasons.some((reason) => /limitations section/.test(reason)));
+});
+

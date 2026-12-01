@@ -163,8 +163,17 @@ function guideChecks(paper) {
   } else {
     proseReasons.push(`R27: the body has ${stats.words} words, too few to write the argument`);
   }
-  const limitationsSection = asArray(paper?.limitations).length > 0
-    || asArray(paper?.sections).some((section) => /limitation/i.test(String(section?.heading || "")));
+  // Section 10, step 7: a section the venue requires is present and follows the
+  // venue's instructions. MEASURED 2026-12-01: RSS's author page, as the author
+  // recorded it, requires a Limitations section, so there it is not a breach of
+  // section 7; what the section says is still read for retractions above.
+  const venueRequiresLimitations = /limitation/i.test(
+    JSON.stringify(paper?.target_venue?.format?.section_structure || "")
+    + JSON.stringify(paper?.target_venue?.format?.required_sections || ""),
+  );
+  const limitationsSection = !venueRequiresLimitations && (
+    asArray(paper?.limitations).length > 0
+    || asArray(paper?.sections).some((section) => /limitation/i.test(String(section?.heading || ""))));
   return {
     statistics: stats,
     items: [

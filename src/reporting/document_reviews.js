@@ -30,6 +30,8 @@ const {
 const {
   calibratedPaperStandard,
   venueStandardFindings,
+  venueScaleExperimentRequest,
+  VENUE_SCALE_SOURCE,
 } = require("./document_reviews/venue_standard");
 const {
   claimStrengthFindings,
@@ -39,6 +41,7 @@ const {
   adoptedExperimentFollowupActions,
   experimentChannelExhausted,
   readExperimentRequests,
+  recordExperimentRequests,
   undecidedExperimentFindings,
 } = require("./experiment_requests");
 
@@ -810,8 +813,40 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   const standard = calibratedPaperStandard(paper);
   // A run the manuscript depends on that nobody has decided is a document
   // blocker: pressure on the decision without blocking the research loop.
+  // The venue's evaluation norm is the director's to decide, through the same
+  // experiment-request ledger the author's own requests use
+  // (venue_standard.js venueScaleExperimentRequest). Registered before the
+  // ledger is read below, so a new gap is a pending request this same round.
+  const venueScaleRequest = venueScaleExperimentRequest(paper);
+  if (venueScaleRequest) {
+    recordExperimentRequests({ root, cycleId, requests: [venueScaleRequest], source: VENUE_SCALE_SOURCE });
+  }
+  const venueScaleDecision = venueScaleRequest
+    ? asArray(readExperimentRequests({ root, cycleId }).requests).find(
+        (item) => String(item.claim_it_would_support || "") === venueScaleRequest.claim_it_would_support,
+      ) || null
+    : null;
   const undecided = undecidedExperimentFindings({ root, cycleId });
   const standardFindings = venueStandardFindings(paper)
+    // Pending: the ledger's undecided-request blocker carries it to the
+    // director, so the author is not also asked to answer it. Adopted: the run
+    // is coming. Declined: the author owns the consequence -- a venue whose
+    // norm this evaluation meets.
+    .filter((finding) => !(venueScaleRequest && /^the evaluation does not meet /.test(finding)))
+    .concat(
+      venueScaleDecision && venueScaleDecision.status === "declined"
+        ? [
+            `the director declined extending the evaluation to ${venueScaleRequest.venue}'s norm`
+            + ` (${String(venueScaleDecision.decision?.reason || "no reason recorded")}): choose a venue whose`
+            + " recorded evaluation norm this evaluation meets, and record that venue's norm",
+          ]
+        : venueScaleDecision && venueScaleDecision.status === "adopted"
+          ? [
+            `the director adopted extending the evaluation to ${venueScaleRequest.venue}'s norm;`
+            + " the manuscript meets the venue once that run is reported in evaluation_scale",
+          ]
+          : [],
+    )
     .concat(
       claimStrengthFindings(paper, {
         // The same ledger fact the undecided-request rule reads, so the two

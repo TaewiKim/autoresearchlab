@@ -217,6 +217,9 @@ function venueStandardFindings(paper) {
         + "(scenes, resolution, sample counts, scale) and record it with the papers you read",
       );
     } else if (!scale || scale.matches_venue_norm !== true) {
+      // The finding is the director's to decide (venueScaleExperimentRequest):
+      // buildPaperReview registers it as an experiment request and rewrites this
+      // line once the director has adopted or declined it.
       findings.push(
         `the evaluation does not meet ${evidence.name}'s own norm `
         + `(${text(evidence.evaluation_norm.described) || "recorded norm"}): `
@@ -252,7 +255,42 @@ function venueStandardFindings(paper) {
   return findings;
 }
 
+// The venue's evaluation norm, when the manuscript does not meet it, as an
+// experiment request for the director.
+//
+// OWNER DECISION 2026-12-01: whether to run more experiments to reach a venue's
+// evaluation scale is the director's call, not the author's. The finding used
+// to go to the author as a manuscript revision ("state what would have to be
+// measured to reach it, or change the venue"), which an author can only answer
+// with prose. It now enters the experiment-request ledger the director already
+// answers (pending_experiment_requests), with the claim worded the same way
+// every round so the ledger keeps one entry per venue.
+const VENUE_SCALE_SOURCE = "paper-gate:venue-evaluation-norm";
+
+function venueScaleExperimentRequest(paper) {
+  if (!paper) return null;
+  const evidence = calibratedPaperStandard(paper).evidence;
+  if (!evidence.read || !evidence.evaluation_norm) return null;
+  const scale = paper.evaluation_scale && typeof paper.evaluation_scale === "object" ? paper.evaluation_scale : null;
+  if (scale && scale.matches_venue_norm === true) return null;
+  const norm = text(evidence.evaluation_norm.described) || "the evaluation scale of its recent papers";
+  return {
+    claim_it_would_support: `The evaluation meets ${evidence.name}'s own evaluation norm.`,
+    why_current_evidence_is_short: scale?.described
+      ? `This manuscript evaluates on ${text(scale.described)}; ${evidence.name} papers evaluate on ${norm}.`
+      : `${evidence.name} papers evaluate on ${norm}, and the manuscript records no evaluation scale that meets it.`,
+    experiment: text(scale?.why) || `Extend the evaluation to the scale ${evidence.name} papers report: ${norm}.`,
+    what_it_would_measure: "the manuscript's primary comparison at the venue's evaluation scale",
+    result_that_licenses_the_claim: `the primary comparison holds at ${evidence.name}'s evaluation scale`,
+    result_that_refutes_it: "the primary comparison does not hold at that scale",
+    venue: evidence.name,
+    venue_norm: norm,
+  };
+}
+
 module.exports = {
+  VENUE_SCALE_SOURCE,
+  venueScaleExperimentRequest,
   BASE_GATE_THRESHOLD,
   venueStandardEvidence,
   calibratedPaperStandard,
