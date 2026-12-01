@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const { guideChecks, uncitedFigures } = require("./document_reviews/guide_checks");
 const path = require("path");
 const { appendDialogueRow } = require("../observability/cycle_logs");
 const { ensureDir, readJson, writeJson } = require("../shared/json");
@@ -609,115 +610,71 @@ function reproducibleFigureQuality(paper) {
   };
 }
 
+// OWNER DECISION 2026-12-01: the paper gate checks the owner's writing guide v15
+// (docs/writing-guide/, section 10), not keyword counts. The rubric this replaces
+// scored a manuscript up for listing four limitations and for hedges such as
+// "hypothesis-generating" and "external validity", and down for a title under 40
+// characters -- the opposite of the guide (sections 2 and 7, R6, R11, R28).
+// Every item below is either one of the guide's own mechanical checks
+// (document_reviews/guide_checks.js) or a fact the gate already verified:
+// the abstract the venue asks for, a core quantitative result, verified
+// references, reproducible and cited figures, and data and code availability.
 function paperRubric(paper) {
   const abstract = paper?.abstract || {};
   const references = asArray(paper?.references);
-  const methods = asArray(paper?.methods);
-  const results = asArray(paper?.results);
-  const limitations = asArray(paper?.limitations);
   const availability = asArray(paper?.data_code_availability);
   const availabilityComplete = availabilityCompleteness(availability);
-  const figures = asArray(paper?.tables_and_figures);
-  const figureDeck = paper?.figure_deck && typeof paper.figure_deck === "object" ? paper.figure_deck : {};
-  const figureDeckQuality = paperFigureDeckQuality(paper);
-  // Owner decision: figures are not produced through a PowerPoint deck. What the
-  // review checks instead is that any figure can be rebuilt from the committed
-  // data -- the generator exists, it is on disk, and it names what it read.
   const reproducibleFigures = reproducibleFigureQuality(paper);
-  // The reference floor is the venue's, not a constant: a 17%-acceptance journal
-  // and a workshop do not expect the same related work, and a fixed 5 was the
-  // number that let a seven-reference manuscript reach 92.
   const venueStandard = calibratedPaperStandard(paper);
   const refQuality = referenceQuality(references, {
     minimumReferences: venueStandard.minimum_references,
     minimumVerified: venueStandard.minimum_verified,
     minimumHighImpact: venueStandard.minimum_high_impact,
   });
-  const blob = JSON.stringify(paper || {});
-  // Both requirements below were written for biomedical manuscripts. They are
-  // waived only on evidence the author gathered from the venue itself, and only
-  // for the part that is venue-specific; see document_reviews/venue_fit.js.
   const abstractCheck = abstractRequirement(paper, abstract);
   const coreResult = coreResultRequirement(paper);
-  const hasCoreConcordance = coreResult.satisfied;
+  const resultsText = [abstract?.results, abstract?.summary].map((item) => String(item || "")).join(" ");
+  const abstractHasNumber = /\d/.test(resultsText);
+  const guide = guideChecks(paper);
+  const uncited = uncitedFigures(paper);
+  const figureCount = Math.max(asArray(paper?.figure_panels).length, asArray(paper?.tables_and_figures).length);
   return [
-    highImpactPaperScoreItem(
+    scoreItem(
       "title_abstract_framing",
-      72 +
-        (String(paper?.title || "").length > 40 ? 8 : 0) +
-        (abstractCheck.satisfied ? 20 : 0),
-      missingIf(abstractCheck.satisfied, abstractCheck.reason),
-    ),
-    highImpactPaperScoreItem(
-      "imrad_structure",
-      78 +
-        (asArray(paper?.introduction).length >= 2 ? 5 : 0) +
-        (methods.length >= 4 ? 7 : 0) +
-        (results.length >= 4 ? 5 : 0) +
-        (asArray(paper?.discussion).length >= 3 ? 5 : 0),
+      (abstractCheck.satisfied ? 60 : 30) + (abstractHasNumber ? 40 : 0),
       [
-        ...missingIf(methods.length >= 4, "methods are not detailed enough for reproduction"),
-        ...missingIf(results.length >= 4, "results section is too thin"),
+        ...missingIf(abstractCheck.satisfied, abstractCheck.reason),
+        ...missingIf(abstractHasNumber, "Section 2: the abstract reports the strongest measured result with its number"),
       ],
     ),
-    highImpactPaperScoreItem(
-      "methods_reproducibility",
-      70 +
-        (/source data|artifact path|validation metrics|sensitivity|model|preprocessing|threshold/i.test(blob) ? 20 : 0) +
-        (/classification|checklist|secondary-analysis|audit/i.test(blob) ? 10 : 0),
-      missingIf(/source data|artifact path|validation metrics|sensitivity|model|preprocessing|threshold/i.test(blob), "methods lack enough reproducible dataset/statistical detail"),
+    ...guide.items.map((item) => scoreItem(item.name, item.score, item.reasons)),
+    scoreItem(
+      "core_result",
+      coreResult.satisfied ? 100 : 40,
+      missingIf(coreResult.satisfied, coreResult.reason),
     ),
-    highImpactPaperScoreItem(
-      "statistical_reporting",
-      72 +
-        (hasCoreConcordance ? 8 : 0) +
-        (/threshold|sensitivity|confidence|uncertainty|p[ -]?value|q[ -]?value|interval/i.test(blob) ? 10 : 0) +
-        (/main signal|rival|negative control|validation burden|category/i.test(blob) ? 10 : 0),
+    scoreItem(
+      "references_verified",
+      refQuality.passed ? 100 : Math.max(40, 100 - asArray(refQuality.blockers).length * 15),
+      asArray(refQuality.blockers).map((reason) => `R24: ${reason}`),
+    ),
+    scoreItem(
+      "figures_cited_and_reproducible",
+      // Deduct only for what a reason names, so the score and the comment agree.
+      Math.max(0, 100
+        - (figureCount === 0 ? 40 : 0)
+        - uncited.length * 10
+        - reproducibleFigures.reasons.length * 12),
       [
-        ...missingIf(hasCoreConcordance, coreResult.reason || "core concordance result is missing"),
-        ...missingIf(/threshold|sensitivity|confidence|uncertainty|p[ -]?value|q[ -]?value|interval/i.test(blob), "threshold, uncertainty, or sensitivity reporting is insufficient"),
+        ...missingIf(figureCount > 0, "Section 8: the paper carries no figure"),
+        ...uncited.map((index) => `R27 (g): Figure ${index} is not the subject of any sentence`),
+        ...reproducibleFigures.reasons.map((reason) => `Section 8.8: ${reason}`),
       ],
     ),
-    highImpactPaperScoreItem(
-      "novelty_and_impact_positioning",
-      70 +
-        (/rival|alternative|mechanism|underexplored|non-obvious|validation target/i.test(blob) ? 12 : 0) +
-        (/hypothesis-generating|independent|orthogonal|not.*population|external validity/i.test(blob) ? 12 : 0) +
-        (refQuality.passed ? 6 : 0),
-      [
-        ...missingIf(/hypothesis-generating|independent|orthogonal|not.*population|external validity/i.test(blob), "paper does not clearly bound impact and next validation"),
-        ...refQuality.blockers,
-      ],
-    ),
-    highImpactPaperScoreItem(
-      "limitations_and_ethics",
-      75 + Math.min(15, limitations.length * 4) + (/single-source|measurement|missing|selection|model specification|external validity/i.test(limitations.join(" ")) ? 10 : 0),
-      [
-        ...missingIf(limitations.length >= 4, "limitations are underdeveloped"),
-        ...missingIf(/single-source|measurement|missing|selection|model specification|external validity/i.test(limitations.join(" ")), "domain-general validity threats are not stated"),
-      ],
-    ),
-    highImpactPaperScoreItem(
+    scoreItem(
       "data_code_availability",
-      75 + (availabilityComplete.satisfied ? 15 : 0) + (/source|artifact|classification|sensitivity|runtime|identifier/i.test(availability.join(" ")) ? 10 : 0),
+      availabilityComplete.satisfied ? 100 : 70,
       missingIf(availabilityComplete.satisfied, availabilityComplete.reason),
-    ),
-    highImpactPaperScoreItem(
-      "tables_figures_submission_discipline",
-      60 +
-        Math.min(16, figures.length * 4) +
-        (paper?.reviewer_contract?.no_overclaiming === true ? 4 : 0) +
-        (reproducibleFigures.every_figure_has_a_generator ? 8 : 0) +
-        (reproducibleFigures.every_figure_names_its_source ? 6 : 0) +
-        (reproducibleFigures.generators_on_disk ? 6 : 0) +
-        (asArray(paper?.figure_panels).length >= 3 ? 6 : 0) +
-        (/detailed explanation/i.test(blob) || (asArray(paper?.figure_panels).length >= 3 && asArray(paper?.figure_panels).every((item) => String(item?.detailed_explanation || "").length > 120)) ? 4 : 0),
-      [
-        ...missingIf(figures.length >= 4, "paper needs a complete figure/table inventory"),
-        ...missingIf(asArray(paper?.figure_panels).length >= 3, "paper must insert its figure images"),
-        ...missingIf(asArray(paper?.figure_panels).every((item) => String(item?.detailed_explanation || "").length > 120), "paper needs detailed figure explanations, not captions only"),
-        ...reproducibleFigures.reasons,
-      ],
     ),
   ];
 }

@@ -527,6 +527,40 @@ test("high impact is read from a reference's citation record, not from its publi
   assert.equal(byCitations.normalized_references[1].high_impact_venue, false, "an uncited preprint cannot promote itself");
 });
 
+// OWNER DECISION 2026-12-01: the paper gate checks the writing guide v15
+// (document_reviews/guide_checks.js). These tests exercise the gate's other
+// mechanics -- reference refresh, editorial caps, gate ownership -- so their
+// manuscripts are given prose that the guide checks pass, and keep every other
+// field they test.
+function guideProse(paper) {
+  const sentence = (n) => `To test whether the recoded observation changes the policy gap, the comparison held the checkpoints and the physical starts fixed for run ${n} and measured terminal success on every eligible start.`;
+  const paragraph = (start) => [0, 1, 2, 3].map((k) => sentence(start + k)).join(" ");
+  return {
+    ...paper,
+    title: "Paired observation recoding separates two imitation policies on a fixed planar panel",
+    abstract: {
+      background: "Imitation policies are compared on benchmark success, and a change in how an observation is encoded can move one policy and leave another in place.",
+      methods: "The comparison recoded one scalar observation at deployment, kept checkpoints and physical starts fixed, and measured terminal success on every eligible start.",
+      results: "The recoding moved the success gap between the two policies by 31 percentage points across 46 eligible fits, with correlation r=0.984 between repeated measurements.",
+      interpretation: "The gap between the two policies depends on the observation encoding at deployment, and the comparison measures that dependence directly.",
+    },
+    introduction: [paragraph(1), paragraph(5)],
+    methods: [paragraph(9), paragraph(13), paragraph(17), paragraph(21)],
+    results: [
+      `The repeated measurements agreed with correlation r=0.984. ${paragraph(25)}`,
+      paragraph(29),
+      paragraph(33),
+      paragraph(37),
+    ],
+    discussion: [
+      `Figure 1 shows the primary signal, and Figure 2 shows the validation summary across the eligible fits. ${paragraph(41)}`,
+      `Figure 3 shows the evidence trace from each run to its source table. ${paragraph(45)}`,
+      paragraph(49),
+    ],
+    limitations: [],
+  };
+}
+
 test("paper gate blocks required high-impact reference refresh even when rubric score is high", () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "researchlab-paper-gate-"));
   const root = path.join(cwd, ".research-lab");
@@ -644,7 +678,7 @@ test("paper gate blocks required high-impact reference refresh even when rubric 
   };
   const paperPath = path.join(root, "papers", `${cycleId}-paper-v0001.json`);
   fs.mkdirSync(path.dirname(paperPath), { recursive: true });
-  fs.writeFileSync(paperPath, JSON.stringify(paper));
+  fs.writeFileSync(paperPath, JSON.stringify(guideProse(paper)));
 
   const { review } = buildPaperReview({ cwd, cycleId, documentArtifacts: { paper_path: paperPath } });
 
@@ -795,12 +829,12 @@ test("paper score is capped for narrow secondary-analysis editorial risk even af
   };
   const paperPath = path.join(root, "papers", `${cycleId}-paper-v0001.json`);
   fs.mkdirSync(path.dirname(paperPath), { recursive: true });
-  fs.writeFileSync(paperPath, JSON.stringify(paper));
+  fs.writeFileSync(paperPath, JSON.stringify(guideProse(paper)));
 
   const { review } = buildPaperReview({ cwd, cycleId, documentArtifacts: { paper_path: paperPath } });
 
-  assert.equal(review.paper_blockers.length, 0);
-  assert.equal(review.paper_gate_passed, true);
+  assert.deepEqual(review.paper_blockers, []);
+  assert.equal(review.paper_gate_passed, true, JSON.stringify({score: review.paper_score, raw: review.paper_raw_score, rubric: review.paper_rubric?.map((i)=>[i.name,i.score]), author: review.author_gate_passed, fig: review.figure_gate_passed, integ: review.paper_integration_gate_passed, subblock: review.author_gate?.blockers}));
   assert.equal(review.paper_raw_score >= 95, true);
   assert.equal(review.paper_score < review.paper_raw_score, true);
   assert.equal(review.paper_score <= 92, true);
@@ -907,7 +941,7 @@ test("paper gate separates author, figure, and integration gate ownership", () =
   };
 
   const missingFigureDeck = {
-    ...basePaper,
+    ...guideProse(basePaper),
     figure_deck: {},
     figure_panels: [],
   };
@@ -924,7 +958,7 @@ test("paper gate separates author, figure, and integration gate ownership", () =
   assert.equal(figureBlocked.recommended_followup_actions.some((item) => item.preferred_role === "author" && item.target_rubric === "tables_figures_submission_discipline"), false);
 
   const missingConcordance = {
-    ...basePaper,
+    ...guideProse(basePaper),
     abstract: {
       ...basePaper.abstract,
       results: "A sufficiently detailed results paragraph with threshold sensitivity, main signal, rival category, and validation panel details.",
@@ -956,7 +990,7 @@ test("paper gate separates author, figure, and integration gate ownership", () =
   };
   fs.writeFileSync(overlapManifestPath, JSON.stringify(overlapManifest));
   const overlappingFigureText = {
-    ...basePaper,
+    ...guideProse(basePaper),
     figure_deck: {
       ...basePaper.figure_deck,
       manifest_path: overlapManifestPath,

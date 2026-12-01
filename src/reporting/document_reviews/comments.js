@@ -164,183 +164,38 @@ function buildPaperReviewComments(paper, rubric, editorialRisk = null) {
       }),
     ];
   }
-  const byName = rubricByName(rubric);
-  const blob = JSON.stringify(paper || {});
-  const hasFigureDeck = Boolean(paper?.figure_deck?.pptx_path);
-  const hasSvgPptPolicy = /svg/i.test(JSON.stringify(paper?.figure_deck || {})) && /ppt/i.test(JSON.stringify(paper?.figure_deck || {}));
-  const figureDeckQuality = paperFigureDeckQuality(paper);
-  const refQuality = referenceQuality(paper?.references, {
-    minimumReferences: 5,
-    minimumVerified: 4,
-    minimumHighImpact: 2,
+  // OWNER DECISION 2026-12-01: one comment per rubric item, in the words of the
+  // writing guide v15 check that produced it (document_reviews/guide_checks.js).
+  // The comments this replaces carried fixed advice from a biomedical template --
+  // build a PPTX figure deck, keep the claim "dataset-internal", run a Fisher
+  // test, state the limitations -- and reached author lanes as required
+  // revisions that the guide forbids. Each comment now asks only for what its
+  // check found, and names the guide's rule.
+  const SECTIONS = {
+    title_abstract_framing: ["title_abstract", "The title and abstract follow the venue's form and the abstract reports the strongest measured result with its number (writing guide R1, section 2)."],
+    no_research_process: ["research_process", "The paper, its captions and its supplement describe the final method under the final protocol and nothing about how the work got there (R10, section 10 step 0)."],
+    strong_results_only: ["claim_strength", "Only strong results that agree with the claim are reported, at the strength their evidence supports; no sentence shrinks or excuses the result and there is no limitations section (R6, R11, section 7)."],
+    positive_comparatives: ["comparatives", "Results about the method are stated in positive or neutral form, with both compared values printed (R19)."],
+    one_story_dry_results: ["one_story", "The abstract, introduction and discussion tell one problem, bottleneck and solution; no novelty words, and no interpretation is added to a number (R28)."],
+    prose_register: ["prose", "Sentences are written the way the field writes them, with connectives instead of semicolons, colons and dashes, no conversational frames and no stage-setting (R17, R27)."],
+    core_result: ["statistical_results", "The paper reports a core quantitative result bound to committed artifacts."],
+    references_verified: ["references", "Every reference resolves and is verified against its publisher or index record and against what it is cited for (R24)."],
+    figures_cited_and_reproducible: ["figures_tables", "Every figure is drawn from a committed artifact by a generator on disk, and is the subject of a sentence in the text (section 8.8, R27 g)."],
+    data_code_availability: ["data_code_availability", "Data and code availability is stated with stable identifiers."],
+  };
+  const comments = asArray(rubric).map((item, index) => {
+    const [section, summary] = SECTIONS[item?.name] || [String(item?.name || "section"), `Rubric item ${item?.name}.`];
+    const reasons = asArray(item?.reasons);
+    return sectionComment({
+      prefix: "paper-review",
+      index,
+      section,
+      rubricItem: item,
+      summary,
+      concerns: reasons,
+      requiredRevisions: reasons.map((reason) => `Resolve: ${reason}`),
+    });
   });
-  const comments = [
-    sectionComment({
-      prefix: "paper-review",
-      index: 0,
-      section: "title_abstract",
-      rubricItem: byName.get("title_abstract_framing"),
-      summary: "The title and structured abstract are checked for a narrow, falsifiable claim and enough quantitative signal to let a journal editor triage the paper.",
-      evidenceObserved: Object.entries(paper.abstract || {}).map(([key, value]) => `${key}: ${String(value || "").slice(0, 180)}`),
-      strengths: ["The abstract is structured and frames the claim as dataset-internal rather than population-level."],
-      concerns: asArray(byName.get("title_abstract_framing")?.reasons),
-      requiredRevisions: asArray(byName.get("title_abstract_framing")?.reasons).map((reason) => `Resolve: ${reason}`),
-      suggestedRevisions: ["Keep sample size, primary comparison, main quantitative threshold, and claim scope visible in the abstract."],
-    }),
-    sectionComment({
-      prefix: "paper-review",
-      index: 1,
-      section: "introduction_discussion_positioning",
-      rubricItem: byName.get("novelty_and_impact_positioning"),
-      summary: "Novelty is reviewed as a disciplined re-ranking of the dominant signal in the available evidence package, not as an unsupported broad mechanism claim.",
-      evidenceObserved: asArray(paper.discussion).slice(0, 4),
-      strengths: ["The discussion separates the positive dataset-native observation from untested rival explanations and broader generalization."],
-      concerns: asArray(byName.get("novelty_and_impact_positioning")?.reasons),
-      requiredRevisions: asArray(byName.get("novelty_and_impact_positioning")?.reasons).map((reason) => `Resolve: ${reason}`),
-      suggestedRevisions: ["Add or preserve direct contrast to independent, orthogonal, or stricter sensitivity validation opportunities."],
-      suggestedAdditionalAnalysis: [
-        "Run a high-impact reference refresh before final submission if fewer than two verified high-impact journal references support the framing.",
-      ],
-    }),
-    sectionComment({
-      prefix: "paper-review",
-      index: 2,
-      section: "methods_reproducibility",
-      rubricItem: byName.get("methods_reproducibility"),
-      summary: "Methods are checked for source-data identity, sample structure, transformations, classification rules, and secondary-analysis reporting disclosures.",
-      evidenceObserved: asArray(paper.methods).slice(0, 6),
-      strengths: ["The methods identify source data, sample structure, transformations, thresholds, generated artifacts, and sensitivity checks."],
-      concerns: asArray(byName.get("methods_reproducibility")?.reasons),
-      requiredRevisions: asArray(byName.get("methods_reproducibility")?.reasons).map((reason) => `Resolve: ${reason}`),
-      suggestedRevisions: ["State the exact regular-expression classification rules and the one-sided Fisher exact test for class-size normalization."],
-      suggestedAdditionalAnalysis: [
-        "If richer source data and design metadata are available, run the stronger model-based reanalysis or document why it remains infeasible.",
-        "Refresh the validation checklist whenever an author-led method clarification changes a quantitative claim.",
-      ],
-    }),
-    sectionComment({
-      prefix: "paper-review",
-      index: 3,
-      section: "statistical_results",
-      rubricItem: byName.get("statistical_reporting"),
-      summary: "Statistical reporting is checked for exact numeric anchors, sensitivity thresholds, and the rival-class comparison that carries the paper.",
-      evidenceObserved: asArray(paper.results).slice(0, 7),
-      strengths: ["The results report concordance, threshold sensitivity, category counts, and rival-evidence balance."],
-      concerns: asArray(byName.get("statistical_reporting")?.reasons),
-      requiredRevisions: asArray(byName.get("statistical_reporting")?.reasons).map((reason) => `Resolve: ${reason}`),
-      suggestedRevisions: ["Keep concordance, threshold sensitivity, and main-versus-rival quantitative contrasts together."],
-      suggestedAdditionalAnalysis: [
-        "Regenerate feature-level source tables if top anchors, uncertainty values, or validation-panel definitions drift after revision.",
-        "Re-run class-size-normalized sensitivity when classification rules or thresholds change.",
-      ],
-    }),
-    sectionComment({
-      prefix: "paper-review",
-      index: 4,
-      section: "figures_tables",
-      rubricItem: byName.get("tables_figures_submission_discipline"),
-      summary: "Figures are reviewed as submission assets, not only as analysis previews.",
-      evidenceObserved: [
-        `tables_and_figures=${asArray(paper.tables_and_figures).length}`,
-        `figure_deck=${hasFigureDeck ? paper.figure_deck.pptx_path : "missing"}`,
-        `svg_ppt_policy=${hasSvgPptPolicy ? "present" : "missing"}`,
-        `axis_label_quality=${figureDeckQuality.complete ? "complete" : "incomplete"}`,
-        `inserted_figure_images=${asArray(paper.figure_panels).length}`,
-        ...asArray(figureDeckQuality.reasons).slice(0, 4),
-      ],
-      strengths: hasFigureDeck
-        ? ["A separate PPT figure deck is linked from the manuscript metadata."]
-        : [],
-      concerns: [
-        ...asArray(byName.get("tables_figures_submission_discipline")?.reasons),
-        ...(!hasFigureDeck ? ["A journal-facing figure deck should be produced separately from the paper text."] : []),
-        ...(!hasSvgPptPolicy ? ["Figure artwork must be SVG-only while labels stay editable in PPT and captions stay in LaTeX/manifest text."] : []),
-        ...(!figureDeckQuality.complete ? ["Figure deck labels, rendered PNG QA, or LaTeX caption ownership are not complete enough for manuscript figures."] : []),
-      ],
-      requiredRevisions: [
-        ...asArray(byName.get("tables_figures_submission_discipline")?.reasons).map((reason) => `Resolve: ${reason}`),
-        ...(!hasFigureDeck ? ["Create a separate PPTX figure deck and link its manifest from the paper artifact."] : []),
-        ...(!hasSvgPptPolicy ? ["Use SVG files without embedded text for artwork, editable PPT text boxes for labels, and LaTeX/manifest text for captions."] : []),
-        ...(!figureDeckQuality.complete ? ["Regenerate the figure deck through ResearchLab illustrator/figure-deck builder with complete editable PPT labels, no embedded caption/title prose, >=8 pt text, and passing rendered_image_quality QA."] : []),
-        ...(asArray(paper.figure_panels).length < 3 ? ["Insert exported paper images from the ResearchLab PPT figure deck into the manuscript body."] : []),
-        ...(asArray(paper.figure_panels).some((item) => String(item?.detailed_explanation || "").length < 120) ? ["Expand each figure legend with a detailed explanation of what the reader should conclude and which source tables support it."] : []),
-      ],
-      suggestedRevisions: ["Treat the manuscript figure inventory as a pointer to the PPT deck, SVG assets, source CSVs, and editable text boxes."],
-      suggestedAdditionalAnalysis: [
-        "Create figure-source tables for primary signal, validation summary, and evidence-trace panels before visual polishing.",
-      ],
-    }),
-    sectionComment({
-      prefix: "paper-review",
-      index: 5,
-      section: "limitations_ethics_availability",
-      rubricItem: byName.get("limitations_and_ethics"),
-      summary: "Limitations, ethics, and data availability are checked for inherited-source disclosure and prevention of mechanistic overreach.",
-      evidenceObserved: asArray(paper.limitations).concat(asArray(paper.data_code_availability)).slice(0, 9),
-      strengths: ["The paper states source, measurement, single-source, model-specification, and independent-validation limitations."],
-      concerns: asArray(byName.get("limitations_and_ethics")?.reasons),
-      requiredRevisions: asArray(byName.get("limitations_and_ethics")?.reasons).map((reason) => `Resolve: ${reason}`),
-      suggestedRevisions: ["Keep ethics/accession language tied to the public source rather than implying a new human-subject collection."],
-    }),
-    sectionComment({
-      prefix: "paper-review",
-      index: 6,
-      section: "data_code_availability",
-      rubricItem: byName.get("data_code_availability"),
-      summary: "Availability is checked for reproducible source identifiers and generated-artifact discoverability.",
-      evidenceObserved: asArray(paper.data_code_availability),
-      strengths: ["Source identifiers and generated artifact locations are listed."],
-      concerns: asArray(byName.get("data_code_availability")?.reasons),
-      requiredRevisions: asArray(byName.get("data_code_availability")?.reasons).map((reason) => `Resolve: ${reason}`),
-      suggestedRevisions: ["Keep artifact paths stable enough that an author can execute review-driven reanalysis without searching the runtime tree."],
-    }),
-    sectionComment({
-      prefix: "paper-review",
-      index: 7,
-      section: "references",
-      rubricItem: byName.get("novelty_and_impact_positioning"),
-      summary: "References are reviewed for verified identifiers, trusted-source metadata, and high-impact journal positioning rather than citation count alone.",
-      evidenceObserved: [
-        `article_references=${refQuality.article_reference_count}`,
-        `verified_article_references=${refQuality.verified_article_reference_count}`,
-        `high_impact_references=${refQuality.high_impact_reference_count}`,
-        ...asArray(refQuality.blockers).slice(0, 4),
-      ],
-      strengths: refQuality.high_impact_reference_count > 0
-        ? ["At least one high-impact contextual source is present."]
-        : [],
-      concerns: asArray(refQuality.blockers),
-      requiredRevisions: asArray(refQuality.blockers).map((reason) => `Resolve: ${reason}`),
-      suggestedRevisions: [
-        // Naming journals here pins the advice to one field. What makes a
-        // reference authoritative is that it resolves and that its venue clears
-        // the standard the cycle recorded for its own target.
-        "Prefer articles backed by a resolvable persistent identifier, from venues that clear the recorded venue standard for this cycle's target rather than from any fixed list of journal names.",
-        "Separate the primary dataset citation from contextual high-impact references.",
-      ],
-      suggestedAdditionalAnalysis: [
-        "Run Crossref/OpenAlex/PubMed verification for every manuscript reference and replace weak metadata-only citations.",
-      ],
-    }),
-    sectionComment({
-      prefix: "paper-review",
-      index: 8,
-      section: "claim_scope",
-      rubricItem: byName.get("imrad_structure"),
-      summary: "The full IMRaD flow is reviewed for whether each section supports the same bounded claim.",
-      evidenceObserved: [
-        `introduction=${asArray(paper.introduction).length}`,
-        `methods=${asArray(paper.methods).length}`,
-        `results=${asArray(paper.results).length}`,
-        `discussion=${asArray(paper.discussion).length}`,
-        `overclaim_guard=${/hypothesis-generating|not.*population|dataset|slice/i.test(blob) ? "present" : "weak"}`,
-      ],
-      strengths: ["The manuscript keeps methods and results aligned to the same dataset-internal hypothesis."],
-      concerns: asArray(byName.get("imrad_structure")?.reasons),
-      requiredRevisions: asArray(byName.get("imrad_structure")?.reasons).map((reason) => `Resolve: ${reason}`),
-      suggestedRevisions: ["Reject new domain claims unless they are backed by a generated artifact or explicit external validation plan."],
-    }),
-  ];
   const riskComment = buildEditorialRiskComment(paper, editorialRisk, comments.length);
   return riskComment ? comments.concat(riskComment) : comments;
 }

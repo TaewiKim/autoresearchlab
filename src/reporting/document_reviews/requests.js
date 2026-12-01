@@ -226,12 +226,16 @@ function followupActions(kind, rubric, threshold = HIGH_IMPACT_THRESHOLD) {
     }));
 }
 
+// The figure item is the illustrator's; everything else is the author's
+// (writing guide v15: docs/writing-guide/illustrator.md and author.md).
+const FIGURE_RUBRIC_ITEMS = new Set(["figures_cited_and_reproducible", "tables_figures_submission_discipline"]);
+
 function paperAuthorRubric(rubric) {
-  return asArray(rubric).filter((item) => item?.name !== "tables_figures_submission_discipline");
+  return asArray(rubric).filter((item) => !FIGURE_RUBRIC_ITEMS.has(item?.name));
 }
 
 function paperFigureRubric(rubric) {
-  return asArray(rubric).filter((item) => item?.name === "tables_figures_submission_discipline");
+  return asArray(rubric).filter((item) => FIGURE_RUBRIC_ITEMS.has(item?.name));
 }
 
 function rubricBlockers(rubric, threshold = HIGH_IMPACT_THRESHOLD) {
@@ -281,7 +285,7 @@ function paperFigureRubricFollowupActions(rubric, threshold = HIGH_IMPACT_THRESH
       target_score: threshold,
       current_score: Number(item.score || 0),
       blocker_reasons: item.reasons || [],
-      description: "revise the manuscript figure deck and visual assets to satisfy high-impact journal figure/table expectations",
+      description: "redraw the figures to docs/writing-guide/illustrator.md: each from a committed artifact by a generator on disk, each the subject of a sentence in the text",
     }));
 }
 
