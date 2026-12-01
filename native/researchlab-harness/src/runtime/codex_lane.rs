@@ -633,6 +633,18 @@ impl CodexExecutionPolicy {
         }
     }
 
+    /// An author lane also reaches the venues' own author guidelines
+    /// (VENUE_GUIDELINE_DOMAINS). Only a scoped profile is widened.
+    fn with_venue_guidelines(self, enabled: bool) -> Self {
+        match (enabled, self.network_profile.as_ref()) {
+            (true, Some(profile)) => {
+                let network_profile = Some(profile.with_venue_guidelines());
+                Self { network_profile, ..self }
+            }
+            _ => self,
+        }
+    }
+
     fn network_mode(&self, runtime: AgentRuntime) -> &str {
         match self.network_profile.as_ref() {
             Some(profile) if runtime == AgentRuntime::Codex => profile.mode,
@@ -1139,6 +1151,15 @@ mod execution_policy_tests {
         assert_eq!(scout["permission_profile"], "researchlab_scholarly");
         assert_eq!(scout["network_mode"], "limited");
         assert_eq!(scout["network_domains"], json!(SCHOLARLY_NETWORK_DOMAINS));
+        // OWNER DECISION 2026-12-01: an author lane reads the venue's own guidelines.
+        let mut author = json!({});
+        record_network_policy(&mut author, &scholarly_policy().with_venue_guidelines(true), AgentRuntime::Codex);
+        let author_domains = author["network_domains"].as_array().unwrap();
+        assert!(author_domains.contains(&json!("ieeeauthorcenter.ieee.org")));
+        assert!(author_domains.contains(&json!("api.openalex.org")), "the scholarly hosts stay");
+        let mut unwidened = json!({});
+        record_network_policy(&mut unwidened, &scholarly_policy().with_venue_guidelines(false), AgentRuntime::Codex);
+        assert_eq!(unwidened["network_domains"], json!(SCHOLARLY_NETWORK_DOMAINS));
 
         let mut claude = json!({});
         record_network_policy(&mut claude, &scholarly_policy(), AgentRuntime::Claude);
@@ -1978,7 +1999,9 @@ pub(crate) fn run_codex_agent_lane(
         } else {
             None
         };
-        CodexExecutionPolicy::from_env()?.for_lane(provisions_environment, assets.as_ref())
+        CodexExecutionPolicy::from_env()?
+            .for_lane(provisions_environment, assets.as_ref())
+            .with_venue_guidelines(contract.role == "author")
     } else {
         CodexExecutionPolicy::from_values(None, None)?
     };

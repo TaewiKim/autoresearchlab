@@ -6,6 +6,60 @@ use std::path::Path;
 use crate::core::model::{AuthState, LaneContract};
 
 pub(crate) const SCHOLARLY_NETWORK_PROFILE: &str = "researchlab_scholarly";
+/// Venue author-guideline hosts, added for author lanes only.
+///
+/// OWNER DECISION 2026-12-01: the author chooses the target venue and reads its
+/// current author guidelines itself. MEASURED ON cycle-a-20260919,
+/// 2026-12-01: followup-author-07 stopped at Stage 0 asking for a venue to be
+/// assigned, because its lane could reach only the scholarly indexes and no
+/// venue's own instructions.
+pub(crate) const VENUE_GUIDELINE_DOMAINS: &[&str] = &[
+    // IEEE and its Robotics and Automation Society (ICRA, IROS, RA-L, T-RO, T-ASE)
+    "ieeeauthorcenter.ieee.org",
+    "journals.ieeeauthorcenter.ieee.org",
+    "conferences.ieeeauthorcenter.ieee.org",
+    "www.ieee.org",
+    "ieeexplore.ieee.org",
+    "www.ieee-ras.org",
+    "ieee-ras.org",
+    "ras.papercept.net",
+    "2026.ieee-icra.org",
+    "2027.ieee-icra.org",
+    // Robotics and machine-learning conferences and proceedings
+    "roboticsconference.org",
+    "www.roboticsconference.org",
+    "www.roboticsproceedings.org",
+    "www.corl.org",
+    "corl.org",
+    "proceedings.mlr.press",
+    "openreview.net",
+    "neurips.cc",
+    "icml.cc",
+    "iclr.cc",
+    "www.jmlr.org",
+    "jmlr.org",
+    "aaai.org",
+    "ijcai.org",
+    "www.usenix.org",
+    "dl.acm.org",
+    "www.acm.org",
+    // Journal publishers
+    "www.elsevier.com",
+    "www.sciencedirect.com",
+    "link.springer.com",
+    "www.springer.com",
+    "www.nature.com",
+    "www.science.org",
+    "journals.sagepub.com",
+    "us.sagepub.com",
+    "onlinelibrary.wiley.com",
+    "authorservices.wiley.com",
+    "www.tandfonline.com",
+    "academic.oup.com",
+    "www.frontiersin.org",
+    "www.mdpi.com",
+];
+
 pub(crate) const SCHOLARLY_NETWORK_DOMAINS: &[&str] = &[
     "api.openalex.org",
     "api.crossref.org",
@@ -288,6 +342,18 @@ impl CodexNetworkPermissionProfile {
             domains,
             mode: assets.mode,
         }
+    }
+
+    /// This profile widened by the venue author-guideline hosts, under the same
+    /// name and mode (VENUE_GUIDELINE_DOMAINS).
+    pub(crate) fn with_venue_guidelines(&self) -> Self {
+        let mut domains = self.domains.clone();
+        for domain in VENUE_GUIDELINE_DOMAINS {
+            if !domains.iter().any(|known| known == domain) {
+                domains.push((*domain).to_string());
+            }
+        }
+        Self { name: self.name, domains, mode: self.mode }
     }
 
     pub(crate) fn from_env() -> Result<Option<Self>> {
