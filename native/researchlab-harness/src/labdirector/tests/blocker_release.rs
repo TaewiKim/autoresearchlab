@@ -1008,3 +1008,42 @@ fn a_literature_failure_has_one_owner_the_resume_until_it_gives_up_then_the_dire
     collect_failed_literature_recovery_actions(&paths, cycle, &mut resumes).unwrap();
     assert!(resumes.is_empty(), "the director's decision was answered by another resume: {resumes:?}");
 }
+
+#[test]
+fn an_author_launches_on_the_paper_as_it_is_now_not_as_it_was_when_planned() {
+    // MEASURED ON cycle-a-20260919, 2026-12-01: followup-author-02 to
+    // -06 were planned against paper-v0002 on 2026-11-30 and would have revised
+    // it after the paper was rebuilt for the yaw-cut lead.
+    let temp = TempDir::new().unwrap();
+    let paths = build_paths(temp.path());
+    let cycle = "cg-author-stale-paper";
+    fs::create_dir_all(state_root(&paths)).unwrap();
+    let lane_id = "followup-author-02";
+    let lane_dir = cycle_lanes_root(&paths, cycle).join(lane_id);
+    fs::create_dir_all(&lane_dir).unwrap();
+    let stale = json!({"paper": {"paper_path": "papers/cyc-paper-v0002.json", "score": 61}});
+    write_json(
+        &lane_role_plan_path(&paths, cycle, lane_id),
+        &json!({"lane_id": lane_id, "role": "author", "action_type": "manuscript_standard_followup",
+            "document_review_context": stale.clone(),
+            "planner_metadata": {"document_review_context": stale}}),
+    )
+    .unwrap();
+    write_json(
+        &state_root(&paths).join(format!("{cycle}-paper-review.json")),
+        &json!({"paper_path": "papers/cyc-paper-v0005.json", "paper_score": 40, "paper_blockers": ["abstract is empty"]}),
+    )
+    .unwrap();
+    let contract_value = json!({
+        "cycle_id": cycle, "lane_id": lane_id, "role": "author", "runtime_class": "codex-agent",
+        "mode": "read-write-scoped", "cwd": lane_dir, "task_file": lane_dir.join("task.md"),
+        "output_artifact": null, "fallback_strategy": null,
+    });
+    let contract: LaneContract = serde_json::from_value(contract_value).unwrap();
+    refresh_role_plan_context_before_launch(&paths, cycle, &contract).unwrap();
+    let refreshed = read_json(&lane_role_plan_path(&paths, cycle, lane_id)).unwrap();
+    for pointer in ["/planner_metadata/document_review_context/paper/paper_path", "/document_review_context/paper/paper_path"] {
+        assert_eq!(refreshed.pointer(pointer).and_then(Value::as_str), Some("papers/cyc-paper-v0005.json"), "{pointer}");
+    }
+    assert_eq!(refreshed.pointer("/planner_metadata/document_review_context/paper/score"), Some(&json!(40)));
+}

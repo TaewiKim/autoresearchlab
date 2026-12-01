@@ -585,6 +585,136 @@ fn prior_astra_route_count(paths: &AppPaths, cycle_id: &str) -> usize {
         .count()
 }
 
+// A sub-gate's blockers and actions are a SUBSET of the parent's -- measured
+// on cycle-g-v89: the three sub-gates contributed 4 + 5 + 1 blockers and the
+// parent held exactly those ten, with every sub-gate action byte-identical to
+// a parent one. Carrying them as indices keeps the attribution and drops the
+// second copy. Anything the parent does not hold is kept verbatim rather than
+// dropped, so this can only ever be lossless.
+fn subgate_reference(parent: Option<&Value>, sub: Option<&Value>) -> Value {
+    let Some(sub_items) = sub.and_then(Value::as_array) else {
+        return sub.cloned().unwrap_or_else(|| json!([]));
+    };
+    let parent_items = parent.and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut indices = Vec::new();
+    let mut unmatched = Vec::new();
+    for item in sub_items {
+        match parent_items.iter().position(|candidate| candidate == item) {
+            Some(index) => indices.push(json!(index)),
+            None => unmatched.push(item.clone()),
+        }
+    }
+    let mut reference = serde_json::Map::new();
+    reference.insert("parent_indices".to_string(), Value::Array(indices));
+    if !unmatched.is_empty() {
+        reference.insert("not_in_parent".to_string(), Value::Array(unmatched));
+    }
+    Value::Object(reference)
+}
+
+// Replace a sub-gate's duplicated arrays with references into the parent.
+// `drop_keys` additionally removes payload owned by another role.
+fn project_subgate(gate: Option<&Value>, parent: &Value, drop_keys: &[&str]) -> Value {
+    let Some(object) = gate.and_then(Value::as_object) else {
+        return gate.cloned().unwrap_or(Value::Null);
+    };
+    let mut projected = serde_json::Map::new();
+    for (key, value) in object {
+        if drop_keys.contains(&key.as_str()) {
+            continue;
+        }
+        match key.as_str() {
+            "blockers" | "recommended_followup_actions" => {
+                projected.insert(
+                    key.clone(),
+                    subgate_reference(parent.get(key), Some(value)),
+                );
+            }
+            _ => {
+                projected.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Value::Object(projected)
+}
+
+/// What an author or illustrator lane is shown of the current report and paper
+/// reviews. Built when the lane is planned, and again when it launches
+/// (refresh_document_review_context_before_launch): the paper may have been
+/// rebuilt in between.
+pub(crate) fn document_review_context_for(paths: &AppPaths, cycle_id: &str, role: &str) -> Result<Value> {
+    let report_review_path = state_root(paths).join(format!("{cycle_id}-report-review.json"));
+    let paper_review_path = state_root(paths).join(format!("{cycle_id}-paper-review.json"));
+    let report_review = if report_review_path.exists() {
+        read_json(&report_review_path)?
+    } else {
+        Value::Null
+    };
+    let paper_review = if paper_review_path.exists() {
+        read_json(&paper_review_path)?
+    } else {
+        Value::Null
+    };
+    let mut document_review_context = json!({
+        "report": {
+            "score": report_review.get("report_score").cloned().unwrap_or(Value::Null),
+            "gate_passed": report_review.get("report_gate_passed").cloned().unwrap_or(Value::Null),
+            "blockers": report_review.get("report_blockers").cloned().unwrap_or_else(|| json!([])),
+            "comments": report_review
+                .get("report_review_comments")
+                .or_else(|| report_review.get("section_review_comments"))
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        },
+        "paper": {
+            "score": paper_review.get("paper_score").cloned().unwrap_or(Value::Null),
+            "raw_score": paper_review.get("paper_raw_score").cloned().unwrap_or(Value::Null),
+            "gate_passed": paper_review.get("paper_gate_passed").cloned().unwrap_or(Value::Null),
+            "blockers": paper_review.get("paper_blockers").cloned().unwrap_or_else(|| json!([])),
+            "paper_path": paper_review.get("paper_path").cloned().unwrap_or(Value::Null),
+            "comments": paper_review
+                .get("paper_review_comments")
+                .or_else(|| paper_review.get("section_review_comments"))
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+            "analysis_requests": paper_review.get("analysis_requests").cloned().unwrap_or_else(|| json!([])),
+            "reference_requests": paper_review.get("reference_requests").cloned().unwrap_or_else(|| json!([])),
+            "figure_production_requests": paper_review.get("figure_production_requests").cloned().unwrap_or_else(|| json!([])),
+            // Projected below, once the parent arrays they index into exist.
+            "author_gate": Value::Null,
+            "figure_gate": Value::Null,
+            "paper_integration_gate": Value::Null,
+            "paper_gate_status": paper_review.get("paper_gate_status").cloned().unwrap_or(Value::Null),
+            "recommended_followup_actions": paper_review.get("recommended_followup_actions").cloned().unwrap_or_else(|| json!([])),
+        }
+    });
+    // The figure gate is the illustrator's (`owner_role: illustrator`) and was
+    // being shipped whole into every author prompt: 31.4 KB of verification
+    // requests carrying generator paths and verdict contracts, evidence
+    // checks, a verdict store, and a production-request list identical to the
+    // paper-level one in 65 of 65 lanes. The author keeps the gate's verdict
+    // and the work assigned to it, not the illustrator's execution detail.
+    const ILLUSTRATOR_EXECUTION_DETAIL: &[&str] = &[
+        "figure_verification_requests",
+        "figure_evidence_checks",
+        "figure_verdict_store",
+        "figure_production_requests",
+    ];
+    if let Some(paper) = document_review_context.get_mut("paper") {
+        let parent = paper.clone();
+        for gate in ["author_gate", "figure_gate", "paper_integration_gate"] {
+            let source = paper_review.get(gate);
+            let drop_keys: &[&str] = if gate == "figure_gate" && role == "author" {
+                ILLUSTRATOR_EXECUTION_DETAIL
+            } else {
+                &[]
+            };
+            paper[gate] = project_subgate(source, &parent, drop_keys);
+        }
+    }
+    Ok(document_review_context)
+}
+
 pub(crate) fn write_followup_role_plan(
     paths: &AppPaths,
     cycle_id: &str,
@@ -1200,131 +1330,10 @@ pub(crate) fn write_followup_role_plan(
             json!([])
         }
     };
-    // A sub-gate's blockers and actions are a SUBSET of the parent's -- measured
-    // on cycle-g-v89: the three sub-gates contributed 4 + 5 + 1 blockers and the
-    // parent held exactly those ten, with every sub-gate action byte-identical to
-    // a parent one. Carrying them as indices keeps the attribution and drops the
-    // second copy. Anything the parent does not hold is kept verbatim rather than
-    // dropped, so this can only ever be lossless.
-    fn subgate_reference(parent: Option<&Value>, sub: Option<&Value>) -> Value {
-        let Some(sub_items) = sub.and_then(Value::as_array) else {
-            return sub.cloned().unwrap_or_else(|| json!([]));
-        };
-        let parent_items = parent.and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut indices = Vec::new();
-        let mut unmatched = Vec::new();
-        for item in sub_items {
-            match parent_items.iter().position(|candidate| candidate == item) {
-                Some(index) => indices.push(json!(index)),
-                None => unmatched.push(item.clone()),
-            }
-        }
-        let mut reference = serde_json::Map::new();
-        reference.insert("parent_indices".to_string(), Value::Array(indices));
-        if !unmatched.is_empty() {
-            reference.insert("not_in_parent".to_string(), Value::Array(unmatched));
-        }
-        Value::Object(reference)
-    }
-
-    // Replace a sub-gate's duplicated arrays with references into the parent.
-    // `drop_keys` additionally removes payload owned by another role.
-    fn project_subgate(gate: Option<&Value>, parent: &Value, drop_keys: &[&str]) -> Value {
-        let Some(object) = gate.and_then(Value::as_object) else {
-            return gate.cloned().unwrap_or(Value::Null);
-        };
-        let mut projected = serde_json::Map::new();
-        for (key, value) in object {
-            if drop_keys.contains(&key.as_str()) {
-                continue;
-            }
-            match key.as_str() {
-                "blockers" | "recommended_followup_actions" => {
-                    projected.insert(
-                        key.clone(),
-                        subgate_reference(parent.get(key), Some(value)),
-                    );
-                }
-                _ => {
-                    projected.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        Value::Object(projected)
-    }
-
     let mut author_deliverables = Value::Null;
     let mut reference_verification_policy = Value::Null;
     if role == "author" || role == "illustrator" {
-        let report_review_path = state_root(paths).join(format!("{cycle_id}-report-review.json"));
-        let paper_review_path = state_root(paths).join(format!("{cycle_id}-paper-review.json"));
-        let report_review = if report_review_path.exists() {
-            read_json(&report_review_path)?
-        } else {
-            Value::Null
-        };
-        let paper_review = if paper_review_path.exists() {
-            read_json(&paper_review_path)?
-        } else {
-            Value::Null
-        };
-        document_review_context = json!({
-            "report": {
-                "score": report_review.get("report_score").cloned().unwrap_or(Value::Null),
-                "gate_passed": report_review.get("report_gate_passed").cloned().unwrap_or(Value::Null),
-                "blockers": report_review.get("report_blockers").cloned().unwrap_or_else(|| json!([])),
-                "comments": report_review
-                    .get("report_review_comments")
-                    .or_else(|| report_review.get("section_review_comments"))
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            },
-            "paper": {
-                "score": paper_review.get("paper_score").cloned().unwrap_or(Value::Null),
-                "raw_score": paper_review.get("paper_raw_score").cloned().unwrap_or(Value::Null),
-                "gate_passed": paper_review.get("paper_gate_passed").cloned().unwrap_or(Value::Null),
-                "blockers": paper_review.get("paper_blockers").cloned().unwrap_or_else(|| json!([])),
-                "paper_path": paper_review.get("paper_path").cloned().unwrap_or(Value::Null),
-                "comments": paper_review
-                    .get("paper_review_comments")
-                    .or_else(|| paper_review.get("section_review_comments"))
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-                "analysis_requests": paper_review.get("analysis_requests").cloned().unwrap_or_else(|| json!([])),
-                "reference_requests": paper_review.get("reference_requests").cloned().unwrap_or_else(|| json!([])),
-                "figure_production_requests": paper_review.get("figure_production_requests").cloned().unwrap_or_else(|| json!([])),
-                // Projected below, once the parent arrays they index into exist.
-                "author_gate": Value::Null,
-                "figure_gate": Value::Null,
-                "paper_integration_gate": Value::Null,
-                "paper_gate_status": paper_review.get("paper_gate_status").cloned().unwrap_or(Value::Null),
-                "recommended_followup_actions": paper_review.get("recommended_followup_actions").cloned().unwrap_or_else(|| json!([])),
-            }
-        });
-        // The figure gate is the illustrator's (`owner_role: illustrator`) and was
-        // being shipped whole into every author prompt: 31.4 KB of verification
-        // requests carrying generator paths and verdict contracts, evidence
-        // checks, a verdict store, and a production-request list identical to the
-        // paper-level one in 65 of 65 lanes. The author keeps the gate's verdict
-        // and the work assigned to it, not the illustrator's execution detail.
-        const ILLUSTRATOR_EXECUTION_DETAIL: &[&str] = &[
-            "figure_verification_requests",
-            "figure_evidence_checks",
-            "figure_verdict_store",
-            "figure_production_requests",
-        ];
-        if let Some(paper) = document_review_context.get_mut("paper") {
-            let parent = paper.clone();
-            for gate in ["author_gate", "figure_gate", "paper_integration_gate"] {
-                let source = paper_review.get(gate);
-                let drop_keys: &[&str] = if gate == "figure_gate" && role == "author" {
-                    ILLUSTRATOR_EXECUTION_DETAIL
-                } else {
-                    &[]
-                };
-                paper[gate] = project_subgate(source, &parent, drop_keys);
-            }
-        }
+        document_review_context = document_review_context_for(paths, cycle_id, role)?;
         planner_metadata["document_review_context"] = document_review_context.clone();
     }
     if role == "author" {

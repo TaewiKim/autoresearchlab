@@ -47,7 +47,22 @@ function laneBelongsToRole(name, role) {
   return name === role || name.startsWith(`${role}-`) || name.startsWith(`followup-${role}-`);
 }
 
-function laneResultsOldestFirst({ root, cycleId, role }) {
+// When the current lead was selected, or null when the cycle has no dated lead.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-01: when the yaw-cut lead
+// reached the writing stage, paper v0004 came out as "Matched Support Removal
+// Changes Learned-Policy Versus Retrieval Discordance...", the manuscript
+// followup-author-01 wrote on 2026-11-01 for a lead retired a month earlier,
+// with no mention of yaw. Every author lane of the cycle was folded in, and the
+// only completed one was about a different lead. A manuscript is the current
+// lead's only when it was written after that lead was selected.
+function currentLeadSelectedMs({ root, cycleId }) {
+  const lead = readJsonIfExists(path.join(root, "state", `${cycleId}-lab-director-hypothesis.json`));
+  const selected = Number(lead?.selected_at_epoch_ms);
+  return Number.isFinite(selected) && selected > 0 ? selected : null;
+}
+
+function laneResultsOldestFirst({ root, cycleId, role, sinceMs = null }) {
   const lanesDir = path.join(root, "lanes", cycleId);
   let entries = [];
   try {
@@ -60,6 +75,7 @@ function laneResultsOldestFirst({ root, cycleId, role }) {
     .map((name) => path.join(lanesDir, name, "result.json"))
     .filter((filePath) => fs.existsSync(filePath))
     .map((filePath) => ({ filePath, mtime: fs.statSync(filePath).mtimeMs }))
+    .filter((item) => sinceMs == null || item.mtime >= sinceMs)
     .sort((a, b) => a.mtime - b.mtime)
     .map(({ filePath }) => ({ path: filePath, result: readJsonIfExists(filePath) }))
     .filter((item) => item.result);
@@ -243,8 +259,9 @@ function collectAuthoredDocument({ root, cycleId }) {
   // Fold every lane of the role, oldest first: a revision adds to what earlier
   // lanes wrote instead of replacing it. `provenance` still names the newest,
   // which is the lane whose decisions the current document mostly reflects.
-  const authorLanes = laneResultsOldestFirst({ root, cycleId, role: "author" });
-  const illustratorLanes = laneResultsOldestFirst({ root, cycleId, role: "illustrator" });
+  const sinceMs = currentLeadSelectedMs({ root, cycleId });
+  const authorLanes = laneResultsOldestFirst({ root, cycleId, role: "author", sinceMs });
+  const illustratorLanes = laneResultsOldestFirst({ root, cycleId, role: "illustrator", sinceMs });
   const authorLane = authorLanes[authorLanes.length - 1] || null;
   const illustratorLane = illustratorLanes[illustratorLanes.length - 1] || null;
   const authored = foldAuthoredResults(authorLanes);

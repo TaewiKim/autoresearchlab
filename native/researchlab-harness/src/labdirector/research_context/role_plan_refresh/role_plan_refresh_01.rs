@@ -6,6 +6,9 @@ pub(crate) fn refresh_role_plan_context_before_launch(
     cycle_id: &str,
     contract: &LaneContract,
 ) -> Result<()> {
+    if matches!(contract.role.as_str(), "author" | "illustrator") {
+        return refresh_document_review_context_before_launch(paths, cycle_id, contract);
+    }
     if !matches!(
         contract.role.as_str(),
         "lab-director" | "chronicle" | "analyst" | "lab-runner" | "gatekeeper"
@@ -533,6 +536,43 @@ pub(crate) fn refresh_role_plan_context_before_launch(
             .unwrap_or("launch_context_refresh"),
     )?;
     Ok(())
+}
+
+/// An author or illustrator works on the paper as it is when the lane starts,
+/// not as it was when the lane was planned.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-01: followup-author-02 to -06
+/// were planned at 2026-11-30 19:27-19:41 against paper-v0002, a template still
+/// carrying a manuscript about a lead retired a month earlier. By the time the
+/// yaw-cut lead reached the writing stage the paper had been rebuilt, but each
+/// lane would still have revised v0002 with its reviews.
+pub(crate) fn refresh_document_review_context_before_launch(
+    paths: &AppPaths,
+    cycle_id: &str,
+    contract: &LaneContract,
+) -> Result<()> {
+    let role_plan_path = lane_role_plan_path(paths, cycle_id, &contract.lane_id);
+    let Ok(mut role_plan) = read_json(&role_plan_path) else {
+        return Ok(());
+    };
+    if !role_plan.is_object() {
+        return Ok(());
+    }
+    let fresh = document_review_context_for(paths, cycle_id, &contract.role)?;
+    let planned = role_plan
+        .get("planner_metadata")
+        .and_then(|metadata| metadata.get("document_review_context"));
+    if planned == Some(&fresh) {
+        return Ok(());
+    }
+    if let Some(metadata) = role_plan.get_mut("planner_metadata").and_then(Value::as_object_mut) {
+        metadata.insert("document_review_context".to_string(), fresh.clone());
+    }
+    if role_plan.get("document_review_context").is_some() {
+        role_plan["document_review_context"] = fresh;
+    }
+    role_plan["document_review_context_refreshed_at"] = json!(now_iso());
+    write_json(&role_plan_path, &role_plan)
 }
 
 pub(crate) fn handoff_path_from_task_text(text: &str) -> Option<String> {
