@@ -130,7 +130,8 @@ fn every_panel_of_a_multi_panel_figure_is_labelled() {
     // panel -- or, as here, by nobody checking.
     let c = illustrator_contract();
     assert!(c.contains("on EVERY panel of a multi-panel figure"));
-    assert!(c.contains("every panel carries its own title"));
+    // Writing guide v15, T1: letters on the panels, names in the caption.
+    assert!(c.contains("every panel carries its letter and is named in the caption"));
     assert!(c.contains("a panel a reader cannot name is a panel they cannot use"));
 }
 

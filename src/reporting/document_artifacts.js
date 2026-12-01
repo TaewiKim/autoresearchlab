@@ -274,14 +274,68 @@ function leadHypothesisFromView(researcherView) {
   );
 }
 
-function collectLeadEvidence({ root, cycleId, leadHypothesis }) {
+// The runs that executed the current lead's analysis contract.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-01: when the yaw-cut lead
+// reached writing, the paper template said "0 validation result(s) were
+// directly linked to the promoted hypothesis" and drew its numbers from an
+// unrelated runner. Evidence was matched by hypothesis_id, which this lead does
+// not carry, while Runners 871 and 872 had verified it under its analysis
+// contract (analysis:23423ed6...) and Runner 873 supported it. The contract id
+// is the harness's own binding between a lead and its runs, so it is the one
+// read here: a run counts when its analysis_contract_validation names the
+// lead's contract.
+function leadContractEvidence({ root, cycleId, contractId }) {
+  if (!contractId) return [];
+  const lanesDir = path.join(root, "lanes", cycleId);
+  let names = [];
+  try {
+    names = fs.readdirSync(lanesDir).filter((name) => /(^|-)runner-\d+$/.test(name) || /^lab-runner-\d+$/.test(name));
+  } catch {
+    return [];
+  }
+  return names
+    .map((name) => {
+      const resultPath = path.join(lanesDir, name, "result.json");
+      let result = null;
+      try {
+        if (fs.statSync(resultPath).size > 16 * 1024 * 1024) return null;
+        result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+      } catch {
+        return null;
+      }
+      const binding = result?.analysis_contract_validation || result?.validation_summary?.analysis_contract_validation || null;
+      if (!binding || binding.contract_id !== contractId) return null;
+      const artifactDir = path.join(root, "artifacts", "stats", cycleId, name);
+      return {
+        lane_id: name,
+        contract_id: binding.contract_id,
+        evidence_role: binding.evidence_role || null,
+        status: binding.status || null,
+        result_path: resultPath,
+        artifact_dir: fs.existsSync(artifactDir) ? artifactDir : null,
+        summary_md: fs.existsSync(path.join(artifactDir, "summary.md")) ? path.join(artifactDir, "summary.md") : null,
+        mtime_ms: fs.statSync(resultPath).mtimeMs,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.mtime_ms - b.mtime_ms);
+}
+
+function collectLeadEvidence({ root, cycleId, leadHypothesis, contractId = null }) {
+  const contractLanes = leadContractEvidence({ root, cycleId, contractId });
+  const primaryContractLane = [...contractLanes].reverse()
+    .find((lane) => lane.evidence_role === "primary" && lane.status === "verified") || null;
   const validation = readJsonIfExists(path.join(root, "state", `${cycleId}-validation-results.json`)) || {};
   const traceState = readJsonIfExists(path.join(root, "state", `${cycleId}-claim-traces.json`)) || {};
-  const runnerSummaryPath = latestRelevantChildFile(root, cycleId, "validation-summary.json", leadHypothesis);
+  const runnerSummaryPath = primaryContractLane
+    ? null
+    : latestRelevantChildFile(root, cycleId, "validation-summary.json", leadHypothesis);
   const preferredRunnerResultPath = runnerSummaryPath
     ? path.join(path.dirname(runnerSummaryPath), "result.json")
     : null;
   const runnerResultPath =
+    primaryContractLane?.result_path ||
     (preferredRunnerResultPath && fs.existsSync(preferredRunnerResultPath) && preferredRunnerResultPath) ||
     latestRelevantChildFile(root, cycleId, "result.json", leadHypothesis);
   const runnerResult = readJsonIfExists(runnerResultPath) || {};
@@ -326,7 +380,13 @@ function collectLeadEvidence({ root, cycleId, leadHypothesis }) {
       primary_signal_count: Number(primarySignal?.value || 0),
       secondary_signal_count: Number(secondarySignal?.value || 0),
       derived_indicator_count: derived.length,
-      validation_result_count: validations.length,
+      validation_result_count: validations.length || contractLanes.length,
+    },
+    // Every run under the lead's analysis contract, for the author and the
+    // illustrator to write and draw from (leadContractEvidence).
+    lead_evidence: {
+      analysis_contract_id: contractId,
+      lanes: contractLanes.map(({ mtime_ms, ...lane }) => lane),
     },
     artifacts: {
       runner_result: runnerResultPath,
@@ -450,6 +510,7 @@ function buildPaperDocument({ cycleId, revision, sections, evidence, contentHash
   const supplement = normalizeSupplementContext(sections.supplement || {});
   return {
     cycle_id: cycleId,
+    lead_evidence: evidence?.lead_evidence || null,
     revision,
     generated_at: new Date().toISOString(),
     generated_by: "document-artifact-builder",
@@ -579,7 +640,12 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
       paper_path: null,
     };
   }
-  const evidence = collectLeadEvidence({ root, cycleId, leadHypothesis });
+  const evidence = collectLeadEvidence({
+    root,
+    cycleId,
+    leadHypothesis,
+    contractId: gate?.current_hypothesis_identity?.analysis_contract_id || null,
+  });
   const sections = highImpactSections({ cycleId, leadHypothesis, evidence, gateReview: gate });
   const contentHash = stableHash({
     document_schema_version: 6,

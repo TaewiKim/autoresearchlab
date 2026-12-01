@@ -50,7 +50,9 @@ fn novelty_leads_and_the_limitation_does_not_swallow_it() {
     let c = author_contract();
     assert!(c.contains("LEAD WITH WHAT IS NEW"));
     assert!(c.contains("'Not X but Y' leaves the reader holding X"));
-    assert!(c.contains("ONCE, in the Discussion"), "a limitation appears once, and after the contribution");
+    // OWNER DECISION 2026-12-01 (writing guide v15, section 7): scope is defined
+    // once where the problem is, and there is no Limitations section.
+    assert!(c.contains("Scope is a definition, stated once"), "scope is stated once, where the problem is defined");
     assert!(
         c.contains("Do not invent novelty that is not there"),
         "the rule cuts both ways or it is an instruction to overclaim"
