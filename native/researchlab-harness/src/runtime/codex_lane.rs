@@ -687,6 +687,20 @@ impl CodexExecutionPolicy {
     }
 }
 
+/// An author reply that is the contract's JSON, not a runtime event the
+/// extractor picked up (`{"thread_id": ..., "type": "thread.started"}`).
+pub(crate) fn author_reply_is_structured(extracted: &Value) -> bool {
+    let Some(object) = extracted.as_object() else { return false };
+    if object.is_empty() || object.contains_key("thread_id") {
+        return false;
+    }
+    let is_event = object
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind.starts_with("thread.") || kind.starts_with("item.") || kind.starts_with("turn."));
+    !is_event
+}
+
 fn append_codex_exec_args(
     builder: &mut Command,
     assigned_model: Option<&str>,
@@ -1151,6 +1165,11 @@ mod execution_policy_tests {
         assert_eq!(scout["permission_profile"], "researchlab_scholarly");
         assert_eq!(scout["network_mode"], "limited");
         assert_eq!(scout["network_domains"], json!(SCHOLARLY_NETWORK_DOMAINS));
+        // MEASURED 2026-12-01: a structured author reply is not a timeout.
+        assert!(author_reply_is_structured(&json!({"manuscript": {"title": "t"}, "contribution_type": "method"})));
+        assert!(!author_reply_is_structured(&json!({"thread_id": "x", "type": "thread.started"})));
+        assert!(!author_reply_is_structured(&json!({"type": "item.completed"})));
+        assert!(!author_reply_is_structured(&Value::Null));
         // OWNER DECISION 2026-12-01: an author lane reads the venue's own guidelines.
         let mut author = json!({});
         record_network_policy(&mut author, &scholarly_policy().with_venue_guidelines(true), AgentRuntime::Codex);
@@ -2746,8 +2765,22 @@ pub(crate) fn run_codex_agent_lane(
     } else if contract.role == "author" && !output_last_message.trim().is_empty() {
         status = "completed";
         payload["status"] = json!(status);
-        payload["author_fallback"] = synthesized_author_payload(role_plan, &output_last_message);
-        payload["warning"] = json!("author lane soft-completed from partial output after codex timeout or shell snapshot failure");
+        // MEASURED ON cycle-a-20260919, 2026-12-01: every author
+        // lane got this warning, including author-14, which returned a full
+        // manuscript in 90 s of a 1,200 s budget. The warning said "timeout",
+        // chronicle::reporting read any warning containing that word as a
+        // timeout, and the supervisor opened a timeout-recovery lane for each
+        // of authors 12-16. A reply that parsed as the contract's JSON is a
+        // completed lane. Only prose is soft-completed, and it is called what
+        // it is.
+        if !extracted_json.as_ref().is_some_and(author_reply_is_structured) {
+            payload["author_fallback"] = synthesized_author_payload(role_plan, &output_last_message);
+            payload["warning"] = json!(if timed_out {
+                "author lane soft-completed from partial output after codex timeout"
+            } else {
+                "author lane replied in prose instead of the JSON output contract; soft-completed from its last message"
+            });
+        }
     }
 
     // Gatekeeper-specific integrity check: an exit-0 Codex response with no

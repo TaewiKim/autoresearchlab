@@ -148,7 +148,7 @@ function buildIllustratorPresentationPlan({ prompt, laneId, cyclePlanningContext
       "show one robustness or heterogeneity chart",
       "make the strongest claim legible without reading raw tables",
       "keep captions and key-message prose in the manuscript text rather than baked into the figure image",
-      "verify no text overlaps other text or a data mark, nothing is clipped at the axes or figure edge, and no label is below 8 pt",
+      "verify no text overlaps other text or a data mark, nothing is clipped at the axes or figure edge, and no label is below 6 pt printed (writing guide P2; panel letters 8 pt bold)",
       "verify every emitted figure path exists before handing work back to the author",
       "name, for each figure, the generator that drew it and the committed artifact it read",
       "repair figure failures by fixing the generator and re-emitting, not by patching the emitted image",
@@ -161,7 +161,7 @@ function buildIllustratorPresentationPlan({ prompt, laneId, cyclePlanningContext
       generator_policy: "The generator must run again unattended and reproduce the same image from the same artifact: no hand-edited images, no values typed into the script, no path that only exists in this run.",
       image_format: "Emit PNG or PDF sized for the manuscript column, and record the emitted path beside the generator that produced it.",
       caption_policy: "Captions and key-message prose belong in the manuscript text, not baked into the image.",
-      visual_qa_policy: "Measure the rendered figure before reporting coverage: no text overlapping other text or data marks, nothing clipped at the axes or figure edge, and no label below 8 pt.",
+      visual_qa_policy: "Measure the rendered figure before reporting coverage: no text overlapping other text or data marks, nothing clipped at the axes or figure edge, and no label below 6 pt printed (writing guide P2; panel letters 8 pt bold).",
       regeneration_policy: "Do not hand-patch an emitted image to hide a figure problem; fix the generator and re-emit.",
     },
     interpretation_schema: {

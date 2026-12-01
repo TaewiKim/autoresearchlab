@@ -153,8 +153,8 @@ function slideTextQualityBlocker(slide) {
   if (!Number.isFinite(minimumFontSize)) {
     return "is missing minimum_font_size QA for manuscript figure labels";
   }
-  if (minimumFontSize < 8 || undersizedTextBoxes.length > 0) {
-    return "uses manuscript figure text smaller than 8 pt";
+  if (minimumFontSize < 6 || undersizedTextBoxes.length > 0) {
+    return "uses manuscript figure text smaller than 6 pt (writing guide P2)";
   }
   if (quality?.passed === false || overlapCheck?.passed === false || overlapCount > 0 || overlaps.length > 0) {
     return "has overlapping editable text boxes in the PPT figure layer";

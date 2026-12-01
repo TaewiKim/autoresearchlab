@@ -779,13 +779,28 @@ pub fn run_plan(
         };
         let hypothesis_gate_passed_now = hypothesis_gate_passed(paths, cycle_id)?;
         let document_generation_gate_passed = conclusion_gate_passed && hypothesis_gate_passed_now;
+        // The document builder (src/reporting/document_artifacts.js) writes the
+        // report and the paper on every refresh and reuses a revision whose
+        // content has not changed. MEASURED ON cycle-a-20260919,
+        // 2026-12-01: once writing opened, this loop also wrote a new report
+        // revision and a paper .tex on every pass, without a content hash, so
+        // the builder never found its own revision to reuse and the two
+        // alternated -- 125 paper revisions (376 files) in six hours. The loop
+        // now reads the latest revision and writes one only where the builder
+        // has written none.
         let report_path = if document_generation_gate_passed {
-            Some(build_research_report(paths, cycle_id)?)
+            Some(match latest_document_revision(paths, cycle_id, "reports", "research-report", "json") {
+                Some(path) => path,
+                None => build_research_report(paths, cycle_id)?,
+            })
         } else {
             None
         };
         let paper_path = if document_generation_gate_passed {
-            Some(build_paper_draft(paths, cycle_id)?)
+            Some(match latest_document_revision(paths, cycle_id, "papers", "paper", "json") {
+                Some(path) => path,
+                None => build_paper_draft(paths, cycle_id)?,
+            })
         } else {
             None
         };
@@ -1789,3 +1804,54 @@ pub(crate) fn effective_forbidden_dataset_terms(
     }
     terms
 }
+
+/// The newest `<cycle>-<stem>-vNNNN.<ext>` under the runtime's `dir`, if any.
+pub(crate) fn latest_document_revision(
+    paths: &AppPaths,
+    cycle_id: &str,
+    dir: &str,
+    stem: &str,
+    ext: &str,
+) -> Option<PathBuf> {
+    let directory = paths.runtime_root.join(dir);
+    let prefix = format!("{cycle_id}-{stem}-v");
+    let suffix = format!(".{ext}");
+    std::fs::read_dir(&directory)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let revision = name.strip_prefix(&prefix)?.strip_suffix(&suffix)?.parse::<u64>().ok()?;
+            Some((revision, entry.path()))
+        })
+        .max_by_key(|(revision, _)| *revision)
+        .map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod latest_document_revision_tests {
+    use super::*;
+
+    // MEASURED 2026-12-01: this loop and the document builder alternated new
+    // revisions, 125 paper revisions in six hours.
+    #[test]
+    fn the_loop_reads_the_latest_revision_instead_of_writing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            project_root: dir.path().to_path_buf(),
+            runtime_root: dir.path().join(".research-lab"),
+            data_root: dir.path().join("data"),
+            stats_driver_script: PathBuf::from("unused"),
+            literature_driver_script: PathBuf::from("unused"),
+        };
+        assert!(latest_document_revision(&paths, "c", "papers", "paper", "json").is_none());
+        let papers = paths.runtime_root.join("papers");
+        std::fs::create_dir_all(&papers).unwrap();
+        for name in ["c-paper-v0009.json", "c-paper-v0211.json", "c-paper-v0212.tex", "other-paper-v0999.json"] {
+            std::fs::write(papers.join(name), "{}").unwrap();
+        }
+        let latest = latest_document_revision(&paths, "c", "papers", "paper", "json").unwrap();
+        assert!(latest.ends_with("c-paper-v0211.json"));
+    }
+}
+

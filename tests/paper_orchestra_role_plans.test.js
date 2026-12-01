@@ -217,7 +217,7 @@ test("illustrator role plan consumes section packets and visual followups", () =
   assert.match(plan.figure_production_policy.caption_policy, /not baked into the image/);
   assert.equal(plan.figure_deck_policy, undefined, "the deck policy is gone, not renamed alongside");
   assert.equal(plan.visual_checks.some((item) => /overlap/i.test(item)), true);
-  assert.equal(plan.visual_checks.some((item) => /8 pt/i.test(item)), true);
+  assert.equal(plan.visual_checks.some((item) => /6 pt printed/i.test(item)), true);
   // `rendered_image_quality` was a field in the deck manifest. The property it
   // stood for -- that the emitted image was measured rather than assumed -- is
   // now checked directly on the figure the generator wrote.

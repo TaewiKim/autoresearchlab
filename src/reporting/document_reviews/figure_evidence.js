@@ -211,13 +211,15 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
         collisions === 0 && clipped === 0,
         `figure layout has ${collisions} text collision(s) and ${clipped} clipped artist(s)`,
       );
-      // Below eight points a label is unreadable at print size, which is the
-      // threshold the deck check used and the one reviewers actually apply.
+      // The writing guide v15 (section 8.7, P2) sets the floor at 6 pt printed,
+      // with panel letters at 8 pt and the venue's own minimum where it states
+      // one. MEASURED 2026-12-01: an 8 pt floor here refused a 7.5 pt label the
+      // guide allows.
       const minFont = Number(layout.min_font_pt || 0);
       record(
         "layout_labels_are_legible",
-        minFont >= 8,
-        `figure has text at ${minFont} pt, below the 8 pt print-legibility floor`,
+        minFont >= 6,
+        `figure has text at ${minFont} pt, below the 6 pt printed minimum (writing guide P2)`,
       );
     }
 

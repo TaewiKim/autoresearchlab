@@ -355,13 +355,13 @@ test("shrinking the font past print legibility is not a fix", () => {
   const result = figureEvidenceChecks({
     root,
     cycleId: CYCLE,
-    paper: paperWith([figureWithLayout(root, { ...CLEAN_LAYOUT, min_font_pt: 6 })]),
+    paper: paperWith([figureWithLayout(root, { ...CLEAN_LAYOUT, min_font_pt: 5 })]),
   });
   assert.equal(checkFor(result, "fig:one", "layout_has_no_collisions").passed, true);
   assert.equal(checkFor(result, "fig:one", "layout_labels_are_legible").passed, false);
   assert.match(
     checkFor(result, "fig:one", "layout_labels_are_legible").detail,
-    /below the 8 pt print-legibility floor/,
+    /below the 6 pt printed minimum/,
   );
 });
 

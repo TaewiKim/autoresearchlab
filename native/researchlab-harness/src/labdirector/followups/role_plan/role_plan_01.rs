@@ -1342,7 +1342,12 @@ pub(crate) fn write_followup_role_plan(
             "review-driven manuscript revisions",
             "additional analysis artifacts when papergate requests them",
             "verified high-impact reference refresh when papergate requests it",
-            "updated paper JSON/Markdown/TeX artifacts that address papergate blockers",
+            // MEASURED ON cycle-a-20260919, 2026-12-01: author lanes
+            // 02-04 and 15 edited papers/*.json in place and returned its path.
+            // The document builder rebuilds the paper from author results on
+            // every refresh, so those edits were overwritten and the replies
+            // read as nothing.
+            "the complete manuscript object in your reply, which the paper JSON/Markdown/TeX are rebuilt from (edits to files under papers/ are overwritten)",
         ]);
         reference_verification_policy = json!({
             "enabled": true,
