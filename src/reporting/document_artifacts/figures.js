@@ -70,7 +70,9 @@ function findPdflatex() {
   return null;
 }
 
-function buildPaperPdf(paperTexPath) {
+// `templateDir` is the venue's LaTeX template (venue_tex.js); it goes on
+// TEXINPUTS so its class and style files are found without copying them.
+function buildPaperPdf(paperTexPath, { templateDir = null } = {}) {
   const texPath = String(paperTexPath || "") ? path.resolve(String(paperTexPath)) : "";
   if (!texPath || !fs.existsSync(texPath)) {
     return {
@@ -107,6 +109,9 @@ function buildPaperPdf(paperTexPath) {
     try {
       const output = execFileSync(pdflatex, args, {
         cwd,
+        env: templateDir
+          ? { ...process.env, TEXINPUTS: `${templateDir}//${path.delimiter}${process.env.TEXINPUTS || ""}` }
+          : process.env,
         timeout: 90000,
         stdio: ["ignore", "pipe", "pipe"],
       });

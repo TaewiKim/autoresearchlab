@@ -1,6 +1,7 @@
 "use strict";
 
 const { latexCompatibleImagePath } = require("./figures");
+const { venueLatexTemplate, renderVenuePaperTex } = require("./venue_tex");
 
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -26,7 +27,20 @@ function latexEscape(value) {
     .replace(/{/g, "\\{")
     .replace(/}/g, "\\}")
     .replace(/~/g, "\\textasciitilde{}")
-    .replace(/\^/g, "\\textasciicircum{}");
+    .replace(/\^/g, "\\textasciicircum{}")
+    // MEASURED 2026-12-01: the first compile, once pdflatex was installed,
+    // stopped at "Unicode character − (U+2212)" in the author's prose.
+    .replace(/−/g, "$-$")
+    .replace(/–/g, "--")
+    .replace(/—/g, "---")
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, "\"")
+    .replace(/±/g, "$\\pm$")
+    .replace(/×/g, "$\\times$")
+    .replace(/≤/g, "$\\le$")
+    .replace(/≥/g, "$\\ge$")
+    .replace(/≈/g, "$\\approx$")
+    .replace(/°/g, "$^{\\circ}$");
 }
 
 function renderReportMarkdown(report) {
@@ -308,6 +322,8 @@ ${refs || "No external references supplied; dataset and analysis artifacts are t
 }
 
 function renderPaperTex(paper) {
+  const template = venueLatexTemplate(paper);
+  if (template) return renderVenuePaperTex(paper, template);
   const refs = asArray(paper.references)
     .map((item) => `\\item ${latexEscape(item.title || "Reference")}${item.year ? ` (${latexEscape(item.year)})` : ""}${item.venue ? `. ${latexEscape(item.venue)}` : ""}${item.doi ? `. DOI: ${latexEscape(item.doi)}` : ""}${item.url ? `. \\url{${latexEscape(item.url)}}` : ""}${item.reference_tier ? `. ${latexEscape(item.reference_tier)}` : ""}`)
     .join("\n");
@@ -449,6 +465,8 @@ ${refs || "\\item Dataset and generated analysis artifacts."}
 }
 
 module.exports = {
+  venueLatexTemplate,
+  renderVenuePaperTex,
   renderReportMarkdown,
   renderReportHtml,
   renderPaperMarkdown,

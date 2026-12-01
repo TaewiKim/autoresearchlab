@@ -43,6 +43,13 @@ pub(crate) const VENUE_GUIDELINE_DOMAINS: &[&str] = &[
     "www.usenix.org",
     "dl.acm.org",
     "www.acm.org",
+    // Where venues host their LaTeX templates
+    "github.com",
+    "codeload.github.com",
+    "raw.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "mirrors.ctan.org",
+    "www.ctan.org",
     // Journal publishers
     "www.elsevier.com",
     "www.sciencedirect.com",

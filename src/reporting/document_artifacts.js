@@ -29,6 +29,7 @@ const {
   renderPaperMarkdown,
   renderPaperTex,
 } = require("./document_artifacts/renderers");
+const { venueLatexTemplate } = require("./document_artifacts/venue_tex");
 
 function readJsonIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -730,7 +731,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
       writeJson(reusePaths.paper_path, paper);
       fs.writeFileSync(reusePaths.paper_markdown_path, renderPaperMarkdown(paper), "utf8");
       fs.writeFileSync(reusePaths.paper_tex_path, renderPaperTex(paper), "utf8");
-      const paperPdf = buildPaperPdf(reusePaths.paper_tex_path);
+      const paperPdf = buildPaperPdf(reusePaths.paper_tex_path, { templateDir: venueLatexTemplate(paper)?.dir || null });
       paper.paper_pdf_path = paperPdf.paper_pdf_path;
       paper.paper_pdf_build = paperPdf.paper_pdf_build;
       writeJson(reusePaths.paper_path, paper);
@@ -795,7 +796,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
   writeJson(paperJsonPath, paper);
   fs.writeFileSync(paperMarkdownPath, renderPaperMarkdown(paper), "utf8");
   fs.writeFileSync(paperTexPath, renderPaperTex(paper), "utf8");
-  const paperPdf = buildPaperPdf(paperTexPath);
+  const paperPdf = buildPaperPdf(paperTexPath, { templateDir: venueLatexTemplate(paper)?.dir || null });
   paper.paper_pdf_path = paperPdf.paper_pdf_path;
   paper.paper_pdf_build = paperPdf.paper_pdf_build;
   writeJson(paperJsonPath, paper);
