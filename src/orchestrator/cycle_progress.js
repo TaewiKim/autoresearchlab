@@ -857,6 +857,70 @@ const MILESTONES = [
 
 const MILESTONE_IDS = MILESTONES.map((item) => item.id);
 
+function currentDocumentPair(ctx, leadMs) {
+  const root = researchRoot(ctx.cwd);
+  const papersDir = path.join(root, "papers");
+  const prefix = `${ctx.cycleId}-paper-`;
+  let names;
+  try {
+    names = fs.readdirSync(papersDir);
+  } catch {
+    return null;
+  }
+  const paperName = names.filter((name) =>
+    name.startsWith(prefix) && /^v\d+\.json$/.test(name.slice(prefix.length))).sort().at(-1);
+  if (!paperName) return null;
+  const paper = path.join(papersDir, paperName);
+  const report = path.join(root, "reports", `${ctx.cycleId}-research-report-${paperName.slice(prefix.length)}`);
+  const reportDoc = readJsonOrNull(report);
+  const paperDoc = readJsonOrNull(paper);
+  const reportMs = parseMs(reportDoc?.generated_at);
+  const paperMs = parseMs(paperDoc?.generated_at);
+  if (!paperDoc?.content_hash || paperDoc.content_hash !== reportDoc?.content_hash
+      || Math.min(reportMs, paperMs) < leadMs) return null;
+  return { report, paper, at: Math.max(reportMs, paperMs) };
+}
+
+function selectedLeadDocumentMilestones(ctx) {
+  const leadMs = selectedLeadMs(ctx);
+  if (!leadMs || ctx.read("gate-review").value?.gate_passed !== true
+      || ctx.read("conclusion-review").value?.conclusion_gate_passed !== true) return [];
+  // MEASURED ON cycle-a-20260919, 2026-12-01: the owner passed the
+  // selected lead into writing, but the observer's document branch handled
+  // only released cycles without a lead. It stayed at conclusion while four
+  // manuscript-standard lanes completed and the builder published v0215.
+  const documents = currentDocumentPair(ctx, leadMs);
+  const kinds = ["report", "paper"];
+  const reviews = kinds.map((kind) => ctx.read(`${kind}-review`).value);
+  const reviewed = Boolean(documents) && reviews.every((review, index) => {
+    const kind = kinds[index];
+    return review?.[`${kind}_path`] === documents[kind]
+      && typeof review?.[`${kind}_gate_passed`] === "boolean"
+      && parseMs(review.ts) >= leadMs;
+  });
+  const reviewedAt = Math.max(...reviews.map((review) => parseMs(review?.ts)));
+  const finalPackage = ctx.read("final-claim-package").value;
+  const packagedAt = parseMs(finalPackage?.generated_at);
+  // Rewriting a revision does not undo the fact that it entered review.
+  // Completion still requires both reviews and the package to cover the rewrite.
+  const completed = reviewed && finalPackage?.research_outcome === "approved" && packagedAt >= reviewedAt
+    && kinds.every((kind, index) => reviews[index][`${kind}_gate_passed`] === true
+      && parseMs(reviews[index].ts) >= documents.at
+      && finalPackage[`${kind}_path`] === documents[kind]);
+  return [
+    { id: "document_outputs", artifact: "reports and papers", reached: () => Boolean(documents),
+      at: () => documents.at },
+    { id: "document_review", artifact: "report-review and paper-review", reached: () => reviewed,
+      at: () => reviewedAt, waiting: () => ["document_reviews_pending: review the current report and paper revision"] },
+    { id: "document_complete", artifact: "final-claim-package", reached: () => completed,
+      at: () => packagedAt,
+      waiting: () => kinds.flatMap((kind, index) => {
+        const blockers = reviews[index]?.[`${kind}_blockers`];
+        return Array.isArray(blockers) ? blockers.slice(0, 4).map((reason) => `${kind}_blocker: ${reason}`) : [];
+      }) },
+  ];
+}
+
 // MEASURED ON cycle-a-20260919, 2026-11-06: after an accepted
 // withdrawal the harness released, completed and reviewed the document lanes.
 // The observer still required a selected scientific lead, attributed 253 old
@@ -1252,7 +1316,7 @@ function milestoneAt(entry, ctx) {
  */
 function deriveProgress({ cwd, cycleId, now = Date.now(), pinnedReachedAtMs = 0 }) {
   const ctx = openCycleState({ cwd, cycleId });
-  const milestones = documentMilestones(ctx) || MILESTONES;
+  const milestones = documentMilestones(ctx) || [...MILESTONES, ...selectedLeadDocumentMilestones(ctx)];
 
   let reachedIndex = -1;
   for (let index = 0; index < milestones.length; index += 1) {

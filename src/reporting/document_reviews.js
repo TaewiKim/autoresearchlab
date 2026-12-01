@@ -855,8 +855,7 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
           experimentChannelExhausted(readExperimentRequests({ root, cycleId }).requests),
         ),
       }),
-    )
-    .concat(undecided.blockers);
+    );
   const subgates = buildPaperSubgates({
     root,
     cycleId,
@@ -869,6 +868,7 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     figureRequests,
     threshold: standard.gate_threshold,
     standardFindings,
+    dependencyBlockers: undecided.blockers,
   });
   const blockers = subgates.paperGate.blockers;
   const blockerAdjustedScore = gateAdjustedScore(rawScore, blockers);

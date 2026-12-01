@@ -42,6 +42,8 @@ const {
 
 const { maybeRunMaintainer, __private } = require("../src/orchestrator/maintainer");
 const { buildGateReview } = require("../src/reporting/gate_review");
+const { buildPaperReview, buildReportReview } = require("../src/reporting/document_reviews");
+const { applyDirectorExperimentDecisions, recordExperimentRequests } = require("../src/reporting/experiment_requests");
 const hypothesisProgress = require("../src/reporting/hypothesis_progress");
 const { validationOfCurrentLead } = require("../src/reporting/reviews/gate/build/progress");
 const { runnerLeadMatchScore } = require("../src/agents/shared/lead_evidence_match");
@@ -274,6 +276,117 @@ test("a published blocking conclusion review advances out of gate_review", () =>
   const progress = deriveProgress({ cwd, cycleId: CYCLE, now: Date.parse("2026-09-20T15:00:00Z") });
   assert.equal(progress.current_milestone, "conclusion");
   assert.equal(progress.next_milestone, null);
+});
+
+test("a selected lead advances from the measured conclusion churn into document review", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-01: the gate passed
+  // into writing and four manuscript-standard lanes finished. Progress had
+  // no stage after conclusion, even with v0215 built and v0213 reviewed.
+  const cwd = buildCycle("conclusion");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  const now = Date.parse("2026-12-01T13:30:34.169Z");
+  const reachedAt = "2026-12-01T07:48:41.421Z";
+  writeState(cwd, "conclusion-review", { ts: reachedAt, conclusion_gate_passed: true });
+  for (const [id, completedAt] of [
+    ["09", "2026-12-01T08:35:23Z"], ["12", "2026-12-01T10:44:33Z"],
+    ["14", "2026-12-01T11:57:58Z"], ["16", "2026-12-01T13:06:00Z"],
+  ]) {
+    addFinishedLane(cwd, { laneId: `followup-author-${id}`,
+      actionType: "manuscript_standard_followup", finishedMs: Date.parse(completedAt) });
+  }
+  const config = supervisorConfig({});
+  const observe = (at = now) => recordProgress({ cwd, cycleId: CYCLE, now: at }).progress;
+  const gate = { ts: "2026-12-01T13:27:05.768Z", gate_passed: true, score: 77,
+    owner_gate_pass: { issued_at: "2026-12-01T06:02:42Z" } };
+  writeState(cwd, "gate-review", gate);
+  const publish = (revision, generatedAt) => {
+    const artifacts = {
+      report_path: path.join(root, "reports", `${CYCLE}-research-report-v${revision}.json`),
+      paper_path: path.join(root, "papers", `${CYCLE}-paper-v${revision}.json`),
+    };
+    for (const file of Object.values(artifacts)) {
+      writeJson(file, { generated_by: "document-artifact-builder", generated_at: generatedAt, content_hash: "current-claim" });
+    }
+    return artifacts;
+  };
+  const previous = publish("0213", "2026-12-01T13:23:29.858Z");
+  for (const kind of ["report", "paper"]) {
+    writeState(cwd, `${kind}-review`, {
+      ts: "2026-12-01T13:24:52.234Z", [`${kind}_gate_passed`]: false,
+      [`${kind}_path`]: previous[`${kind}_path`],
+    });
+  }
+  const documentArtifacts = publish("0215", "2026-12-01T13:27:13.477Z");
+  const stuck = {
+    ...deriveProgress({ cwd, cycleId: CYCLE, now, pinnedReachedAtMs: Date.parse(reachedAt) }),
+    current_milestone: "conclusion",
+    reached_at: reachedAt,
+    next_milestone: null,
+    next_milestone_artifact: null,
+    waiting_on: [],
+  };
+  writeJson(progressPath({ cwd, cycleId: CYCLE }), stuck);
+  assert.equal(stuck.lanes_since_milestone.by_action_type.manuscript_standard_followup.completed, 4);
+  const signature = "lane_churn:conclusion:manuscript_standard_followup";
+  assert.ok(stallFindings({ progress: stuck, config, now }).some((finding) => finding.signature === signature));
+
+  const outputs = observe();
+  assert.equal(outputs.current_milestone, "document_outputs");
+  assert.equal(outputs.next_milestone, "document_review", "reviews of v0213 do not cover v0215");
+  assert.equal(outputs.previous_milestone, "conclusion");
+
+  const report = buildReportReview({ cwd, cycleId: CYCLE, documentArtifacts }).review;
+  const paper = buildPaperReview({ cwd, cycleId: CYCLE, documentArtifacts }).review;
+  const reviewedAt = Math.max(now, Date.parse(paper.ts), Date.parse(report.ts));
+  const reviewed = observe(reviewedAt);
+  assert.equal(reviewed.current_milestone, "document_review");
+  assert.equal(reviewed.next_milestone, "document_complete");
+  assert.ok(reviewed.waiting_on.some((entry) => entry.startsWith("paper_blocker:")));
+  assert.equal(report.report_gate_passed, false);
+  assert.equal(paper.paper_gate_passed, false);
+  assert.equal(reviewed.lanes_since_milestone.total, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(stateDir(cwd), `${CYCLE}-gate-review.json`))), gate);
+
+  for (let index = 0; index < 3; index += 1) {
+    addFinishedLane(cwd, { laneId: `followup-author-${17 + index}`,
+      actionType: "manuscript_standard_followup", finishedMs: reviewedAt + (index + 1) * MINUTE });
+  }
+  const later = reviewedAt + 4 * MINUTE;
+  publish("0215", new Date(later).toISOString());
+  assert.ok(stallFindings({ progress: observe(later), config, now: later })
+    .some((finding) => finding.signature === "lane_churn:document_review:manuscript_standard_followup"));
+});
+
+test("paper review consumes the Director's decision through its existing handoff", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-01: Authors 12 and 14
+  // were asked to clear a pending experiment decision. The ledger accepted
+  // the reasoned decline only from the LabDirector, who answered in lane 2443.
+  const cwd = buildCycle("conclusion");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  const claim = "An independently seeded refit reproduces the fixed-panel contrast.";
+  recordExperimentRequests({ root, cycleId: CYCLE, requests: [
+    { claim_it_would_support: claim, experiment: "Refit the two policies on an independently generated seed schedule." },
+  ] });
+  const review = () => buildPaperReview({ cwd, cycleId: CYCLE }).review;
+  const pending = review();
+  const blocker = pending.paper_blockers.find((item) => item.includes("has not been decided"));
+  assert.ok(blocker);
+  assert.equal(pending.paper_gate_passed, false);
+  const actions = pending.recommended_followup_actions.filter((item) =>
+    item.type === "experiment_request_decision_followup" || item.blocker_reasons.includes(blocker));
+  assert.deepEqual(actions.map(({ type, preferred_role, required_for_gate }) => ({ type, preferred_role, required_for_gate })), [
+    { type: "experiment_request_decision_followup", preferred_role: "lab-director", required_for_gate: true },
+  ]);
+  writeJson(path.join(root, "lanes", CYCLE, "followup-lab-director-2443", "result.json"), { extracted_json: {
+    experiment_request_decisions: [{ claim_it_would_support: claim, decision: "decline", reason: "Keep the claim scoped to the existing panel." }],
+  } });
+  assert.equal(applyDirectorExperimentDecisions({ root, cycleId: CYCLE }).applied.length, 1);
+  const decided = review();
+  assert.ok(!decided.paper_blockers.includes(blocker));
+  assert.ok(!decided.recommended_followup_actions.some((item) => item.type === "experiment_request_decision_followup"));
+  assert.equal(decided.paper_gate_passed, false, "the missing manuscript still fails the paper gate");
 });
 
 test("a withdrawn lead leaves the Director free to select a successor despite historical focus hypotheses", (t) => {

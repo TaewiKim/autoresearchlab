@@ -366,6 +366,7 @@ function buildPaperSubgates({
   // and test keeps the base threshold and adds nothing.
   threshold = HIGH_IMPACT_THRESHOLD,
   standardFindings = [],
+  dependencyBlockers = [],
 }) {
   const authorRubric = paperAuthorRubric(rubric);
   const figureRubric = paperFigureRubric(rubric);
@@ -374,7 +375,11 @@ function buildPaperSubgates({
   const authorBlockers = uniqueStrings(
     rubricBlockers(authorRubric, threshold)
       .concat(authorRequestBlockers)
-      .concat(asArray(standardFindings)),
+      .concat(asArray(standardFindings))
+      // MEASURED ON cycle-a-20260919, 2026-12-01: Authors 12 and
+      // 14 were assigned an undecided experiment request only the LabDirector
+      // could answer. Its ledger supplies the action for that dependency.
+      .concat(asArray(dependencyBlockers)),
   );
   const authorRawScore = average(authorRubric);
   const authorBlockerAdjustedScore = gateAdjustedScore(authorRawScore, authorBlockers);
