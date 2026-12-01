@@ -541,6 +541,66 @@ fn attach_citable_corpus(digest: &mut Value, paths: &AppPaths, cycle_id: &str) {
     }
 }
 
+/// The cycle's admitted papers as structured references an author can cite.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-01: the yaw-cut manuscript
+/// cited one reference and the paper gate held it on R24 ("at least 5 article
+/// references ... 4 verified ... 2 well-cited"), while the cycle's literature
+/// gate had already screened and admitted 79 papers with DOIs, citation counts
+/// and the hash of the abstract read. author-05 tried to rebuild a reference
+/// list through a fresh search and stopped at an unfinalized review queue.
+/// These entries carry the fields the reference check reads, and say where each
+/// was verified: the screening review that admitted it.
+pub(crate) fn admitted_references_for_author(paths: &AppPaths, cycle_id: &str) -> Value {
+    let summary_path = state_root(paths).join(format!("{cycle_id}-literature-summary.json"));
+    let Ok(summary) = read_json_cached(&summary_path) else {
+        return json!([]);
+    };
+    let checked_on = summary.get("generated_at").cloned().unwrap_or(Value::Null);
+    let mut seen = std::collections::HashSet::new();
+    let mut references = Vec::new();
+    // Bounded for the prompt: the best-cited established work and the newest
+    // frontier work, as the summary already orders them.
+    for (track, limit) in [("established_impact_papers", 25usize), ("recent_frontier_papers", 15usize)] {
+        for paper in summary.get(track).and_then(Value::as_array).into_iter().flatten().take(limit) {
+            let doi = paper.get("doi").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let title = paper.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let key = if doi.is_empty() { title.to_lowercase() } else { doi.to_lowercase() };
+            if key.is_empty() || !seen.insert(key) {
+                continue;
+            }
+            let review = paper.pointer("/literature_screening/review");
+            references.push(json!({
+                "paper_id": citable_paper_id(paper),
+                "type": "article",
+                "title": title,
+                "authors": paper.get("authors").and_then(Value::as_str).map(|names| {
+                    let mut parts: Vec<&str> = names.split(',').map(str::trim).filter(|name| !name.is_empty()).collect();
+                    let more = parts.len() > 3;
+                    parts.truncate(3);
+                    json!(if more { format!("{} et al.", parts.join(", ")) } else { parts.join(", ") })
+                }).unwrap_or(Value::Null),
+                "venue": paper.get("journal").or_else(|| paper.get("venue")).cloned().unwrap_or(Value::Null),
+                "year": paper.get("year").cloned().unwrap_or(Value::Null),
+                "doi": if doi.is_empty() { Value::Null } else { json!(doi) },
+                "cited_by_count": paper.get("cited_by_count").cloned().unwrap_or(Value::Null),
+                "citation_count_source": json!(format!(
+                    "the cycle's literature screening record ({})",
+                    paper.get("source").and_then(Value::as_str).unwrap_or("scholarly index")
+                )),
+                "citation_count_checked_on": checked_on.clone(),
+                "verified_from": json!(format!(
+                    "admitted by the cycle's literature screening ({}), abstract sha256 {}",
+                    review.and_then(|r| r.get("decision")).and_then(Value::as_str).unwrap_or("admitted"),
+                    review.and_then(|r| r.get("abstract_sha256")).and_then(Value::as_str).unwrap_or("unrecorded")
+                )),
+                "track": track,
+            }));
+        }
+    }
+    Value::Array(references)
+}
+
 pub(crate) fn write_chronicle_decision_digest(paths: &AppPaths, cycle_id: &str) -> Result<PathBuf> {
     let digest_path = state_root(paths).join(format!("{cycle_id}-chronicle-decision-digest.json"));
     let mut digest = compact_chronicle_decision_digest(paths, cycle_id);
@@ -551,3 +611,38 @@ pub(crate) fn write_chronicle_decision_digest(paths: &AppPaths, cycle_id: &str) 
     write_json(&digest_path, &digest)?;
     Ok(digest_path)
 }
+
+#[cfg(test)]
+mod admitted_references_tests {
+    use super::*;
+
+    // MEASURED 2026-12-01: the manuscript cited 1 reference while 79 were admitted.
+    #[test]
+    fn an_author_gets_the_admitted_papers_as_citable_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            project_root: dir.path().to_path_buf(),
+            runtime_root: dir.path().join(".research-lab"),
+            data_root: dir.path().join("data"),
+            stats_driver_script: std::path::PathBuf::from("unused"),
+            literature_driver_script: std::path::PathBuf::from("unused"),
+        };
+        std::fs::create_dir_all(state_root(&paths)).unwrap();
+        let paper = |doi: &str, title: &str| json!({"doi": doi, "title": title, "journal": "RSS", "year": 2023,
+            "cited_by_count": 4211, "authors": "A One, B Two, C Three, D Four", "source": "openalex",
+            "literature_screening": {"review": {"paper_id": format!("doi:{doi}"), "decision": "directly_relevant", "abstract_sha256": "abc"}}});
+        write_json(&state_root(&paths).join("c-literature-summary.json"), &json!({
+            "generated_at": "2026-12-01T00:00:00Z",
+            "established_impact_papers": [paper("10.1/a", "Diffusion Policy")],
+            "recent_frontier_papers": [paper("10.1/a", "Diffusion Policy"), paper("10.1/b", "Frontier")],
+        })).unwrap();
+        let refs = admitted_references_for_author(&paths, "c");
+        let refs = refs.as_array().unwrap();
+        assert_eq!(refs.len(), 2, "the same DOI is listed once");
+        assert_eq!(refs[0]["doi"], json!("10.1/a"));
+        assert_eq!(refs[0]["cited_by_count"], json!(4211));
+        assert_eq!(refs[0]["authors"], json!("A One, B Two, C Three et al."));
+        assert!(refs[0]["verified_from"].as_str().unwrap().contains("abstract sha256 abc"));
+    }
+}
+

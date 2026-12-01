@@ -559,14 +559,24 @@ pub(crate) fn refresh_document_review_context_before_launch(
         return Ok(());
     }
     let fresh = document_review_context_for(paths, cycle_id, &contract.role)?;
+    // The admitted corpus an author cites from (admitted_references_for_author)
+    // grows while a lane waits, and lanes planned before it existed carry none.
+    let references = (contract.role == "author")
+        .then(|| crate::labdirector::context::admitted_references_for_author(paths, cycle_id));
     let planned = role_plan
         .get("planner_metadata")
         .and_then(|metadata| metadata.get("document_review_context"));
-    if planned == Some(&fresh) {
+    let planned_references = role_plan
+        .get("planner_metadata")
+        .and_then(|metadata| metadata.get("admitted_references"));
+    if planned == Some(&fresh) && references.as_ref().is_none_or(|refs| planned_references == Some(refs)) {
         return Ok(());
     }
     if let Some(metadata) = role_plan.get_mut("planner_metadata").and_then(Value::as_object_mut) {
         metadata.insert("document_review_context".to_string(), fresh.clone());
+        if let Some(refs) = references {
+            metadata.insert("admitted_references".to_string(), refs);
+        }
     }
     if role_plan.get("document_review_context").is_some() {
         role_plan["document_review_context"] = fresh;

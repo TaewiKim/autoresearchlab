@@ -1337,6 +1337,9 @@ pub(crate) fn write_followup_role_plan(
         planner_metadata["document_review_context"] = document_review_context.clone();
     }
     if role == "author" {
+        planner_metadata["admitted_references"] = crate::labdirector::context::admitted_references_for_author(paths, cycle_id);
+    }
+    if role == "author" {
         author_deliverables = json!([
             "review-comment response map",
             "review-driven manuscript revisions",
