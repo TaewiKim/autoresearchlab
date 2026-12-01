@@ -36,13 +36,17 @@ function figureNumberForId(figureId, index) {
   return match ? Number(match[1]) : index + 1;
 }
 
+// Absolute, because pdflatex runs in the papers directory. MEASURED 2026-12-01:
+// the first compile stopped at "File `.research-lab/artifacts/figures/...png'
+// not found" -- the illustrator records paths relative to the working tree.
 function latexCompatibleImagePath(imagePath) {
   const value = String(imagePath || "");
   if (!value) return "";
-  if (/\.(png|jpe?g|pdf)$/i.test(value)) return value;
+  const absolute = (candidate) => path.resolve(candidate).split(path.sep).join("/");
+  if (/\.(png|jpe?g|pdf)$/i.test(value)) return absolute(value);
   if (/\.svg$/i.test(value)) {
     const pngPath = value.replace(/\.svg$/i, ".png");
-    if (fs.existsSync(pngPath)) return pngPath;
+    if (fs.existsSync(pngPath)) return absolute(pngPath);
   }
   return "";
 }

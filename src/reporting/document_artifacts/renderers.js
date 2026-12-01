@@ -1,5 +1,6 @@
 "use strict";
 
+const fs = require("fs");
 const { latexCompatibleImagePath } = require("./figures");
 const { venueLatexTemplate, renderVenuePaperTex } = require("./venue_tex");
 
@@ -379,7 +380,10 @@ function renderPaperTex(paper) {
   };
   const figurePanels = asArray(paper.figure_panels)
     .map((panel) => {
-      const pathForTex = latexCompatibleImagePath(panel.image_path);
+      // A missing image is a fatal pdflatex error that takes the whole PDF down;
+      // the text says the image is missing instead.
+      const resolved = latexCompatibleImagePath(panel.image_path);
+      const pathForTex = resolved && fs.existsSync(resolved) ? resolved : "";
       const image = pathForTex
         ? `\\includegraphics[width=0.95\\linewidth]{\\detokenize{${pathForTex}}}`
         : latexEscape(`No PDF-compatible paper image export available for ${panel.figure_id || "figure panel"}.`);
