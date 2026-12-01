@@ -62,8 +62,11 @@ test("accepted gate dispositions survive downstream refresh without changing sci
         review.conclusion_rubric, review.approval_rubric, review.recommended_followup_actions]);
       assert.ok(!text.includes(retired), "a settled objection must not reappear in successor work");
       assert.ok(!text.includes(downgraded));
-      assert.ok(text.includes(active), "sharper scientific blockers remain");
     }
+    // The conclusion carries the gate's verdict and no objections of its own
+    // (independent_gate_verdict.js); the active one stands where the gate put it.
+    assert.deepEqual(conclusion.conclusion_blockers, []);
+    assert.ok(JSON.stringify(approval.approval_blockers).includes(active), "sharper scientific blockers remain");
     assert.deepEqual(conclusion.conclusion_rubric.map((item) => item.score), [20, 35]);
     assert.equal(conclusion.conclusion_gate_passed, false);
     assert.equal(approval.approval_gate_passed, false);
@@ -78,9 +81,12 @@ test("missing and foreign-contract dispositions cannot retire current objections
   f.write("gate-review", { ...f.gate, current_hypothesis_identity: {
     primary_family: "retired", dataset_keys: ["old-panel"],
   } });
-  assert.ok(f.refresh().conclusion.conclusion_blockers.includes(retired));
+  const foreign = f.refresh().conclusion;
+  assert.ok(foreign.heuristic_readiness_blockers.includes(retired));
+  assert.deepEqual(foreign.conclusion_rubric, [], "a review of another lead is not this lead's verdict");
+  assert.equal(foreign.conclusion_gate_passed, false);
   f.write("gate-review", { ...f.gate, gate_blocker_adjudication_resolution: null });
-  assert.ok(f.refresh().conclusion.conclusion_blockers.includes(retired));
+  assert.ok(f.refresh().conclusion.heuristic_readiness_blockers.includes(retired));
 });
 
 test("retiring a reason cannot turn a below-threshold rubric into a gate pass", (t) => {
@@ -90,10 +96,12 @@ test("retiring a reason cannot turn a below-threshold rubric into a gate pass", 
   f.write("gate-review", { ...f.gate, rubric });
   const conclusion = buildConclusionReview({ cwd: f.cwd, cycleId: f.cycleId,
     researcherView: { summary: { ...f.summary, conclusion_rubric: rubric } } }).review;
-  assert.equal(conclusion.conclusion_score, 85);
+  // The conclusion reports the gate's own score and verdict; a retired reason
+  // in the heuristic cannot pass what the gate did not pass.
+  assert.equal(conclusion.conclusion_score, 25);
   assert.deepEqual(conclusion.conclusion_blockers, []);
   assert.equal(conclusion.all_rubrics_approved, false);
-  assert.equal(conclusion.conclusion_gate_passed, false, "the rubric conjunction still controls the gate");
+  assert.equal(conclusion.conclusion_gate_passed, false, "the gate's verdict controls the conclusion");
 });
 
 test("each sink applies the full decision register even when the gate's applied subset is empty", (t) => {
@@ -123,8 +131,8 @@ test("each sink applies the full decision register even when the gate's applied 
         review.conclusion_blockers, review.approval_blockers, review.recommended_followup_actions]);
       assert.ok(!actionable.includes(retired), "a later supersession survives rubric ordering and refresh");
       assert.ok(!actionable.includes(downgraded));
-      assert.ok(actionable.includes(active));
     }
+    assert.ok(JSON.stringify(approval.approval_blockers).includes(active));
     assert.equal(conclusion.conclusion_gate_passed, false);
     assert.equal(approval.approval_gate_passed, false);
     assert.deepEqual(conclusion.conclusion_rubric.map((item) => item.score), [20, 35]);
@@ -154,10 +162,10 @@ test("published decisions remain bound to the current lead and a later uphold re
   f.gate.gate_blocker_adjudications = [{ blocker: retired, decision: "uphold" },
     { blocker: retired, decision: "superseded" }];
   f.write("gate-review", f.gate);
-  assert.ok(f.refresh().conclusion.conclusion_blockers.includes(retired));
+  assert.ok(f.refresh().conclusion.heuristic_readiness_blockers.includes(retired));
   f.write("lab-director-hypothesis", { status: "selected", primary_family: "new-lead",
     dataset_or_accession: "/data/new-panel/episodes.csv" });
   f.write("gate-review", { ...f.gate, current_hypothesis_identity: { primary_family: "old-lead", dataset_keys: ["old-panel"] },
     gate_blocker_adjudications: [{ blocker: retired, decision: "superseded" }] });
-  assert.ok(f.refresh().conclusion.conclusion_blockers.includes(retired));
+  assert.ok(f.refresh().conclusion.heuristic_readiness_blockers.includes(retired));
 });

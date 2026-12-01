@@ -49,34 +49,30 @@ function requeryAction(root) {
   return actions.find((a) => a.type === "lab_director_requery_followup");
 }
 
-test("under a ledger deny the conclusion review stops inviting a lead replacement", () => {
-  const root = labWithLedger({
+// OWNER DECISION 2026-12-01 (independent_gate_verdict.js): the conclusion
+// review no longer scores the lead or asks for work. That closes this third
+// requery path outright: under any ledger decision it invites no replacement,
+// because it invites nothing. The gate's requery carries the ledger's
+// protection (gate/actions.js authoritativeGateFollowupActions).
+for (const [label, decision] of [
+  ["a deny", {
     decision: "deny",
     reason: "critical_memory_suppression_blocked_lead_still_improving",
     lead: "hyp:f199ba08",
     lead_statement: "primary_family=failure_boundary_modeling: fit overlap/ESS diagnostics",
     binding_rubric: { name: "reproducibility" },
+  }],
+  ["no decision", null],
+  ["an allow", { decision: "allow", reason: "lead_stalled_pivot_permitted", lead: "hyp:abc" }],
+]) {
+  test(`under ${label} the conclusion review opens no requery or regeneration route`, () => {
+    const review = buildConclusionReview({
+      cwd: labWithLedger(decision),
+      cycleId: "cyc",
+      researcherView: { summary: WEAK, conclusion_score: 10, conclusion_blockers: ["alternative hypothesis families are still too limited"] },
+      fs,
+    }).review;
+    assert.deepEqual(review.recommended_followup_actions, []);
+    assert.equal(requeryAction(review.cwd || labWithLedger(decision)), undefined);
   });
-  const action = requeryAction(root);
-  assert.ok(action, "the conclusion review must still ask for a requery");
-  assert.match(action.description, /THE LEAD YOU MUST KEEP REFINING IS/);
-  assert.match(action.description, /failure_boundary_modeling/);
-  assert.match(action.description, /Replacing or demoting it is not available/);
-  assert.doesNotMatch(action.description, /replace, or demote the lead hypotheses/);
-  assert.equal(action.lead_supersession.lead, "hyp:f199ba08");
-  assert.ok(action.challenge_questions.every((q) => !/replaced, or demoted/.test(q)));
-});
-
-test("with no deny recorded the conclusion review is unchanged", () => {
-  const action = requeryAction(labWithLedger(null));
-  assert.ok(action);
-  assert.match(action.description, /narrow, split, replace, or demote the lead hypotheses/);
-  assert.doesNotMatch(action.description, /KEEP REFINING/);
-  assert.equal(action.lead_supersession, null);
-});
-
-test("an allow decision does not protect either", () => {
-  const action = requeryAction(labWithLedger({ decision: "allow", reason: "lead_stalled_pivot_permitted", lead: "hyp:abc" }));
-  assert.ok(action);
-  assert.doesNotMatch(action.description, /KEEP REFINING/);
-});
+}

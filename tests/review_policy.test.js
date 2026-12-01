@@ -294,8 +294,11 @@ test("approval review applies promotion artifacts before staged approval minimum
   assert.equal(review.raw_heuristic_approval_readiness_score, 63);
   assert.equal(review.approval_readiness_score, 63);
   assert.equal(review.approval_stage_summary.score_limiting_stage.name, "hypothesis");
+  // approval_rubric is the independent gate's (none here); the heuristic's own
+  // rubric is kept on record (independent_gate_verdict.js).
+  assert.deepEqual(review.approval_rubric, []);
   assert.deepEqual(
-    review.approval_rubric.map((item) => [item.name, item.score]),
+    review.heuristic_approval_rubric.map((item) => [item.name, item.score]),
     [
       ["novelty", 88],
       ["technical_quality", 100],
@@ -355,14 +358,13 @@ test("conclusion gate asks lab-director to revise weak hypothesis strategy befor
     cycleId: "weak-hypothesis-cycle",
     researcherView,
   });
-  const labDirectorAction = review.recommended_followup_actions.find(
-    (item) => item.type === "lab_director_requery_followup",
-  );
-
+  // OWNER DECISION 2026-12-01 (independent_gate_verdict.js): a weak strategy
+  // still does not pass, but the request to revise it now comes from the
+  // gate's reviewers, who read the evidence, not from the readiness count.
   assert.equal(review.conclusion_gate_passed, false);
-  assert.equal(labDirectorAction?.preferred_role, "lab-director");
-  assert.equal(labDirectorAction?.target_rubric, "hypothesis_strategy");
-  assert.equal(labDirectorAction?.expected_artifacts.includes("next_validation_lane_assignments.json"), true);
+  assert.equal(review.conclusion_score, null);
+  assert.deepEqual(review.recommended_followup_actions, []);
+  assert.equal(review.heuristic_readiness_score, 72);
 });
 
 test("conclusion review treats documented unavailable checks as promotion artifacts instead of permanent rubric blockers", () => {
@@ -433,9 +435,13 @@ test("conclusion review treats documented unavailable checks as promotion artifa
   // reviewer had scored 62 with a written reason. Impact is not an unavailable
   // check -- it is a judgement -- so it survives as a blocker and the gate stays
   // shut on the number underneath.
+  // Measured on the heuristic, which is now kept on record only: the conclusion
+  // itself waits for the independent gate (independent_gate_verdict.js).
   assert.equal(review.conclusion_gate_passed, false);
-  assert.equal(review.conclusion_score, 83);
-  assert.deepEqual(review.conclusion_blockers, [
+  assert.equal(review.conclusion_score, null);
+  assert.deepEqual(review.conclusion_blockers, []);
+  assert.equal(review.heuristic_readiness_score, 83);
+  assert.deepEqual(review.heuristic_readiness_blockers, [
     "Impact: too few high-confidence promoted hypotheses are visible",
   ]);
   assert.equal(review.promotion_artifact_resolution.resolved.baselineConfounderWaiver, true);

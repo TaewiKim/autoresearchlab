@@ -17,6 +17,7 @@ const { recordReviewSnapshot } = require("./review_history");
 const { leadIsWithdrawn, successorDecisionAction } = require("./withdrawn_lead");
 const { applyPublishedGateDispositions } = require("./gate_blocker_dispositions");
 const { selectedLeadIdentity, selectedLeadReviewIdentity, reviewMatchesSelectedLead } = require("../agents/shared/lead_evidence_match");
+const { independentGateVerdict } = require("./independent_gate_verdict");
 
 // The conclusion review is a THIRD path that asks the LabDirector to requery,
 // independent of the gate review, and it did not know the ledger exists.
@@ -692,48 +693,52 @@ function buildConclusionReview({ cwd = process.cwd(), cycleId, researcherView, f
     return { reviewPath, review };
   }
 
+  // The independent gate decides; the readiness heuristic is kept for display
+  // only. See independent_gate_verdict.js for the measurement behind this.
+  // Before a gatekeeper has reviewed the lead there is no score, and the gate
+  // is asked to review as soon as there is evidence (independent_gate_eligible).
+  // The conclusion asks for no work of its own: the gate's reviewers name what
+  // is missing, and the heuristic's per-rubric follow-ups only repeated counts.
+  const verdict = independentGateVerdict({ root, cycleId, fs });
+  const verdictRubric = verdict ? verdict.rubric : [];
+  const verdictScore = verdict ? verdict.score : null;
+  const conclusionGatePassed = verdict?.passed === true;
   const allRubricsApproved =
-    rubric.filter((item) => item?.applicable !== false).length > 0 &&
-    rubric.filter((item) => item?.applicable !== false).every((item) => Number(item.score || 0) >= GATE_THRESHOLD);
-  const conclusionGatePassed = score >= GATE_THRESHOLD && allRubricsApproved && gatedBlockers.length === 0;
-  const mode = conclusionGatePassed ? "hold" : score >= GATE_THRESHOLD - 5 ? "nudge" : "refine";
-  const saturatedRubrics = updateRubricFollowupAttempts({ root, cycleId, fs, rubric });
-  const followupActions = [
-    ...rubricFollowupActions(rubric, saturatedRubrics),
-    ...boundEvidenceActions(rubric),
-    ...hypothesisRegenerationActions({
-      summary,
-      score,
-      blockers: gatedBlockers,
-      leadProtection: ledgerLeadProtection(root, cycleId, fs),
-      rubric,
-    }),
-    ...promotionArtifactFollowupActions({
-      promotionArtifacts,
-      score,
-      blockers: gatedBlockers.length > 0 ? gatedBlockers : blockers,
-    }),
-  ];
+    verdictRubric.length > 0 && verdictRubric.every((item) => Number(item.score) >= GATE_THRESHOLD);
+  const mode = conclusionGatePassed ? "hold" : "nudge";
+  const followupActions = [];
 
   const review = {
     ts: new Date().toISOString(),
     cycle_id: cycleId,
     type: "conclusion_review",
     mode,
-    exploratory_score: score,
-    conclusion_score: score,
-      conclusion_band: summary.conclusion_readiness_band || summary.approval_readiness_band || "unknown",
-    conclusion_blockers: gatedBlockers,
-    conclusion_rubric: rubric,
+    score_source: "independent_gate",
+    independent_gate_eligible: true,
+    independent_gate_verdict: verdict
+      ? { passed: verdict.passed, score: verdict.score, mode: verdict.mode, ts: verdict.ts, lead_key: verdict.lead_key, pending_rubrics: verdict.pending_rubrics }
+      : null,
+    exploratory_score: verdictScore,
+    conclusion_score: verdictScore,
+    conclusion_band: conclusionGatePassed
+      ? "gate-approved"
+      : verdict
+        ? "under-independent-review"
+        : "awaiting-independent-review",
+    conclusion_blockers: [],
+    conclusion_rubric: verdictRubric,
     promotion_artifact_resolution: artifactAdjusted.promotion_artifact_resolution,
     gate_blocker_adjudication_resolution: dispositionAdjusted.gate_blocker_adjudication_resolution,
+    heuristic_readiness_score: score,
+    heuristic_readiness_rubric: rubric,
+    heuristic_readiness_blockers: gatedBlockers,
     raw_conclusion_score: rawScore,
     raw_conclusion_blockers: rawBlockers,
     raw_conclusion_rubric: rawRubric,
     all_rubrics_approved: allRubricsApproved,
     exploratory_gate_passed: conclusionGatePassed,
     conclusion_gate_passed: conclusionGatePassed,
-    design_ceiling_rubrics: Array.from(saturatedRubrics),
+    design_ceiling_rubrics: [],
     recommended_followup_actions: followupActions,
     researcher_view_path: researcherView.jsonPath,
     report_path: summary.source_paths?.report || null,
@@ -749,10 +754,10 @@ function buildConclusionReview({ cwd = process.cwd(), cycleId, researcherView, f
   writeJson(legacyPath, {
     ...review,
     type: "approval_review",
-    approval_readiness_score: score,
-    approval_readiness_band: summary.conclusion_readiness_band || summary.approval_readiness_band || "unknown",
-    approval_blockers: gatedBlockers,
-    approval_rubric: rubric,
+    approval_readiness_score: verdictScore,
+    approval_readiness_band: review.conclusion_band,
+    approval_blockers: [],
+    approval_rubric: verdictRubric,
     approval_gate_passed: conclusionGatePassed,
   });
   appendReviewOnce({ root, cycleId, slot: "conclusion_review", review, dialogueEventType: "labdirector_conclusion_review", fsImpl: fs });

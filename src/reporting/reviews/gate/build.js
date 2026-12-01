@@ -216,7 +216,12 @@ function buildGateReview({
   const approval = approvalReview?.review || approvalReview || {};
   const strategyDecision = readJsonIfExistsSafe(path.join(root, "state", `${cycleId}-strategy-decision.json`));
   const conclusionReadyForGate =
-    conclusion?.conclusion_gate_passed === true || canAdvanceWithHighScoreNudge(conclusion);
+    conclusion?.conclusion_gate_passed === true ||
+    // The conclusion no longer scores the lead (independent_gate_verdict.js):
+    // once the lead has evidence the gate reviews it, without waiting for a
+    // readiness count to reach 75.
+    conclusion?.independent_gate_eligible === true ||
+    canAdvanceWithHighScoreNudge(conclusion);
   const reviewPath = path.join(root, "state", `${cycleId}-gate-review.json`);
   const previousGateReview = readJsonIfExistsBounded(reviewPath, 1024 * 1024);
   const promotionArtifacts = readPromotionArtifacts({ root, cycleId });

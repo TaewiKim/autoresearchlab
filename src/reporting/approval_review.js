@@ -38,6 +38,7 @@ function dropInapplicableReportingRubrics(rubric, objective) {
 // near-publication polish. Still a CONJUNCTION over every applicable rubric with
 // zero blockers, and soundness scoring stays fail-closed — only the bar moved.
 const { GATE_THRESHOLD } = require("../policy/research_gate");
+const { independentGateVerdict } = require("./independent_gate_verdict");
 
 function uniqueStrings(values) {
   return Array.from(new Set((values || []).map((item) => String(item || "").trim()).filter(Boolean)));
@@ -576,8 +577,10 @@ function buildApprovalReview({
     : null;
   const stagedApproval = staged
     ? buildApprovalStageGates({
-        rawScore: heuristicScore,
-        rawBlockers: blockers,
+        // The readiness heuristic no longer caps the staged score or adds
+        // blockers: the stages are the reviews that read the evidence.
+        rawScore: null,
+        rawBlockers: [],
         evidenceReadiness,
         ...stageInputs,
       })
@@ -636,23 +639,23 @@ function buildApprovalReview({
     rubric.filter((item) => item?.applicable !== false).length > 0 &&
     rubric.filter((item) => item?.applicable !== false).every((item) => Number(item.score || 0) >= GATE_THRESHOLD);
   const heuristicApprovalGatePassed = documentGateApproved || (heuristicScore >= GATE_THRESHOLD && blockers.length === 0 && allRubricsApproved);
+  // The independent gate, not the readiness heuristic, decides the lead's
+  // standing (independent_gate_verdict.js). The heuristic stays on record as
+  // heuristic_* and raw_approval_gate_passed keeps its old meaning for audit.
+  const verdict = independentGateVerdict({ root, cycleId, fs });
+  const verdictApprovalGatePassed = documentGateApproved || verdict?.passed === true;
   const approvalGatePassed = staged
     ? Boolean(documentGateApproved || stagedApproval?.allStageGatesPassed)
-    : heuristicApprovalGatePassed;
-  const effectiveScore = staged ? stagedApproval.score : heuristicScore;
-  const effectiveBand = staged ? stagedApproval.band : summary.approval_readiness_band || "unknown";
-  const effectiveBlockers = staged ? stagedApproval.blockers : blockers;
+    : verdictApprovalGatePassed;
+  const effectiveScore = staged ? stagedApproval.score : verdict ? verdict.score : null;
+  const effectiveBand = staged ? stagedApproval.band : verdict?.passed ? "gate-approved" : verdict ? "under-independent-review" : "awaiting-independent-review";
+  const effectiveBlockers = staged ? stagedApproval.blockers : [];
   const mode = approvalGatePassed ? "hold" : effectiveScore == null ? "wait" : effectiveScore >= GATE_THRESHOLD - 5 ? "nudge" : "refine";
+  // No per-rubric follow-ups from the heuristic: the gate's reviewers say what
+  // is missing, and those actions reach the queue from the gate review.
   const followupActions = staged
-    ? dedupeActions([
-        ...(stagedApproval.recommendedActions || []),
-        ...rubricFollowupActions(rubric),
-        ...promotionArtifactFollowupActions({ promotionArtifacts, score: effectiveScore, blockers: effectiveBlockers }),
-      ])
-    : dedupeActions([
-        ...rubricFollowupActions(rubric),
-        ...promotionArtifactFollowupActions({ promotionArtifacts, score: effectiveScore, blockers: effectiveBlockers }),
-      ]);
+    ? dedupeActions([...(stagedApproval.recommendedActions || [])])
+    : [];
 
   // A withdrawn lead has nothing to approve: see withdrawn_lead.js.
   const leadWithdrawn = leadIsWithdrawn(root, cycleId, fs);
@@ -668,13 +671,14 @@ function buildApprovalReview({
     raw_heuristic_approval_readiness_score: score,
     heuristic_approval_readiness_band: summary.approval_readiness_band || "unknown",
     approval_blockers: leadWithdrawn ? [] : effectiveBlockers,
-    approval_rubric: leadWithdrawn ? rubric.map((item) => ({ ...item, applicable: false })) : rubric,
+    approval_rubric: leadWithdrawn ? rubric.map((item) => ({ ...item, applicable: false })) : verdict ? verdict.rubric : [],
+    heuristic_approval_rubric: rubric,
     promotion_artifact_resolution: artifactAdjusted.promotion_artifact_resolution,
     gate_blocker_adjudication_resolution: dispositionAdjusted.gate_blocker_adjudication_resolution,
     raw_approval_blockers: rawBlockers,
     raw_approval_rubric: rawRubric,
     rubric_provenance: rubricProvenance,
-    approval_score_policy: staged ? "stage-gated-minimum" : "heuristic-readiness",
+    approval_score_policy: staged ? "stage-gated-minimum" : "independent-gate",
     approval_stage_gates: stagedApproval?.stages || [],
     approval_stage_summary: stagedApproval
       ? {
