@@ -5,6 +5,7 @@ const path = require("path");
 const { assertHarnessSourceCurrent } = require("../../../runtime/source_revision");
 const { appendReviewOnce } = require("../../../observability/cycle_logs");
 const { writeJson } = require("../../../shared/json");
+const { activeOwnerGatePass } = require("../../owner_gate_pass");
 const hypothesisProgress = require("../../hypothesis_progress");
 const { applyGateBlockerAdjudications } = require("../../gate_blocker_dispositions");
 const { applyDirectorClueUpdates } = require("../../research_clues");
@@ -720,7 +721,7 @@ function buildGateReview({
       pre_gate_reporting_reroute: { from: rawRole, to: remapped },
     };
   });
-  const followupActions = attachGateReviewerContextsToActions(followupActionsRerouted, {
+  const gateFollowupActions = attachGateReviewerContextsToActions(followupActionsRerouted, {
     previousReviewContext,
     chronicleResearchContext,
   }).filter((item, index, items) =>
@@ -733,7 +734,7 @@ function buildGateReview({
         JSON.stringify(item.lab_director_blocker_review_requests || [])
     ) === index,
   ).map(withImpactFirstActionMandate);
-  const gatePassed =
+  const independentGatePassed =
     !gateReviewDeferred &&
     aggregateReview.verdict === "approve" &&
     gatekeeperPendingRubrics.length === 0 &&
@@ -741,7 +742,23 @@ function buildGateReview({
     externalValidationReview.required_for_gate !== true &&
     openSourceAgentReview.required_for_gate !== true &&
     !searchAgentContractPending;
-  const mode = gateReviewDeferred
+  // The owner's pass, recorded as the owner's (src/reporting/owner_gate_pass.js).
+  // It passes the gate for the one lead it names; the reviewers' scores and
+  // verdict stay on this review untouched, and independent_gate_passed says
+  // what they decided. Under it the gate sends no restart or requery for the
+  // lead it passed: those would only ask the directors to undo the decision.
+  const ownerGatePass = currentIdentity.withdrawn ? null : activeOwnerGatePass({ root, cycleId, fs });
+  const gatePassed = independentGatePassed || Boolean(ownerGatePass);
+  const ownerPassUndoes = (item) => {
+    const type = String(item?.type || "");
+    return type === "gate_restart_followup" || type.includes("requery") || type.startsWith("hypothesis_regeneration");
+  };
+  const followupActions = ownerGatePass
+    ? gateFollowupActions.filter((item) => !ownerPassUndoes(item))
+    : gateFollowupActions;
+  const mode = ownerGatePass && !independentGatePassed
+    ? "hold"
+    : gateReviewDeferred
     ? "defer"
     : scientificValueGate.required_for_gate === true
       ? "reject"
@@ -803,6 +820,8 @@ function buildGateReview({
     type: "gate_review",
     mode,
     gate_passed: gatePassed,
+    independent_gate_passed: independentGatePassed,
+    owner_gate_pass: ownerGatePass,
     conclusion_gate_passed: conclusion?.conclusion_gate_passed === true,
     conclusion_gate_eligible: conclusionReadyForGate && !currentIdentity.withdrawn,
     approval_gate_passed: approval?.approval_gate_passed === true,
@@ -929,7 +948,9 @@ function buildGateReview({
     // already captured on the review object (``mode``) and derive a reason
     // from the first blocker or the rubric verdict.
     decisionMode: scientificValueGate.required_for_gate === true ? "pivot" : mode,
-    decisionReason: blockers[0] || (gatePassed ? "gate rubric passed" : "gate rubric blockers remain"),
+    decisionReason: ownerGatePass && !independentGatePassed
+      ? "passed by the owner's decision (owner_gate_pass); the independent rubric is below the gate"
+      : blockers[0] || (gatePassed ? "gate rubric passed" : "gate rubric blockers remain"),
   });
 
   // Append the trajectory before the value is overwritten. The file

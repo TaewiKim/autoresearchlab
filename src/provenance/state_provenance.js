@@ -193,6 +193,7 @@ const STATE_PROVENANCE = {
   "work-order-dispatch-trace": { class: "derived", why: "rewritten on every dispatch pass" },
   "gpu-jobs": { class: "authoritative", why: "the ledger of what ran on the GPU and for how long, including receipts reconstructed on the host" },
   "gpu-route-announced": { class: "authoritative", why: "a record that the cycle was told once; losing it tells it again" },
+  "owner-gate-pass": { class: "authoritative", why: "an owner decision to pass one lead through the gate; nothing regenerates it" },
   "owner-direction": { class: "authoritative", why: "the owner's standing direction and its history" },
   "decision-ledger": { class: "derived", why: "one record per completed director lane, rebuilt from the lanes' structured results (decision-ledger --rebuild)" },
   "decision-ledger-state": { class: "derived", why: "the reading position of the decision ledger" },

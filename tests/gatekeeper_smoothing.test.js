@@ -160,3 +160,30 @@ test("a rubric held for confirmation is asked for again, with nothing new since 
   const asked = actions.filter((item) => item.type === "independent_gate_review_followup").map((item) => item.target_rubric);
   assert.deepEqual(asked, ["clarity"]);
 });
+
+// OWNER DECISION 2026-12-01: the gate passes on the average of the rubric
+// scores. MEASURED 2026-11-30: one reviewer's reject word could sink a lead
+// whatever its numbers were.
+test("the gate passes on an average of 80 even when one reviewer says reject", () => {
+  const scores = { novelty: 82, technical_quality: 88, reproducibility: 88, clarity: 87, impact: 78 };
+  const reviews = RUBRICS.map((name) => ({ ...review(`avg-${name}`, name, scores[name]),
+    verdict: name === "impact" ? "reject" : "approve" }));
+  const aggregate = aggregateGatekeeperReviews({ parsedReviews: reviews, expectedRubrics: RUBRICS });
+  assert.equal(aggregate.average_rubric_score, 85);
+  assert.equal(aggregate.verdict, "approve");
+  assert.equal(aggregate.restart_recommended, false, "a passed lead is not also sent back for a restart");
+});
+
+test("an average below 80 does not pass, and a reject still reads as one", () => {
+  const scores = { novelty: 82, technical_quality: 77, reproducibility: 78, clarity: 79, impact: 69 };
+  const reviews = RUBRICS.map((name) => review(`low-${name}`, name, scores[name]));
+  const aggregate = aggregateGatekeeperReviews({ parsedReviews: reviews, expectedRubrics: RUBRICS });
+  assert.equal(aggregate.average_rubric_score, 77);
+  assert.equal(aggregate.verdict, "reject");
+  const challenged = RUBRICS.map((name) => review(`mid-${name}`, name, name === "impact" ? 75 : 82));
+  assert.equal(aggregateGatekeeperReviews({ parsedReviews: challenged, expectedRubrics: RUBRICS }).verdict, "approve",
+    "82,82,82,82,75 averages 80.6");
+  const unreviewed = RUBRICS.slice(0, 4).map((name) => review(`part-${name}`, name, 95));
+  assert.equal(aggregateGatekeeperReviews({ parsedReviews: unreviewed, expectedRubrics: RUBRICS }).verdict, "",
+    "every rubric must be reviewed first");
+});

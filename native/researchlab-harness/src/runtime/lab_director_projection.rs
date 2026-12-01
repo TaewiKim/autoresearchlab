@@ -427,6 +427,24 @@ fn lead_evidence_since(
 }
 
 /// Why this replacement may proceed, or None while the current lead is held.
+/// Whether the owner has passed this lead through the gate (an active record in
+/// state/<cycle>-owner-gate-pass.json naming its statement). See
+/// src/reporting/owner_gate_pass.js, which reads the same record for the gate.
+pub(crate) fn owner_passed_lead(paths: &AppPaths, cycle_id: &str, lead_statement: &str) -> bool {
+    let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    if lead_statement.trim().is_empty() {
+        return false;
+    }
+    let Ok(record) = read_json(&state_root(paths).join(format!("{cycle_id}-owner-gate-pass.json"))) else {
+        return false;
+    };
+    record.get("active").and_then(Value::as_bool) == Some(true)
+        && record
+            .get("statement")
+            .and_then(Value::as_str)
+            .is_some_and(|statement| normalized(statement) == normalized(lead_statement))
+}
+
 fn lead_hold_release(
     paths: &AppPaths,
     cycle_id: &str,
@@ -1014,6 +1032,34 @@ pub(crate) fn project_lab_director_payload_to_hypothesis(
     // as a replacement held their orders behind evidence only those orders
     // could create, so five downstream Analysts all found no matching bundle.
     let identity_changed = dataset_changed || (statement_changed && !upheld_in_place);
+    // OWNER DECISION 2026-12-01 (src/reporting/owner_gate_pass.js): a lead the
+    // owner passed through the gate is not withdrawn or replaced by a director.
+    // The proposal is kept where the next director reads it, as the lead hold
+    // below keeps a premature replacement; refining the lead in place goes on.
+    if (withdrawing || identity_changed)
+        && owner_passed_lead(paths, &contract.cycle_id, &existing_statement)
+    {
+        let mut kept = existing.clone();
+        let mut deferred: Vec<Value> = kept
+            .get("replacement_deferred")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        deferred.push(json!({
+            "lane_id": contract.lane_id,
+            "deferred_at": now_iso(),
+            "requery_decision": decision.get("requery_decision").or_else(|| decision.get("decision")).cloned().unwrap_or(Value::Null),
+            "statement": if withdrawing { Value::Null } else { json!(statement) },
+            "rationale": decision.get("rationale").cloned().unwrap_or(Value::Null),
+            "reason": "owner_passed_lead",
+            "released_when": format!("the owner ends the pass in state/{}-owner-gate-pass.json", contract.cycle_id),
+        }));
+        let skip = deferred.len().saturating_sub(DEFERRED_REPLACEMENTS_KEPT);
+        kept["replacement_deferred"] = Value::Array(deferred.into_iter().skip(skip).collect());
+        write_json(&hypothesis_path, &kept)?;
+        write_lead_hold_record(paths, contract, &kept)?;
+        return Ok(Some(hypothesis_path));
+    }
     // The field landscape comes before the lead. See labdirector::field_landscape.
     //
     // MEASURED ON cycle-b-20260918, 2026-09-18/19: the lead was chosen by the

@@ -716,11 +716,13 @@ function buildConclusionReview({ cwd = process.cwd(), cycleId, researcherView, f
     score_source: "independent_gate",
     independent_gate_eligible: true,
     independent_gate_verdict: verdict
-      ? { passed: verdict.passed, score: verdict.score, mode: verdict.mode, ts: verdict.ts, lead_key: verdict.lead_key, pending_rubrics: verdict.pending_rubrics }
+      ? { passed: verdict.passed, owner_gate_pass: verdict.owner_gate_pass, score: verdict.score, mode: verdict.mode, ts: verdict.ts, lead_key: verdict.lead_key, pending_rubrics: verdict.pending_rubrics }
       : null,
     exploratory_score: verdictScore,
     conclusion_score: verdictScore,
-    conclusion_band: conclusionGatePassed
+    conclusion_band: conclusionGatePassed && verdict?.owner_gate_pass
+      ? "owner-passed"
+      : conclusionGatePassed
       ? "gate-approved"
       : verdict
         ? "under-independent-review"

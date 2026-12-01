@@ -439,6 +439,32 @@
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
+    // OWNER DECISION 2026-12-01: the owner passed the yaw-cut lead into writing;
+    // Director 2424 had withdrawn it 12 minutes after an earlier restore.
+    #[test]
+    fn a_lead_the_owner_passed_is_not_withdrawn_or_replaced_by_a_director() {
+        let (_dir, paths, hypothesis_path) = lead_hold_setup(lead_hold_now_ms() - 144_000_000);
+        let mut incumbent = lead_hold_read(&hypothesis_path);
+        incumbent["status"] = json!("selected");
+        incumbent["projection_source"] = json!("lab_director_lane_result");
+        lead_hold_write(&hypothesis_path, incumbent.clone());
+        let pass_path = paths.runtime_root.join("state/cycle-test-owner-gate-pass.json");
+        lead_hold_write(&pass_path, json!({"active": true, "statement": "The lead  being tested"}));
+        let contract = test_contract("lab-director", PathBuf::from("task.md"));
+        let withdrawal = json!({"extracted_json": {"requery_decision": "restart", "selected_hypothesis": null,
+            "replacement_hypotheses": [], "rationale": "impact cannot be answered here", "next_actions": []}});
+        project_lab_director_payload_to_hypothesis(&paths, &contract, &withdrawal).unwrap();
+        let kept = lead_hold_read(&hypothesis_path);
+        assert_eq!(kept["statement"], incumbent["statement"]);
+        assert_eq!(kept["status"], json!("selected"));
+        assert_eq!(kept["replacement_deferred"][0]["reason"], json!("owner_passed_lead"));
+        project_with_valid_landscape(&paths, &contract, &lead_hold_replacement("a different lead")).unwrap();
+        assert_eq!(lead_hold_read(&hypothesis_path)["statement"], incumbent["statement"]);
+        // Ending the pass gives the decision back to the directors.
+        lead_hold_write(&pass_path, json!({"active": false, "statement": "the lead being tested"}));
+        assert!(!super::super::lab_director_projection::owner_passed_lead(&paths, "cycle-test", "the lead being tested"));
+    }
+
     #[test]
     fn director_withdrawal_clears_measured_interpretation_churn_and_allows_next_anchor() {
         // MEASURED ON cycle-a-20260919, 2026-11-01: lead_selected

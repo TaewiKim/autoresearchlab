@@ -46,6 +46,9 @@ function independentGateVerdict({ root, cycleId, fs = require("fs") }) {
     const score = Number.isFinite(Number(gate.score)) && gate.score !== null ? Number(gate.score) : null;
     return {
       passed: gate.gate_passed === true,
+      // Set when the pass is the owner's decision rather than the reviewers'
+      // (owner_gate_pass.js); carried so the conclusion says so too.
+      owner_gate_pass: gate.owner_gate_pass || null,
       score,
       rubric,
       pending_rubrics: [...pending],

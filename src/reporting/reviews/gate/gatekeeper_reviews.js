@@ -382,17 +382,30 @@ function aggregateGatekeeperReviews({ parsedReviews, expectedRubrics }) {
   // Relaxed conjunction: a lone hard-rubric challenge (70-79) with two approves
   // and no reject-band axis resolves to "approve"; reject and partial-credit
   // still block. See hardRubricsTolerable above (owner decision 2026-07-16).
-  const verdict = pendingRubrics.length > 0
+  // OWNER DECISION 2026-12-01: the gate passes on the AVERAGE of the rubric
+  // scores. MEASURED ON cycle-a-20260919, 2026-11-30: the yaw-cut
+  // lead scored novelty 82, technical_quality 88, reproducibility 88, clarity
+  // 87 and impact 78 (average 85), and one reviewer's verdict word could still
+  // turn the round into a reject regardless of the numbers. Now every expected
+  // rubric must be reviewed, and the lead passes when the average of the
+  // rubric scores reaches the gate threshold. A verdict word no longer vetoes.
+  // Credit borrowed from a review of another hypothesis still cannot pass
+  // the gate.
+  const scoredRubrics = expectedRubrics
+    .map((name) => rubricMap.get(name))
+    .filter((item) => item && item.applicable !== false && Number.isFinite(Number(item.score)));
+  const averageRubricScore = scoredRubrics.length > 0
+    ? scoredRubrics.reduce((sum, item) => sum + Number(item.score), 0) / scoredRubrics.length
+    : null;
+  // Unrounded: 79.6 is below 80.
+  const averagePasses = averageRubricScore != null && averageRubricScore >= GATE_APPROVE_MIN;
+  const verdict = pendingRubrics.length > 0 || reviewList.length === 0
     ? ""
+    : averagePasses && !hasPartialCurrentHypothesisCredit
+      ? "approve"
     : anyReject
       ? "reject"
-    : anyChallenge
-      ? (!hasPartialCurrentHypothesisCredit && hardRubricsTolerable(rubricMap) ? "approve" : "challenge")
-    : hasPartialCurrentHypothesisCredit
-      ? "challenge"
-    : reviewList.length > 0
-      ? "approve"
-      : "";
+      : "challenge";
   return {
     verdict,
     pendingRubrics,
@@ -441,7 +454,11 @@ function aggregateGatekeeperReviews({ parsedReviews, expectedRubrics }) {
     // independent of rubric order and score smoothing. Keep explicit decisions
     // from all still-current reviews: a later review's silence cannot revoke one.
     blocker_adjudications: orderedReviews.flatMap((item) => item.blocker_adjudications || []),
-    restart_recommended: reviewList.some((item) => item.restart_recommended === true || item.verdict === "reject"),
+    // A passing average is a pass: a lone reviewer's reject does not also ask
+    // the director to restart the lead it just passed.
+    restart_recommended: verdict !== "approve"
+      && reviewList.some((item) => item.restart_recommended === true || item.verdict === "reject"),
+    average_rubric_score: averageRubricScore == null ? null : Math.round(averageRubricScore),
   };
 }
 
