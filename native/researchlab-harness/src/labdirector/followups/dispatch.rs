@@ -1270,7 +1270,12 @@ pub fn dispatch_followup_lanes(
         // never a second lane beside the first.
         let duplicate_is_retryable_document_blocker = duplicate_signature
             && (matches!(role, "author" | "illustrator")
-                || (role == "gatekeeper" && action_type == "figure_claim_verification"))
+                // MEASURED 2026-12-02: the writing-guide review of each new
+                // render was dropped here as a duplicate of Gatekeeper 2299's,
+                // so for 2.3 hours and 37 author and illustrator revisions the
+                // gate held on a review of a render that no longer existed.
+                || (role == "gatekeeper"
+                    && matches!(action_type, "figure_claim_verification" | "writing_guide_review")))
             && role_action_available
             && writing_released
             && document_review_work_required(&action);

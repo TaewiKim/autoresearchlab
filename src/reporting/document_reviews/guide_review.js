@@ -199,7 +199,9 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
         required_for_gate: true,
         blocker_reasons: [reason],
         description:
-          `review the rendered paper (${request.paper_tex_path}) and its figures against the owner's writing guide`
+          // The render hash is in the text so each revision's request is its own
+          // task: the dispatcher's duplicate check reads role, source and text.
+          `review render ${request.paper_hash} of the paper (${request.paper_tex_path}) and its figures against the owner's writing guide`
           + ` (${GUIDE_PATH}); report every violation with its rule, where it is, and whether the author or the illustrator fixes it`,
         guide_review_request: request,
       }],
