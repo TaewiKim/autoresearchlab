@@ -812,7 +812,7 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   // independent reviewer on the rendered revision (document_reviews/guide_review.js).
   const guideReview = guideReviewAssessment({ root, cycleId, paper, paperPath });
   const rubric = paper
-    ? paperRubric(paper).concat(guideReview.items.map((item) => scoreItem(item.name, item.score, item.reasons)))
+    ? paperRubric(paper).concat(guideReview.items)
     : [scoreItem("paper_artifact_presence", 0, ["no manuscript JSON artifact exists"])];
   const rawScore = average(rubric);
   const editorialRisk = paperEditorialRisk(paper);
@@ -909,6 +909,7 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     paper_gate_passed: pass,
     writing_guide_review: guideReview.review,
     writing_guide_review_request: guideReview.request,
+    writing_guide_review_pending: Boolean(guideReview.pending_blocker),
     submission_gate_passed: pass,
     author_gate_passed: subgates.authorGate.passed,
     figure_gate_passed: subgates.figureGate.passed,

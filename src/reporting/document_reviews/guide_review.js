@@ -55,6 +55,7 @@ function figureImages(paper) {
 // What the reviewer reads: the rendered .tex and every figure image. Hashing
 // those, not the JSON, is what binds a verdict to the paper a reader would see.
 function renderedPaperHash(paper, paperPath) {
+  if (paper?.render_manifest) return renderManifestHash(paper.render_manifest);
   const hash = crypto.createHash("sha256");
   const texPath = String(paperPath || "").replace(/\.json$/i, ".tex");
   try {
@@ -73,14 +74,91 @@ function renderedPaperHash(paper, paperPath) {
 }
 
 function texSha256(paperPath) {
+  return fileSha256(String(paperPath || "").replace(/\.json$/i, ".tex"));
+}
+
+function sha256(bytes) {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function fileSha256(filePath) {
   try {
-    return crypto.createHash("sha256").update(fs.readFileSync(String(paperPath || "").replace(/\.json$/i, ".tex"))).digest("hex");
+    return sha256(fs.readFileSync(filePath));
   } catch {
     return null;
   }
 }
 
-function guideReviewRequest({ paper, paperPath }) {
+function renderManifestHash(manifest) {
+  return sha256(JSON.stringify(manifest));
+}
+
+function renderMatchesFiles(paper, paperPath) {
+  const manifest = paper.render_manifest;
+  return Boolean(manifest?.tex_sha256)
+    && manifest.tex_sha256 === texSha256(paperPath)
+    && (!manifest.pdf_sha256 || manifest.pdf_sha256 === fileSha256(paper.paper_pdf_path))
+    && Array.isArray(manifest.figure_images)
+    && manifest.figure_images.every(({ path: image, sha256 }) => sha256 && sha256 === fileSha256(image));
+}
+
+// MEASURED ON cycle-a-20260919, 2026-12-02: Gatekeeper 2305 opened
+// v0215 after it had been overwritten. Its TeX and embedded panels belonged
+// to another render. Publish one read-only-by-contract bundle per render so
+// a dispatched lane's input paths keep naming the bytes in its request.
+function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
+  const manifest = paper.render_manifest;
+  if (!renderMatchesFiles(paper, paperPath)) return null;
+  const paperHash = renderManifestHash(manifest);
+  const parent = path.join(root, "papers", "guide-reviews", cycleId);
+  const bundle = path.join(parent, paperHash);
+  const files = [["paper.tex", paperPath.replace(/\.json$/i, ".tex"), manifest.tex_sha256]];
+  if (manifest.pdf_sha256) files.push(["paper.pdf", paper.paper_pdf_path, manifest.pdf_sha256]);
+  const figureImages = manifest.figure_images.map(({ id, path: image, sha256 }, index) => {
+    const name = `figure-${index + 1}${path.extname(image)}`;
+    files.push([name, image, sha256]);
+    return { id, path: path.join(bundle, name), embedded_path: image, sha256 };
+  });
+  if (!fs.existsSync(bundle)) {
+    fs.mkdirSync(parent, { recursive: true });
+    const staged = fs.mkdtempSync(path.join(parent, ".staged-"));
+    try {
+      for (const [name, source, digest] of files) {
+        const bytes = fs.readFileSync(source);
+        if (sha256(bytes) !== digest) return null;
+        fs.writeFileSync(path.join(staged, name), bytes);
+      }
+      fs.writeFileSync(path.join(staged, "paper.json"), JSON.stringify(paper));
+      try {
+        fs.renameSync(staged, bundle);
+      } catch (error) {
+        if (!fs.existsSync(bundle)) throw error;
+      }
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    } finally {
+      fs.rmSync(staged, { recursive: true, force: true });
+    }
+  }
+  if (!files.every(([name, , digest]) => fileSha256(path.join(bundle, name)) === digest)) return null;
+  return {
+    request_id: "writing_guide_compliance",
+    bundle_version: 1,
+    paper_hash: paperHash,
+    tex_sha256: manifest.tex_sha256,
+    pdf_sha256: manifest.pdf_sha256,
+    guide_path: GUIDE_PATH,
+    paper_json_path: path.join(bundle, "paper.json"),
+    paper_tex_path: path.join(bundle, "paper.tex"),
+    paper_pdf_path: manifest.pdf_sha256 ? path.join(bundle, "paper.pdf") : null,
+    target_venue: paper?.target_venue?.name || null,
+    figure_images: figureImages,
+  };
+}
+
+function guideReviewRequest({ root, cycleId, paper, paperPath }) {
+  if (paper?.render_manifest) return snapshotGuideRequest({ root, cycleId, paper, paperPath });
   const jsonPath = String(paperPath || "");
   const pdfPath = jsonPath.replace(/\.json$/i, ".pdf");
   return {
@@ -103,7 +181,7 @@ function guideReviewRequest({ paper, paperPath }) {
 // in its lane. Its plan also lacked the request, so it bound itself by the
 // SHA-256 of the .tex it read. Both are read here: the lane file as well as the
 // reply, and the reviewed .tex hash as well as the request hash.
-function readGuideReview({ root, cycleId, paperHash, texSha = null, anyRevision = false }) {
+function readGuideReview({ root, cycleId, paperHash, texSha = null, bundleVersion = null, anyRevision = false }) {
   const lanesDir = path.join(root, "lanes", cycleId);
   let names = [];
   try {
@@ -123,8 +201,17 @@ function readGuideReview({ root, cycleId, paperHash, texSha = null, anyRevision 
     if (status?.status !== "completed") continue;
     const result = readJsonIfExists(path.join(dir, "result.json"));
     const laneFile = readJsonIfExists(path.join(dir, "guide-review.json"));
-    const review = result?.extracted_json?.guide_review || result?.guide_review
-      || laneFile?.guide_review || (laneFile?.verdict ? laneFile : null);
+    const observed = laneFile?.review_evidence;
+    if (request?.tex_sha256 && observed?.tex_sha256 && request.tex_sha256 !== observed.tex_sha256) continue;
+    if (request?.bundle_version === 1) {
+      if (laneFile?.paper_hash !== request.paper_hash || observed?.tex_sha256 !== request.tex_sha256
+          || observed?.pdf_sha256 !== request.pdf_sha256
+          || !Array.isArray(request.figure_images)
+          || JSON.stringify(observed?.figure_sha256) !== JSON.stringify(request.figure_images.map((image) => image.sha256))) continue;
+    } else if (bundleVersion && !anyRevision) continue;
+    const review = request?.bundle_version === 1 ? laneFile?.guide_review
+      : result?.extracted_json?.guide_review || result?.guide_review
+        || laneFile?.guide_review || (laneFile?.verdict ? laneFile : null);
     if (!review || typeof review !== "object") continue;
     const boundByRequest = Boolean(request) && request.paper_hash === paperHash;
     const boundByFile = laneFile?.paper_hash === paperHash
@@ -171,8 +258,14 @@ function guideAvailable(root) {
 
 function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
   if (!paper || !guideAvailable(root)) return { items: [], actions: [], request: null, review: null, pending_blocker: null };
-  const request = guideReviewRequest({ paper, paperPath });
-  const found = readGuideReview({ root, cycleId, paperHash: request.paper_hash, texSha: request.tex_sha256 });
+  const request = guideReviewRequest({ root, cycleId, paper, paperPath });
+  if (!request) return {
+    items: [], actions: [], request: null, review: null,
+    pending_blocker: "R14: the published TeX, PDF or embedded figures differ from the render manifest",
+  };
+  const found = readGuideReview({
+    root, cycleId, paperHash: request.paper_hash, texSha: request.tex_sha256, bundleVersion: request.bundle_version,
+  });
   if (!found) {
     // Pending is a gate hold and a request for the review. It scores nothing of
     // its own: a zero on the figure item would send the illustrator to redraw
@@ -236,11 +329,15 @@ function itemsFromReview(found, { earlier = false } = {}) {
         name: "writing_guide_text",
         score: score(text),
         reasons: failedWithoutReasons && !text.length ? [`${prefix}the writing-guide review failed this revision without naming a violation`] : text,
+        blocking: text.length > 0 || failedWithoutReasons,
         applicable: true,
       },
-      { name: "writing_guide_figures", score: score(figures), reasons: figures, applicable: true },
+      { name: "writing_guide_figures", score: score(figures), reasons: figures, blocking: figures.length > 0, applicable: true },
     ],
   };
 }
 
-module.exports = { guideAvailable, guideReviewAssessment, guideReviewRequest, readGuideReview, renderedPaperHash, REVIEW_ACTION, GUIDE_PATH };
+module.exports = {
+  guideAvailable, guideReviewAssessment, guideReviewRequest, readGuideReview, renderedPaperHash,
+  fileSha256, sha256, renderManifestHash, renderMatchesFiles, REVIEW_ACTION, GUIDE_PATH,
+};

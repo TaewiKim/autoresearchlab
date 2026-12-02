@@ -4,7 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
-const { ensureDir, writeJson } = require("../shared/json");
+const { ensureDir, writeJson, writeFileAtomic } = require("../shared/json");
 const { runtimeRoot } = require("../runtime/native_client");
 const { buildFigureDeck } = require("./figure_deck");
 const { normalizeReference, referenceQuality } = require("./reference_policy");
@@ -31,6 +31,9 @@ const {
 } = require("./document_artifacts/renderers");
 const { venueLatexTemplate } = require("./document_artifacts/venue_tex");
 const { buildEvidenceCatalog } = require("./evidence_catalog");
+const {
+  guideAvailable, fileSha256, sha256, renderManifestHash, renderMatchesFiles,
+} = require("./document_reviews/guide_review");
 
 function readJsonIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -619,6 +622,32 @@ function ownerDocumentAuthorization({ root, cycleId }) {
   return { authorized, path: authorized ? filePath : null, record: stored || null };
 }
 
+function publishPaper({ paper, paperPath, markdownPath, texPath, previous }) {
+  const figureImages = [];
+  const tex = renderPaperTex(paper, (id, image) => {
+    figureImages.push({ id, path: image, sha256: fileSha256(image) });
+  });
+  const manifest = { tex_sha256: sha256(tex), figure_images: figureImages, target_venue: paper.target_venue?.name || null };
+  const last = previous?.render_manifest;
+  // Recompiling the same inputs can change the PDF's creation metadata. Keep
+  // its bytes when the TeX, embedded images and pinned venue template agree.
+  const reusePdf = last?.pdf_sha256 && last.tex_sha256 === manifest.tex_sha256
+    && JSON.stringify(last.figure_images) === JSON.stringify(figureImages)
+    && JSON.stringify(previous.target_venue?.latex_template) === JSON.stringify(paper.target_venue?.latex_template)
+    && last.pdf_sha256 === fileSha256(previous.paper_pdf_path);
+  writeFileAtomic(texPath, tex);
+  const pdf = reusePdf
+    ? { paper_pdf_path: previous.paper_pdf_path, paper_pdf_build: previous.paper_pdf_build }
+    : buildPaperPdf(texPath, { templateDir: venueLatexTemplate(paper)?.dir || null });
+  Object.assign(paper, pdf, {
+    // A failed build can leave a PDF from the preceding render at this path.
+    render_manifest: { ...manifest, pdf_sha256: pdf.paper_pdf_build.passed ? fileSha256(pdf.paper_pdf_path) : null },
+  });
+  fs.writeFileSync(markdownPath, renderPaperMarkdown(paper), "utf8");
+  writeJson(paperPath, paper);
+  return pdf;
+}
+
 function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, gateReview }) {
   const gate = gateReview?.review || gateReview || {};
   const independentlyApproved =
@@ -629,6 +658,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
     asArray(gate.blockers).length === 0;
   const draftRefinementEligible = documentRefinementEligible(gate);
   const root = runtimeRoot(cwd);
+  const reviewGuide = guideAvailable(root);
   // The same authorization the Rust dependency gate reads to release the author
   // and illustrator lanes. Releasing the lanes but not the document build leaves
   // the manuscript inside a lane result, where no review can reach it -- opening
@@ -715,6 +745,29 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
     ];
     const reusable = requiredReusePaths.every((filePath) => filePath && fs.existsSync(filePath));
     if (reusable) {
+      const previous = readJsonIfExists(reusePaths.paper_path);
+      const review = readJsonIfExists(path.join(root, "state", `${cycleId}-paper-review.json`));
+      const request = review?.writing_guide_review_request;
+      // MEASURED ON cycle-a-20260919, 2026-12-02: 16 author
+      // followups finished while each refresh could replace v0215 ahead of
+      // its reviewer. Keep the same claim's candidate published until the
+      // paper gate has consumed its verdict, even on the refresh that reads it.
+      if (review?.writing_guide_review_pending && request?.bundle_version === 1
+          && review.paper_path === reusePaths.paper_path && previous?.content_hash === contentHash
+          && reviewGuide && renderMatchesFiles(previous, reusePaths.paper_path)
+          && request.paper_hash === renderManifestHash(previous.render_manifest)) {
+        return {
+          built: false,
+          reused: true,
+          ...reusePaths,
+          reason: "the published render is awaiting its writing-guide verdict",
+          paper_pdf_path: previous.paper_pdf_path,
+          paper_pdf_build: previous.paper_pdf_build,
+          figure_deck: previous.figure_deck,
+          revision: rev,
+          content_hash: contentHash,
+        };
+      }
       const figureDeck = buildFigureDeck({ root, cycleId, revision: rev, sections, evidence, contentHash });
       const figureAssetPolicy = {
         separate_ppt_required: true,
@@ -747,13 +800,10 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
       writeJson(reusePaths.report_path, report);
       fs.writeFileSync(reusePaths.report_markdown_path, renderReportMarkdown(report), "utf8");
       fs.writeFileSync(reusePaths.report_html_path, renderReportHtml(report), "utf8");
-      writeJson(reusePaths.paper_path, paper);
-      fs.writeFileSync(reusePaths.paper_markdown_path, renderPaperMarkdown(paper), "utf8");
-      fs.writeFileSync(reusePaths.paper_tex_path, renderPaperTex(paper), "utf8");
-      const paperPdf = buildPaperPdf(reusePaths.paper_tex_path, { templateDir: venueLatexTemplate(paper)?.dir || null });
-      paper.paper_pdf_path = paperPdf.paper_pdf_path;
-      paper.paper_pdf_build = paperPdf.paper_pdf_build;
-      writeJson(reusePaths.paper_path, paper);
+      const paperPdf = publishPaper({
+        paper, previous: reviewGuide ? previous : null, paperPath: reusePaths.paper_path,
+        markdownPath: reusePaths.paper_markdown_path, texPath: reusePaths.paper_tex_path,
+      });
       return {
         built: false,
         reused: true,
@@ -812,13 +862,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
   writeJson(reportJsonPath, report);
   fs.writeFileSync(reportMarkdownPath, renderReportMarkdown(report), "utf8");
   fs.writeFileSync(reportHtmlPath, renderReportHtml(report), "utf8");
-  writeJson(paperJsonPath, paper);
-  fs.writeFileSync(paperMarkdownPath, renderPaperMarkdown(paper), "utf8");
-  fs.writeFileSync(paperTexPath, renderPaperTex(paper), "utf8");
-  const paperPdf = buildPaperPdf(paperTexPath, { templateDir: venueLatexTemplate(paper)?.dir || null });
-  paper.paper_pdf_path = paperPdf.paper_pdf_path;
-  paper.paper_pdf_build = paperPdf.paper_pdf_build;
-  writeJson(paperJsonPath, paper);
+  const paperPdf = publishPaper({ paper, paperPath: paperJsonPath, markdownPath: paperMarkdownPath, texPath: paperTexPath });
 
   return {
     built: true,

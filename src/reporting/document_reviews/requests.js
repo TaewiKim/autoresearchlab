@@ -208,9 +208,13 @@ function paperFigureProductionRequests(paper, reviewComments) {
   ];
 }
 
+function rubricItemBlocks(item, threshold) {
+  return item.applicable !== false && (item.blocking === true || Number(item.score || 0) < threshold);
+}
+
 function followupActions(kind, rubric, threshold = HIGH_IMPACT_THRESHOLD) {
   return asArray(rubric)
-    .filter((item) => item.applicable !== false && Number(item.score || 0) < threshold)
+    .filter((item) => rubricItemBlocks(item, threshold))
     .map((item) => ({
       type: kind === "report" ? "report_high_impact_followup" : "paper_high_impact_followup",
       priority: "high",
@@ -245,7 +249,7 @@ function paperFigureRubric(rubric) {
 
 function rubricBlockers(rubric, threshold = HIGH_IMPACT_THRESHOLD) {
   return asArray(rubric)
-    .filter((item) => item.applicable !== false && Number(item.score || 0) < threshold)
+    .filter((item) => rubricItemBlocks(item, threshold))
     .flatMap((item) => item.reasons.length ? item.reasons : [`${item.name} below high-impact threshold`]);
 }
 
@@ -280,7 +284,7 @@ function standardFindingFollowupActions(findings, threshold = HIGH_IMPACT_THRESH
 
 function paperFigureRubricFollowupActions(rubric, threshold = HIGH_IMPACT_THRESHOLD) {
   return paperFigureRubric(rubric)
-    .filter((item) => item.applicable !== false && Number(item.score || 0) < threshold)
+    .filter((item) => rubricItemBlocks(item, threshold))
     .filter((item) => item.illustration_reasons == null || item.illustration_reasons.length > 0)
     .map((item) => ({
       type: "figure_submission_discipline_followup",

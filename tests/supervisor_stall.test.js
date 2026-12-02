@@ -662,6 +662,163 @@ test("document review keeps verified panels when citation-only work returned a r
   assert.equal(churn(advanced), undefined);
 });
 
+test("a writing-guide verdict is consumed before a queued manuscript revision is published", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-02: 16 paper followups
+  // finished in document_review. Gatekeeper 2305's request named one v0215
+  // TeX hash and three images, but the files it opened belonged to a later render.
+  const cwd = buildCycle("conclusion");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  const reached = Date.parse("2026-12-02T07:04:51.942Z");
+  const now = Date.parse("2026-12-02T09:27:21.500Z");
+  t.mock.timers.enable({ apis: ["Date"], now: reached });
+  const guide = path.join(cwd, "docs/writing-guide/how_to_write_a_paper_v15.md");
+  fs.mkdirSync(path.dirname(guide), { recursive: true });
+  fs.writeFileSync(guide, "# Writing guide");
+  const deckManifest = path.join(root, "deck.json");
+  writeJson(deckManifest, { pptx_generation_method: "python-pptx", slides: [] });
+  t.mock.method(require("../src/reporting/figure_deck"), "buildFigureDeck",
+    () => ({ manifest_path: deckManifest, pptx_path: "fixture.pptx", policy: "SVG artwork" }));
+  const { buildDocumentArtifacts } = require("../src/reporting/document_artifacts");
+  const compiler = path.join(cwd, "pdflatex");
+  fs.writeFileSync(compiler, `#!/usr/bin/env node
+if (process.argv.includes("--version")) process.exit(0);
+const tex = process.argv.at(-1);
+require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " + Math.random());
+`, { mode: 0o755 });
+  const oldCompiler = process.env.RESEARCHLAB_PDFLATEX;
+  process.env.RESEARCHLAB_PDFLATEX = compiler;
+  t.after(() => {
+    if (oldCompiler === undefined) delete process.env.RESEARCHLAB_PDFLATEX;
+    else process.env.RESEARCHLAB_PDFLATEX = oldCompiler;
+  });
+
+  const gateReview = { ts: new Date(reached).toISOString(), gate_passed: true };
+  writeState(cwd, "gate-review", gateReview);
+  const build = () => buildDocumentArtifacts({
+    cwd, cycleId: CYCLE, gateReview,
+    researcherView: { focus_hypotheses: [{ hypothesis_id: "test-lead", statement: "The comparison changes a measured gap." }] },
+  });
+  const lane = (laneId, actionType, age, extracted) => {
+    const finishedMs = now - age * MINUTE;
+    const dir = addFinishedLane(cwd, { laneId, actionType, finishedMs });
+    if (extracted) {
+      const result = path.join(dir, "result.json");
+      writeJson(result, { status: "completed", extracted_json: extracted });
+      fs.utimesSync(result, new Date(finishedMs), new Date(finishedMs));
+    }
+    return dir;
+  };
+  const prose = "The comparison held both the checkpoints and the physical starts fixed and measured terminal success on every eligible start in the panel.";
+  const csv = path.join(root, "evidence.csv");
+  const generator = path.join(root, "draw.py");
+  fs.writeFileSync(csv, "seed,value\n1,0.3\n");
+  fs.writeFileSync(generator, "# fixture");
+  const figures = [1, 2, 3].map((n) => {
+    const image = path.join(root, `panel-${n}.png`);
+    fs.writeFileSync(image, Buffer.alloc(8192, n));
+    return { id: `yaw-panel-${n}`, path: image, caption: "Matched starts.", claim_carried: prose,
+      source_tables: [csv], generator,
+      layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
+  });
+  const title = "A paired observation audit measures the policy gap";
+  const actionType = "paper_high_impact_followup";
+  lane("followup-illustrator-49", "paper_integration_followup", 148, { figures });
+  lane("followup-author-89", actionType, 147, {
+    contribution_type: "method", controls_that_reproduce_the_result: [],
+    supplementary_material: [{ id: "S1", kind: "table", title: "Model feasibility", source_artifact: csv }],
+    manuscript: {
+      title,
+      abstract: { background: prose, methods: prose, results: `The correlation was 0.984. ${prose}`, interpretation: prose },
+      sections: [
+        { heading: "Results", body: [...figures.map(({ id }) => `Figure ${id} shows the measured contrast across eligible physical starts.`),
+          ...Array(12).fill(prose)].join("\n\n") },
+        { heading: "Data and Code Availability", body: `The repository contains the data and scripts that regenerate the reported statistics. ${prose} The supplement links each figure to its analysis table and provides the command to rebuild it.` },
+      ],
+      references: Array.from({ length: 5 }, (_, n) => ({
+        title: `Indexed study ${n}`, type: "article", pmid: String(n + 1), cited_by_count: 300,
+      })),
+    },
+  });
+  const first = build();
+  const review = () => buildPaperReview({ cwd, cycleId: CYCLE, documentArtifacts: first }).review;
+  writeState(cwd, "report-review", { ts: gateReview.ts, report_path: first.report_path, report_gate_passed: true });
+  const digest = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const writeVerdict = (n, request, evidence, violations) => {
+    const dir = lane(`followup-gatekeeper-${n}`, "writing_guide_review", 1, {});
+    writeJson(path.join(dir, "role-plan.json"), { action_type: "writing_guide_review",
+      planner_metadata: { guide_review_request: request } });
+    writeJson(path.join(dir, "guide-review.json"), {
+      paper_hash: request.paper_hash, review_evidence: evidence,
+      guide_review: { verdict: violations.length ? "fail" : "pass", violations,
+        figures: request.figure_images.map(({ id }) => ({ figure_id: id, verdict: "yes" })) },
+    });
+  };
+  const identityFinding = { rule: "§8.8 Manifest", owner: "author", quote: "Requested TeX differs from on-disk TeX" };
+  writeState(cwd, "paper-review", { ts: gateReview.ts, paper_path: first.paper_path,
+    paper_gate_passed: false, paper_blockers: ["[review of an earlier render, followup-gatekeeper-2305] " + identityFinding.quote] });
+  recordProgress({ cwd, cycleId: CYCLE, now: reached });
+  t.mock.timers.setTime(now);
+  for (let i = 0; i < 16; i += 1) {
+    lane(`followup-author-${90 + i}`, actionType, 20 - i,
+      i === 15 ? { manuscript: { title: `${title} on matched starts` } } : null);
+  }
+  const churn = (progress) => stallFindings({ progress, config: supervisorConfig({}), now })
+    .find(({ signature }) => signature === `lane_churn:document_review:${actionType}`);
+  const stuck = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
+  assert.equal(stuck.current_milestone, "document_review");
+  assert.equal(stuck.lanes_since_milestone.by_action_type[actionType].completed, 16);
+  assert.match(stuck.waiting_on[0], /2305.*Requested TeX differs/);
+  assert.ok(churn(stuck));
+
+  const pending = review();
+  const request = pending.writing_guide_review_request;
+  writeVerdict(2305, { ...request, bundle_version: undefined }, { tex_sha256: "different-render" }, [identityFinding]);
+  assert.equal(review().writing_guide_review, null);
+  assert.notEqual(request.paper_tex_path, first.paper_tex_path);
+  assert.deepEqual(request.figure_images.map(({ embedded_path }) => embedded_path), figures.map(({ path: image }) => image));
+  const evidence = {
+    tex_sha256: digest(request.paper_tex_path), pdf_sha256: digest(request.paper_pdf_path),
+    figure_sha256: request.figure_images.map(({ path: image }) => digest(image)),
+  };
+  assert.equal(build().paper_path, first.paper_path);
+  assert.equal(digest(first.paper_tex_path), evidence.tex_sha256, "finished author work cannot overwrite the pending render");
+
+  writeVerdict(2307, request, { ...evidence, pdf_sha256: "wrong-pdf" }, []);
+  assert.equal(review().paper_gate_passed, false);
+  assert.equal(review().writing_guide_review_pending, true);
+  for (const [i, figure] of pending.figure_verification_requests.entries()) {
+    const dir = lane(`followup-gatekeeper-${2300 + i}`, "figure_claim_verification", 3, {});
+    writeJson(path.join(dir, "role-plan.json"), { role: "gatekeeper", action_type: "figure_claim_verification",
+      planner_metadata: { figure_verification_request: figure } });
+    writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{
+      figure_id: figure.figure_id, verified: true, checked_sources: figure.source_tables,
+      checked_against: csv, discrepancies: [],
+    }] });
+  }
+  writeVerdict(2307, request, evidence, []);
+  build(); // The production refresh builds first, then consumes the review.
+  const passed = review();
+  assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
+  const advanced = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
+  assert.equal(advanced.current_milestone, "document_complete");
+  assert.equal(churn(advanced), undefined);
+
+  build();
+  assert.notEqual(digest(first.paper_tex_path), evidence.tex_sha256);
+  assert.equal(digest(request.paper_tex_path), evidence.tex_sha256, "the old review bundle keeps its bytes");
+  const next = review();
+  assert.equal(next.writing_guide_review_pending, true);
+  const nextRequest = next.writing_guide_review_request;
+  writeVerdict(2308, nextRequest, { ...evidence, tex_sha256: digest(nextRequest.paper_tex_path),
+    pdf_sha256: digest(nextRequest.paper_pdf_path) }, [{ rule: "R1", owner: "author", quote: "Title needs the comparison" }]);
+  const rejected = review();
+  assert.equal(rejected.paper_gate_passed, false);
+  assert.ok(rejected.recommended_followup_actions.some(({ target_rubric }) => target_rubric === "writing_guide_text"));
+  assert.equal(digest(build().paper_pdf_path), digest(nextRequest.paper_pdf_path));
+  assert.equal(review().writing_guide_review.lane_id, "followup-gatekeeper-2308");
+});
+
 test("paper review consumes the Director's decision through its existing handoff", (t) => {
   // MEASURED ON cycle-a-20260919, 2026-12-01: Authors 12 and 14
   // were asked to clear a pending experiment decision. The ledger accepted

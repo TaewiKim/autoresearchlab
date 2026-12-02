@@ -77,7 +77,7 @@ function loadsPackage(preamble, name) {
   return preamble.some((line) => line.startsWith("\\usepackage") && new RegExp(`[{,]\\s*${name}\\s*[,}]`).test(line));
 }
 
-function renderVenuePaperTex(paper, template) {
+function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
   const anonymous = /double.?anonymous|double.?blind/i.test(String(paper?.target_venue?.format?.anonymity || ""));
   const abstract = paper?.abstract || {};
   const abstractText = String(abstract.summary || "").trim()
@@ -96,14 +96,18 @@ function renderVenuePaperTex(paper, template) {
       ].map(([heading, body]) => `\\section{${heading}}\n${asArray(body).map(paragraphs).join("\n\n")}`);
   const figures = asArray(paper?.figures)
     .filter((figure) => figure?.path && fs.existsSync(path.resolve(String(figure.path))))
-    .map((figure) => [
-      "\\begin{figure}[t]",
-      "\\centering",
-      `\\includegraphics[width=\\linewidth]{${path.resolve(String(figure.path)).split(path.sep).join("/")}}`,
-      `\\caption{${latexEscape(figure.caption || "")}}`,
-      `\\label{fig:${String(figure.id || "figure").replace(/[^A-Za-z0-9:-]/g, "-")}}`,
-      "\\end{figure}",
-    ].join("\n"));
+    .map((figure, index) => {
+      const image = path.resolve(String(figure.path)).split(path.sep).join("/");
+      recordFigure(figure.id || `figure-${index + 1}`, image);
+      return [
+        "\\begin{figure}[t]",
+        "\\centering",
+        `\\includegraphics[width=\\linewidth]{${image}}`,
+        `\\caption{${latexEscape(figure.caption || "")}}`,
+        `\\label{fig:${String(figure.id || "figure").replace(/[^A-Za-z0-9:-]/g, "-")}}`,
+        "\\end{figure}",
+      ].join("\n");
+    });
   const references = asArray(paper?.references).map((item, index) => {
     const key = String(item?.key || `ref${index + 1}`).replace(/[^A-Za-z0-9:-]/g, "") || `ref${index + 1}`;
     const parts = [item?.authors, item?.title, item?.venue, item?.year]
