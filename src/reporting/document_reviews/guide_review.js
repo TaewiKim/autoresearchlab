@@ -72,12 +72,21 @@ function renderedPaperHash(paper, paperPath) {
   return hash.digest("hex").slice(0, 16);
 }
 
+function texSha256(paperPath) {
+  try {
+    return crypto.createHash("sha256").update(fs.readFileSync(String(paperPath || "").replace(/\.json$/i, ".tex"))).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
 function guideReviewRequest({ paper, paperPath }) {
   const jsonPath = String(paperPath || "");
   const pdfPath = jsonPath.replace(/\.json$/i, ".pdf");
   return {
     request_id: "writing_guide_compliance",
     paper_hash: renderedPaperHash(paper, paperPath),
+    tex_sha256: texSha256(paperPath),
     guide_path: GUIDE_PATH,
     paper_json_path: jsonPath || null,
     paper_tex_path: jsonPath ? jsonPath.replace(/\.json$/i, ".tex") : null,
@@ -88,7 +97,13 @@ function guideReviewRequest({ paper, paperPath }) {
 }
 
 // The newest completed review of exactly this rendered revision.
-function readGuideReview({ root, cycleId, paperHash }) {
+// MEASURED 2026-12-02: the first review (Gatekeeper 2299) found 22 text and 13
+// figure violations and could not return them -- the gatekeeper's response
+// schema has no slot for guide_review -- so it wrote them to guide-review.json
+// in its lane. Its plan also lacked the request, so it bound itself by the
+// SHA-256 of the .tex it read. Both are read here: the lane file as well as the
+// reply, and the reviewed .tex hash as well as the request hash.
+function readGuideReview({ root, cycleId, paperHash, texSha = null }) {
   const lanesDir = path.join(root, "lanes", cycleId);
   let names = [];
   try {
@@ -101,15 +116,20 @@ function readGuideReview({ root, cycleId, paperHash }) {
     const dir = path.join(lanesDir, name);
     const plan = readJsonIfExists(path.join(dir, "role-plan.json"));
     if (plan?.action_type !== REVIEW_ACTION && plan?.requested_action_type !== REVIEW_ACTION) continue;
-    const request = plan?.planner_metadata?.review_action?.guide_review_request
-      || plan?.planner_metadata?.guide_review_request
+    const request = plan?.planner_metadata?.guide_review_request
+      || plan?.planner_metadata?.review_action?.guide_review_request
       || null;
-    if (!request || request.paper_hash !== paperHash) continue;
     const status = readJsonIfExists(path.join(dir, "final-status.json"));
     if (status?.status !== "completed") continue;
     const result = readJsonIfExists(path.join(dir, "result.json"));
-    const review = result?.extracted_json?.guide_review || result?.guide_review || null;
+    const laneFile = readJsonIfExists(path.join(dir, "guide-review.json"));
+    const review = result?.extracted_json?.guide_review || result?.guide_review
+      || laneFile?.guide_review || (laneFile?.verdict ? laneFile : null);
     if (!review || typeof review !== "object") continue;
+    const boundByRequest = Boolean(request) && request.paper_hash === paperHash;
+    const boundByFile = laneFile?.paper_hash === paperHash
+      || (Boolean(texSha) && String(laneFile?.review_evidence?.tex_sha256 || "") === texSha);
+    if (!boundByRequest && !boundByFile) continue;
     let mtime = 0;
     try {
       mtime = fs.statSync(path.join(dir, "result.json")).mtimeMs;
@@ -152,7 +172,7 @@ function guideAvailable(root) {
 function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
   if (!paper || !guideAvailable(root)) return { items: [], actions: [], request: null, review: null, pending_blocker: null };
   const request = guideReviewRequest({ paper, paperPath });
-  const found = readGuideReview({ root, cycleId, paperHash: request.paper_hash });
+  const found = readGuideReview({ root, cycleId, paperHash: request.paper_hash, texSha: request.tex_sha256 });
   if (!found) {
     // Pending is a gate hold and a request for the review, not rubric scores:
     // a zero on the figure item would send the illustrator to redraw figures

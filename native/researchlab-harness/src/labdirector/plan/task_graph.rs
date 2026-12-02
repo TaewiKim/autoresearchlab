@@ -97,6 +97,7 @@ pub fn rewrite_task_graph(paths: &AppPaths, cycle_id: &str) -> Result<PathBuf> {
                 "analysis_request": action.get("analysis_request").cloned().unwrap_or(Value::Null),
                 "reference_request": action.get("reference_request").cloned().unwrap_or(Value::Null),
                 "figure_production_request": action.get("figure_production_request").cloned().unwrap_or(Value::Null),
+                "guide_review_request": action.get("guide_review_request").cloned().unwrap_or(Value::Null),
                 "figure_repair_request": action.get("figure_repair_request").cloned().unwrap_or(Value::Null),
                 "figure_verification_request": action.get("figure_verification_request").cloned().unwrap_or(Value::Null),
             }));

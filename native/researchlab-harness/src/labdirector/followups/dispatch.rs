@@ -1401,6 +1401,12 @@ pub fn dispatch_followup_lanes(
                     "selected_hypotheses_only"
                 },
             });
+            // The writing-guide review's request (src/reporting/document_reviews/guide_review.js):
+            // the revision it binds to. Set here, not in the macro above, which is at
+            // serde_json's recursion limit.
+            if let Some(request) = action.get("guide_review_request").filter(|value| !value.is_null()) {
+                planner_metadata["guide_review_request"] = request.clone();
+            }
             // What the analysts asked for, for the LabDirector lane opened to
             // decide on it -- see collect_analysis_proposal_decision_actions.
             // Set here rather than in the literal above: that literal is at
