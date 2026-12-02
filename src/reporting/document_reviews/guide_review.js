@@ -103,7 +103,7 @@ function guideReviewRequest({ paper, paperPath }) {
 // in its lane. Its plan also lacked the request, so it bound itself by the
 // SHA-256 of the .tex it read. Both are read here: the lane file as well as the
 // reply, and the reviewed .tex hash as well as the request hash.
-function readGuideReview({ root, cycleId, paperHash, texSha = null }) {
+function readGuideReview({ root, cycleId, paperHash, texSha = null, anyRevision = false }) {
   const lanesDir = path.join(root, "lanes", cycleId);
   let names = [];
   try {
@@ -129,7 +129,7 @@ function readGuideReview({ root, cycleId, paperHash, texSha = null }) {
     const boundByRequest = Boolean(request) && request.paper_hash === paperHash;
     const boundByFile = laneFile?.paper_hash === paperHash
       || (Boolean(texSha) && String(laneFile?.review_evidence?.tex_sha256 || "") === texSha);
-    if (!boundByRequest && !boundByFile) continue;
+    if (!anyRevision && !boundByRequest && !boundByFile) continue;
     let mtime = 0;
     try {
       mtime = fs.statSync(path.join(dir, "result.json")).mtimeMs;
@@ -174,14 +174,21 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
   const request = guideReviewRequest({ paper, paperPath });
   const found = readGuideReview({ root, cycleId, paperHash: request.paper_hash, texSha: request.tex_sha256 });
   if (!found) {
-    // Pending is a gate hold and a request for the review, not rubric scores:
-    // a zero on the figure item would send the illustrator to redraw figures
-    // nobody has reviewed yet.
+    // Pending is a gate hold and a request for the review. It scores nothing of
+    // its own: a zero on the figure item would send the illustrator to redraw
+    // figures nobody has reviewed. What it does carry is below.
     const reason = `R14: no independent writing-guide review of this revision yet (rendered hash ${request.paper_hash}); no review is not a pass`;
+    // MEASURED 2026-12-02: author-79 revised the paper while Gatekeeper 2299's
+    // 35 findings on the previous render were still unread, so none of them
+    // reached the author or the illustrator. While the current render waits for
+    // its own review, the newest review of an earlier render is carried to them,
+    // marked as such; the gate still holds for the current one.
+    const earlier = readGuideReview({ root, cycleId, paperHash: request.paper_hash, anyRevision: true });
+    const carried = earlier ? itemsFromReview(earlier, { earlier: true }) : null;
     return {
       request,
-      review: null,
-      items: [],
+      review: carried ? carried.review : null,
+      items: carried ? carried.items : [],
       pending_blocker: reason,
       actions: [{
         type: REVIEW_ACTION,
@@ -198,8 +205,14 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
       }],
     };
   }
+  return { request, ...itemsFromReview(found), actions: [], pending_blocker: null };
+}
+
+// Rubric items from one review. `earlier` marks findings carried from the review
+// of a previous render while the current one waits for its own review.
+function itemsFromReview(found, { earlier = false } = {}) {
   const review = found.review;
-  const violations = asArray(review.violations);
+  const violations = asArray(review.violations).slice();
   for (const figure of asArray(review.figures)) {
     for (const item of asArray(figure?.violations)) {
       violations.push({ ...(typeof item === "object" ? item : { quote: String(item) }), owner: "illustrator", where: figure?.figure_id || item?.where });
@@ -209,24 +222,22 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
     }
   }
   const failedWithoutReasons = String(review.verdict || "").toLowerCase() !== "pass" && violations.length === 0;
-  const byOwner = (owner) => violations.filter((item) => ownerOf(item) === owner).map(violationText);
+  const prefix = earlier ? `[review of an earlier render, ${found.lane_id}] ` : "";
+  const byOwner = (owner) => violations.filter((item) => ownerOf(item) === owner).map((item) => prefix + violationText(item));
   const score = (reasons) => (reasons.length ? Math.max(0, 100 - reasons.length * 10) : failedWithoutReasons ? 60 : 100);
   const text = byOwner("author");
   const figures = byOwner("illustrator");
   return {
-    request,
-    review: { lane_id: found.lane_id, verdict: review.verdict || null, violation_count: violations.length },
+    review: { lane_id: found.lane_id, verdict: review.verdict || null, violation_count: violations.length, earlier_render: earlier },
     items: [
       {
         name: "writing_guide_text",
         score: score(text),
-        reasons: failedWithoutReasons && !text.length ? ["the writing-guide review failed this revision without naming a violation"] : text,
+        reasons: failedWithoutReasons && !text.length ? [`${prefix}the writing-guide review failed this revision without naming a violation`] : text,
         applicable: true,
       },
       { name: "writing_guide_figures", score: score(figures), reasons: figures, applicable: true },
     ],
-    actions: [],
-    pending_blocker: null,
   };
 }
 

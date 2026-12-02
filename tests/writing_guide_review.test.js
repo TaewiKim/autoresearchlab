@@ -105,3 +105,21 @@ test("a review written to the lane file and bound by the reviewed .tex hash is r
   fs.writeFileSync(paperPath.replace(/\.json$/, ".tex"), "changed");
   assert.ok(guideReviewAssessment({ root, cycleId: "c", paper, paperPath }).pending_blocker, "a review of the old .tex does not cover the new one");
 });
+
+// MEASURED 2026-12-02: author-79 revised the paper while Gatekeeper 2299's 35
+// findings on the previous render were unread.
+test("while the current render waits, the newest earlier review's findings reach the writers", () => {
+  const { root, paper, paperPath } = lab();
+  review(root, "followup-gatekeeper-2299", "0000000000000000", {
+    verdict: "fail",
+    violations: [{ rule: "R1", owner: "author", where: "Title", quote: "t", fix: "name the method" }],
+    figures: [{ figure_id: "f1", verdict: "no", violations: [{ rule: "F8", quote: "one axis" }] }],
+  });
+  const assessment = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  assert.ok(assessment.pending_blocker, "the gate still holds for the current render");
+  assert.equal(assessment.actions[0].type, "writing_guide_review");
+  const [text, figures] = assessment.items;
+  assert.match(text.reasons[0], /^\[review of an earlier render, followup-gatekeeper-2299\] R1 \(Title\)/);
+  assert.equal(figures.reasons.length, 1);
+  assert.equal(assessment.review.earlier_render, true);
+});
