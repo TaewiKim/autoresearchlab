@@ -62,6 +62,44 @@ function checkFor(result, figureId, name) {
   return result.checks.find((item) => item.figure_id === figureId && item.check === name);
 }
 
+test("lane figure verdicts advance from a repair to verification of the revised inputs", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-01: Gatekeeper 2280
+  // recorded a rejected pixel audit in its writable lane. The paper review
+  // never read it, and another audit of the same figure ID was deduplicated.
+  const root = scratchRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const image = writeImage(root, "figure.png", MIN_RENDERED_IMAGE_BYTES);
+  const source = writeTable(root, "contrast.csv");
+  const figure = { id: "fig:one", path: image, source_artifact: source,
+    generator: "/lanes/c/illustrator-01/draw.py", layout_check: CLEAN_LAYOUT };
+  const review = () => figureEvidenceChecks({ root, cycleId: CYCLE, paper: paperWith([figure]) });
+  figure.source_artifact = path.join(root, "{contrast.csv,summary.csv}");
+  assert.deepEqual(review().verification_requests, []);
+  assert.equal(review().repair_actions[0].preferred_role, "illustrator");
+  figure.source_artifact = source;
+  const record = (lane, request, verified, discrepancies) => {
+    const dir = path.join(root, "lanes", CYCLE, lane);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [name, value] of [
+      ["role-plan", { role: "gatekeeper", action_type: "figure_claim_verification",
+        planner_metadata: { figure_verification_request: request } }],
+      ["final-status", { status: "completed" }],
+      ["figure-verifications", { figure_verifications: [{ figure_id: figure.id, verified,
+        checked_against: source, discrepancies }] }],
+    ]) fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(value));
+  };
+  const [original] = review().verification_requests;
+  record("followup-gatekeeper-2280", original, false, ["wrong cut direction"]);
+  assert.deepEqual(review().verification_requests, []);
+  assert.match(review().repair_actions[0].description, /wrong cut direction/);
+  fs.appendFileSync(image, "corrected");
+  const [revised] = review().verification_requests;
+  assert.notEqual(figureVerificationFollowupActions([revised])[0].description,
+    figureVerificationFollowupActions([original])[0].description);
+  record("followup-gatekeeper-2281", revised, true, []);
+  assert.deepEqual(review().blockers, []);
+});
+
 test("a figure whose generator lives in a runner blueprint is recorded as selected, not drawn", () => {
   // Every cycle-g-v89 round-2 figure named a runner's script.py as its generator
   // and predated the illustrator's own run by hours; the gate had no way to say so.

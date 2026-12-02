@@ -283,7 +283,10 @@ pub(crate) fn should_route_to_literature_analyst(
     action_type: &str,
     description: &str,
 ) -> bool {
-    preferred_role != "lab-runner"
+    // MEASURED ON cycle-a-20260919, 2026-12-01: two author
+    // assignments about a venue's "paper" became analysis lanes. The
+    // literature fallback applies only where it cannot override an owner.
+    matches!(preferred_role, "" | "analyst")
         && (action_type.contains("literature") || description.contains("paper"))
 }
 

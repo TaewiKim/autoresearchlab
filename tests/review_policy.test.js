@@ -11,7 +11,7 @@ const { readGateState } = require("../src/policy/gate_policy");
 const { conclusionFollowupActions } = require("../src/policy/retry_policy");
 const { buildApprovalReview } = require("../src/reporting/approval_review");
 const { buildConclusionReview } = require("../src/reporting/conclusion_review");
-const { paperRubric, buildPaperReview, buildPaperReviewComments, paperAnalysisRequests, paperFigureProductionRequests } = require("../src/reporting/document_reviews");
+const { paperRubric, buildPaperReview, buildReportReview, buildPaperReviewComments, paperAnalysisRequests, paperFigureProductionRequests } = require("../src/reporting/document_reviews");
 const { referenceQuality } = require("../src/reporting/reference_policy");
 
 function writeJson(filePath, value) {
@@ -31,6 +31,32 @@ function passingTextBoxQuality() {
     out_of_bounds: [],
   };
 }
+
+test("document reviews identify citation and availability repairs as required gate work", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-01: both reviews held
+  // v0215 for citations, but their actions lost the retry and scheduling
+  // contract because the rubric and nested reference request did not mark it.
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "researchlab-document-review-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const cycleId = "citation-repair";
+  const report = path.join(cwd, "report.json");
+  const paper = path.join(cwd, "paper.json");
+  const references = [{ type: "article", title: "An indexed reference", doi: "10.1234/example" }];
+  writeJson(report, { references });
+  writeJson(paper, { references });
+
+  const reportReview = buildReportReview({ cwd, cycleId, documentArtifacts: { report_path: report } }).review;
+  const paperReview = buildPaperReview({ cwd, cycleId, documentArtifacts: { paper_path: paper } }).review;
+  assert.equal(reportReview.report_gate_passed, false);
+  assert.equal(paperReview.paper_gate_passed, false);
+  for (const [review, rubric] of [[reportReview, "literature_positioning"],
+    [paperReview, "references_verified"], [paperReview, "high_impact_references"],
+    [paperReview, "data_code_availability"]]) {
+    const action = review.recommended_followup_actions.find((item) => item.target_rubric === rubric);
+    assert.equal(action?.preferred_role, "author", rubric);
+    assert.equal(action?.required_for_gate, true, rubric);
+  }
+});
 
 function passingRenderedImageQuality() {
   return {
@@ -527,6 +553,23 @@ test("high impact is read from a reference's citation record, not from its publi
   assert.equal(byCitations.normalized_references[1].high_impact_venue, false, "an uncited preprint cannot promote itself");
 });
 
+// OWNER DECISION 2026-12-02: the paper gate needs an independent writing-guide
+// review of the rendered revision (document_reviews/guide_review.js). These
+// tests exercise other gate mechanics, so the revision they review carries a
+// passing guide review bound to it.
+function passWritingGuideReview(root, cycleId, paperPath) {
+  const { renderedPaperHash } = require("../src/reporting/document_reviews/guide_review");
+  const paper = JSON.parse(fs.readFileSync(paperPath, "utf8"));
+  const lane = path.join(root, "lanes", cycleId, `followup-gatekeeper-${9000 + Math.floor(Math.random() * 900)}`);
+  fs.mkdirSync(lane, { recursive: true });
+  fs.writeFileSync(path.join(lane, "role-plan.json"), JSON.stringify({
+    action_type: "writing_guide_review",
+    planner_metadata: { review_action: { guide_review_request: { paper_hash: renderedPaperHash(paper, paperPath) } } },
+  }));
+  fs.writeFileSync(path.join(lane, "final-status.json"), JSON.stringify({ status: "completed" }));
+  fs.writeFileSync(path.join(lane, "result.json"), JSON.stringify({ extracted_json: { guide_review: { verdict: "pass", violations: [], figures: [] } } }));
+}
+
 // OWNER DECISION 2026-12-01: the paper gate checks the writing guide v15
 // (document_reviews/guide_checks.js). These tests exercise the gate's other
 // mechanics -- reference refresh, editorial caps, gate ownership -- so their
@@ -680,6 +723,7 @@ test("paper gate blocks required high-impact reference refresh even when rubric 
   fs.mkdirSync(path.dirname(paperPath), { recursive: true });
   fs.writeFileSync(paperPath, JSON.stringify(guideProse(paper)));
 
+  passWritingGuideReview(path.join(cwd, ".research-lab"), cycleId, paperPath);
   const { review } = buildPaperReview({ cwd, cycleId, documentArtifacts: { paper_path: paperPath } });
 
   assert.equal(review.paper_raw_score >= 90, true);
@@ -831,6 +875,7 @@ test("paper score is capped for narrow secondary-analysis editorial risk even af
   fs.mkdirSync(path.dirname(paperPath), { recursive: true });
   fs.writeFileSync(paperPath, JSON.stringify(guideProse(paper)));
 
+  passWritingGuideReview(path.join(cwd, ".research-lab"), cycleId, paperPath);
   const { review } = buildPaperReview({ cwd, cycleId, documentArtifacts: { paper_path: paperPath } });
 
   assert.deepEqual(review.paper_blockers, []);
@@ -949,6 +994,7 @@ test("paper gate separates author, figure, and integration gate ownership", () =
   fs.mkdirSync(path.dirname(missingFigurePath), { recursive: true });
   fs.writeFileSync(missingFigurePath, JSON.stringify(missingFigureDeck));
 
+  passWritingGuideReview(path.join(cwd, ".research-lab"), cycleId, missingFigurePath);
   const { review: figureBlocked } = buildPaperReview({ cwd, cycleId, documentArtifacts: { paper_path: missingFigurePath } });
   assert.equal(figureBlocked.author_gate_passed, true);
   assert.equal(figureBlocked.figure_gate_passed, false);
@@ -968,6 +1014,7 @@ test("paper gate separates author, figure, and integration gate ownership", () =
   const missingConcordancePath = path.join(root, "papers", `${cycleId}-paper-v0002.json`);
   fs.writeFileSync(missingConcordancePath, JSON.stringify(missingConcordance));
 
+  passWritingGuideReview(path.join(cwd, ".research-lab"), cycleId, missingConcordancePath);
   const { review: authorBlocked } = buildPaperReview({ cwd, cycleId, documentArtifacts: { paper_path: missingConcordancePath } });
   assert.equal(authorBlocked.author_gate_passed, false);
   assert.equal(authorBlocked.figure_gate_passed, true);
@@ -999,6 +1046,7 @@ test("paper gate separates author, figure, and integration gate ownership", () =
   const overlappingFigureTextPath = path.join(root, "papers", `${cycleId}-paper-v0003.json`);
   fs.writeFileSync(overlappingFigureTextPath, JSON.stringify(overlappingFigureText));
 
+  passWritingGuideReview(path.join(cwd, ".research-lab"), cycleId, overlappingFigureTextPath);
   const { review: overlapBlocked } = buildPaperReview({ cwd, cycleId, documentArtifacts: { paper_path: overlappingFigureTextPath } });
   assert.equal(overlapBlocked.author_gate_passed, true);
   assert.equal(overlapBlocked.figure_gate_passed, false);

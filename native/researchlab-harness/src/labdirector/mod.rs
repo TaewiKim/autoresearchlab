@@ -130,8 +130,8 @@ use followup_counts::{
     read_role_plan_index_fields, total_followup_lane_count,
 };
 use followup_priority::{
-    followup_action_sort_key, gate_blocking_execution_recovery_action, pending_lane_action_priority,
-    pending_lane_pipeline_unblock_rank,
+    document_review_work_required, followup_action_sort_key, gate_blocking_execution_recovery_action,
+    pending_lane_action_priority, pending_lane_pipeline_unblock_rank,
 };
 use geo_scope::{
     analyst_handoff_targets_current_hypothesis, current_hypothesis_geo_accessions, scan_simple_acc,
@@ -168,7 +168,7 @@ use lane_state::{
     running_lane_recently_updated,
 };
 use stage_gates::{
-    conclusion_needs_hypothesis_strategy, document_stage_authorized,
+    conclusion_needs_hypothesis_strategy, document_stage_authorized, document_stage_released,
     explicit_hypothesis_gate_failed, gate_restart_policy_from_review, hypothesis_gate_passed,
     lead_has_nothing_to_materialize, research_stage_gate_state,
     validation_materialization_gate_passed,

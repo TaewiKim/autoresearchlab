@@ -51,6 +51,12 @@ pub(crate) const VENUE_GUIDELINE_DOMAINS: &[&str] = &[
     "mirrors.ctan.org",
     "www.ctan.org",
     // Journal publishers
+    // MEASURED 2026-12-01: an author chose PLOS ONE and could not fetch its
+    // LaTeX template because journals.plos.org was not on this list.
+    "journals.plos.org",
+    "plos.org",
+    "www.plos.org",
+    "template-selector.ieee.org",
     "www.elsevier.com",
     "www.sciencedirect.com",
     "link.springer.com",

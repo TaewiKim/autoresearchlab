@@ -43,6 +43,8 @@ const {
 const { maybeRunMaintainer, __private } = require("../src/orchestrator/maintainer");
 const { buildGateReview } = require("../src/reporting/gate_review");
 const { buildPaperReview, buildReportReview } = require("../src/reporting/document_reviews");
+const { applyAuthoredDocument, collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
+const { citedArtifacts } = require("../src/reporting/submission_package");
 const { applyDirectorExperimentDecisions, recordExperimentRequests } = require("../src/reporting/experiment_requests");
 const hypothesisProgress = require("../src/reporting/hypothesis_progress");
 const { validationOfCurrentLead } = require("../src/reporting/reviews/gate/build/progress");
@@ -356,6 +358,308 @@ test("a selected lead advances from the measured conclusion churn into document 
   publish("0215", new Date(later).toISOString());
   assert.ok(stallFindings({ progress: observe(later), config, now: later })
     .some((finding) => finding.signature === "lane_churn:document_review:manuscript_standard_followup"));
+});
+
+test("document review keeps the integrated figure set through scoped repairs and verifies every input", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-01: eleven completed
+  // figure repairs left document_review waiting on two existing CSVs read as
+  // one path, and a three-panel inventory overwritten by a one-panel repair.
+  const cwd = buildCycle("conclusion");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  const reachedAt = "2026-12-01T15:34:20.238Z";
+  const now = Date.parse("2026-12-01T20:09:58.094Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const observe = (at) => recordProgress({ cwd, cycleId: CYCLE, now: at }).progress;
+  const churn = (progress) => stallFindings({ progress, config: supervisorConfig({}), now })
+    .find((finding) => finding.signature === "lane_churn:document_review:figure_submission_discipline_followup");
+  const report = path.join(root, "reports", `${CYCLE}-research-report-v0215.json`);
+  const paper = path.join(root, "papers", `${CYCLE}-paper-v0215.json`);
+  const documentArtifacts = { report_path: report, paper_path: paper };
+  const output = { generated_by: "document-artifact-builder", generated_at: reachedAt, content_hash: "current-claim" };
+  writeJson(report, output);
+  writeJson(paper, output);
+  writeState(cwd, "gate-review", { ts: reachedAt, gate_passed: true });
+  writeState(cwd, "report-review", { ts: reachedAt, report_path: report, report_gate_passed: true });
+  const source = (name) => {
+    const file = path.join(root, name);
+    fs.writeFileSync(file, "seed,value\n1,0.3\n");
+    return file;
+  };
+  const seeds = source("per_seed_contrasts.csv");
+  const primary = source("primary_contrasts.csv");
+  const joined = `${seeds}; ${primary}`;
+  const reportedBlockers = [
+    `yaw-gap-seed-distribution: source artifact is not on disk (${joined})`,
+    `yaw-gap-seed-distribution: on-image claims have not been verified against ${joined}`,
+    "paper integration needs at least three inserted figure panels",
+  ];
+  writeState(cwd, "paper-review", {
+    ts: reachedAt, paper_path: paper, paper_gate_passed: false, paper_blockers: reportedBlockers,
+  });
+  assert.equal(observe(Date.parse(reachedAt)).current_milestone, "document_review");
+
+  const makeFigure = (id, name, sourceArtifact) => {
+    const image = path.join(root, `${name}.png`);
+    fs.writeFileSync(image, Buffer.alloc(8192, 1));
+    return { id, path: image, source_artifact: sourceArtifact, generator: source("draw.py"),
+      caption: "Paired estimates across fixed starts.",
+      claim_carried: "The comparison holds each physical start fixed while varying the observation cut and displays both paired policy outcomes for every seed.",
+      layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
+  };
+  const figures = [makeFigure("yaw-claim-1", "distribution", `${seeds}; primary_contrasts.csv`),
+    makeFigure("yaw-claim-2", "rates", seeds), makeFigure("yaw-claim-3", "intervals", primary)];
+  const lane = (id, actionType, finishedMs, payload, metadata) => {
+    const dir = addFinishedLane(cwd, { laneId: id, actionType, finishedMs });
+    if (metadata) writeJson(path.join(dir, "role-plan.json"), {
+      role: id.split("-")[1], action_type: actionType, planner_metadata: metadata,
+    });
+    if (payload) {
+      const result = path.join(dir, "result.json");
+      writeJson(result, { status: "completed", extracted_json: payload });
+      const finished = new Date(finishedMs);
+      fs.utimesSync(result, finished, finished);
+    }
+    return dir;
+  };
+  const repairType = "figure_submission_discipline_followup";
+  lane("followup-illustrator-16", "paper_integration_followup", now - 20 * MINUTE, { figures });
+  for (let index = 0; index < 10; index += 1) {
+    lane(`followup-illustrator-${index + 1}`, repairType, now - (35 - index) * MINUTE);
+  }
+  const wrongId = makeFigure("yaw-gap-seed-distribution", "renamed", joined);
+  lane("followup-illustrator-18", repairType, now - 7 * MINUTE, { figures: [wrongId] }, {
+    target_rubric: "figure_evidence", blocker_reasons: ["yaw-claim-1: name the existing source file"],
+  });
+  const stuck = observe(now);
+  assert.equal(stuck.current_milestone, "document_review");
+  assert.equal(stuck.reached_at, reachedAt);
+  assert.deepEqual(stuck.waiting_on, reportedBlockers.map((blocker) => `paper_blocker: ${blocker}`));
+  assert.equal(stuck.lanes_since_milestone.by_action_type[repairType].completed, 11);
+  assert.ok(churn(stuck));
+
+  const prose = "The comparison held the checkpoints and the physical starts fixed and measured terminal success on every eligible start in the panel.";
+  const manifestPath = path.join(root, "figure-deck.json");
+  writeJson(manifestPath, { pptx_generation_method: "python-pptx", slides: [] });
+  const figureDeck = { pptx_path: source("figure-deck.pptx"), manifest_path: manifestPath, policy: "SVG artwork" };
+  const rebuild = () => {
+    const authored = collectAuthoredDocument({ root, cycleId: CYCLE });
+    const document = applyAuthoredDocument({
+      ...output,
+      title: "Paired observation cuts change the policy gap",
+      abstract: { background: prose, methods: prose, results: `The correlation was 0.984. ${prose}`, interpretation: prose },
+      results: [...figures.map(({ id }, index) => `Figure ${index + 1} (${id}) shows the measured contrast for each eligible fit on the shared panel of starts.`),
+        ...Array(12).fill(prose)],
+      references: Array.from({ length: 5 }, (_, index) => ({
+        title: `Indexed study ${index}`, type: "article", pmid: String(index + 1), cited_by_count: 300,
+      })),
+      data_code_availability: [
+        "The supplementary repository contains the input tables and scripts that regenerate the reported statistics.",
+        "The per-seed input records each matched start and the primary table records the estimates. Run the plotting script against those two CSVs to reproduce the distribution and intervals.",
+      ],
+      figure_deck: figureDeck,
+      supplementary_tables: { model_feasibility: seeds, category_background_normalized: seeds, validation_panels: primary },
+      contribution_type: "method",
+      controls_that_reproduce_the_result: [],
+    }, authored);
+    writeJson(paper, document);
+    return document;
+  };
+  const evaluate = () => buildPaperReview({ cwd, cycleId: CYCLE, documentArtifacts }).review;
+  const restored = rebuild();
+  assert.deepEqual(restored.figures.map(({ id }) => id), figures.map(({ id }) => id));
+  assert.deepEqual(restored.figure_panels[0].source_tables, [seeds, primary]);
+  assert.ok([seeds, primary].every((file) => citedArtifacts(restored).some((entry) => entry.path === file && entry.present)));
+  let review = evaluate();
+  assert.equal(review.paper_integration_gate_passed, true);
+  assert.equal(review.paper_gate_passed, false);
+  const requests = new Map(review.figure_verification_requests.map((request) => [request.figure_id, request]));
+  assert.deepEqual(requests.get(figures[0].id)?.source_tables, [seeds, primary]);
+
+  const recordVerdict = (id, request, checked, discrepancies = []) => {
+    const dir = lane(`followup-gatekeeper-${id}`, "figure_claim_verification", now + id,
+      null, { figure_verification_request: request });
+    writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{
+      figure_id: request.figure_id, verified: discrepancies.length === 0, checked_against: checked.join(", "),
+      checked_sources: checked, discrepancies,
+    }] });
+  };
+  recordVerdict(1, requests.get(figures[0].id), [seeds]);
+  recordVerdict(2, requests.get(figures[1].id), [seeds], ["The figure needs its population label."]);
+  recordVerdict(3, requests.get(figures[2].id), [primary]);
+  review = evaluate();
+  assert.equal(review.paper_gate_passed, false);
+  assert.deepEqual(review.figure_verification_requests.map(({ figure_id }) => figure_id), [figures[0].id]);
+  const repair = review.recommended_followup_actions.find((action) => action.type === repairType);
+  assert.deepEqual(repair.figure_repair_request, { figure_id: figures[1].id, image_path: figures[1].path });
+  const revised = makeFigure(figures[1].id, "rates-revised", null);
+  revised.source_tables = [seeds];
+  lane("followup-illustrator-19", repairType, now + 1000, { figures: [revised] },
+    { target_rubric: repair.target_rubric, figure_repair_request: repair.figure_repair_request });
+  assert.deepEqual(rebuild().figures.map(({ path: image }) => image), [figures[0].path, revised.path, figures[2].path]);
+  review = evaluate();
+  const newRequest = review.figure_verification_requests.find(({ figure_id }) => figure_id === revised.id);
+  assert.notEqual(newRequest.input_binding, requests.get(revised.id).input_binding);
+  recordVerdict(4, newRequest, [seeds]);
+  recordVerdict(5, requests.get(figures[0].id), [seeds, primary]);
+  fs.appendFileSync(primary, "2,0.4\n");
+  review = evaluate();
+  assert.equal(review.paper_gate_passed, false, "a change to the second CSV invalidates its verdict");
+  assert.deepEqual(review.figure_verification_requests.map(({ figure_id }) => figure_id), [figures[0].id, figures[2].id]);
+  review.figure_verification_requests.forEach((request, index) => recordVerdict(6 + index, request, request.source_tables));
+  review = evaluate();
+  assert.equal(review.paper_gate_passed, true, JSON.stringify(review.paper_blockers));
+  const advanced = observe(now + MINUTE);
+  assert.equal(advanced.current_milestone, "document_complete");
+  assert.equal(advanced.advanced, true);
+  assert.equal(churn(advanced), undefined);
+});
+
+test("document review keeps verified panels when citation-only work returned a redraw", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-01: after 28 author
+  // followups, Illustrator 28's response to R27 (g) displaced Illustrator 27's
+  // three-panel inventory. Gatekeeper 2292 verified the displaced first panel.
+  const cwd = buildCycle("conclusion");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  const reachedAt = "2026-12-01T15:34:20.238Z";
+  const now = Date.parse("2026-12-01T22:42:38.599Z");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(reachedAt) });
+  const observe = (at) => recordProgress({ cwd, cycleId: CYCLE, now: at }).progress;
+  const churn = (progress) => stallFindings({ progress, config: supervisorConfig({}), now })
+    .find(({ signature }) => signature === "lane_churn:document_review:manuscript_standard_followup");
+  const reportPath = path.join(root, "reports", `${CYCLE}-research-report-v0215.json`);
+  const paperPath = path.join(root, "papers", `${CYCLE}-paper-v0215.json`);
+  const output = { generated_by: "document-artifact-builder", generated_at: reachedAt, content_hash: "current-claim" };
+  writeJson(reportPath, output);
+  writeJson(paperPath, output);
+  writeState(cwd, "gate-review", { ts: reachedAt, gate_passed: true });
+  writeState(cwd, "report-review", { ts: reachedAt, report_path: reportPath, report_gate_passed: true });
+  writeState(cwd, "paper-review", { ts: reachedAt, paper_path: paperPath, paper_gate_passed: false });
+  assert.equal(observe(Date.parse(reachedAt)).current_milestone, "document_review");
+  t.mock.timers.setTime(now);
+
+  const file = (name, contents) => {
+    const target = path.join(root, name);
+    fs.writeFileSync(target, contents);
+    return target;
+  };
+  const seeds = file("per_seed_contrasts.csv", "seed,value\n1,0.3\n");
+  const primary = file("primary_contrasts.csv", "contrast,value\n1,0.3\n");
+  const paired = file("paired_recipe_outcomes.csv", "seed,success\n1,1\n");
+  const generator = file("draw.py", "# fixture\n");
+  const figure = (number, sources, lane) => ({
+    id: `yaw-claim-${number}`, path: file(`${lane}-panel-${number}.png`, Buffer.alloc(8192, lane)),
+    source_tables: sources, generator, caption: "Matched starts.",
+    claim_carried: "The comparison holds the physical starts and checkpoints fixed and reports terminal success for the eligible seeds under each observation cut.",
+    layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 },
+  });
+  const figures = [figure(1, [seeds, primary], 27), figure(2, [paired], 27), figure(3, [primary], 27)];
+  const manuscriptType = "manuscript_standard_followup";
+  const drawType = "figure_submission_discipline_followup";
+  const lane = (role, number, actionType, minutesAgo, payload, metadata) => {
+    const laneId = `followup-${role}-${number}`;
+    const finishedMs = now - minutesAgo * MINUTE;
+    const dir = addFinishedLane(cwd, { laneId, actionType, finishedMs });
+    if (metadata) writeJson(path.join(dir, "role-plan.json"), {
+      role, action_type: actionType, planner_metadata: metadata,
+    });
+    if (payload) {
+      const result = path.join(dir, "result.json");
+      writeJson(result, { status: "completed", extracted_json: payload });
+      fs.utimesSync(result, new Date(finishedMs), new Date(finishedMs));
+    }
+    return dir;
+  };
+  const prose = "The comparison held the checkpoints and the physical starts fixed and measured terminal success on every eligible start in the panel.";
+  const body = [...figures.map(({ id }) => `Figure ${id} shows the measured contrast for each eligible fit on the matched panel of physical starts.`),
+    ...Array(12).fill(prose)].join("\n\n");
+  for (let index = 31; index <= 58; index += 1) {
+    lane("author", index, manuscriptType, 59 - index, index === 58 ? {
+      manuscript: { sections: [{ heading: "Results", body }] },
+    } : null);
+  }
+  lane("illustrator", 27, "paper_integration_followup", 17, { figures });
+  const manifestPath = path.join(root, "figure-deck.json");
+  writeJson(manifestPath, { pptx_generation_method: "python-pptx", slides: [] });
+  const basePaper = {
+    ...output,
+    title: "Paired observation cuts change the policy gap",
+    abstract: { background: prose, methods: prose, results: `The correlation was 0.984. ${prose}`, interpretation: prose },
+    references: Array.from({ length: 5 }, (_, index) => ({
+      title: `Indexed study ${index}`, type: "article", pmid: String(index + 1), cited_by_count: 300,
+    })),
+    data_code_availability: [
+      "The supplementary repository contains the input tables and scripts that regenerate the reported statistics.",
+      "The per-seed input records each matched start and the primary table records the estimates. Run the plotting script against those two CSVs to reproduce the distribution and intervals.",
+    ],
+    figure_deck: { pptx_path: file("figure-deck.pptx", "fixture"), manifest_path: manifestPath, policy: "SVG artwork" },
+    supplementary_tables: { model_feasibility: seeds, category_background_normalized: paired, validation_panels: primary },
+    contribution_type: "method",
+    controls_that_reproduce_the_result: [],
+  };
+  const rebuild = () => applyAuthoredDocument({ ...basePaper }, collectAuthoredDocument({ root, cycleId: CYCLE }));
+  const review = (paper) => {
+    writeJson(paperPath, paper);
+    return buildPaperReview({ cwd, cycleId: CYCLE, documentArtifacts: { paper_path: paperPath } }).review;
+  };
+  const verify = (number, request) => {
+    const dir = lane("gatekeeper", number, "figure_claim_verification", 4, null, {
+      figure_verification_request: request,
+    });
+    writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{
+      figure_id: request.figure_id, verified: true, checked_sources: request.source_tables,
+      checked_against: request.source_tables.join(", "), discrepancies: [],
+    }] });
+  };
+  const integrated = rebuild();
+  verify(2292, review(integrated).figure_verification_requests[0]);
+  const redraw = [figure(1, [seeds, primary], 28), figure(2, [paired], 28)];
+  lane("illustrator", 28, drawType, 8, { figures: redraw }, {
+    target_rubric: "figures_cited_and_reproducible",
+    blocker_reasons: [1, 2, 3].map((n) => `R27 (g): Figure ${n} is not the subject of any sentence`),
+  });
+  // Replay the persisted projection that the maintainer's lane_churn read.
+  review({ ...integrated, figures: redraw, figure_panels: redraw.map((panel, index) => ({
+    ...integrated.figure_panels[index], image_path: panel.path,
+  })) });
+  const stuck = observe(now);
+  assert.equal(stuck.current_milestone, "document_review");
+  assert.equal(stuck.lanes_since_milestone.by_action_type[manuscriptType].completed, 28);
+  assert.ok(churn(stuck));
+  assert.deepEqual(stuck.waiting_on, [
+    `paper_blocker: yaw-claim-1: on-image claims have not been verified against ${seeds}; ${primary}`,
+    `paper_blocker: yaw-claim-2: on-image claims have not been verified against ${paired}`,
+    "paper_blocker: paper integration needs at least three inserted figure panels",
+  ]);
+
+  const restored = rebuild();
+  assert.deepEqual(restored.figures.map(({ path: image }) => image), figures.map(({ path: image }) => image));
+  const pending = review(restored);
+  assert.equal(pending.paper_integration_gate_passed, true);
+  assert.equal(pending.paper_gate_passed, false);
+  assert.deepEqual(pending.figure_verification_requests.map(({ figure_id: id }) => id), ["yaw-claim-2", "yaw-claim-3"]);
+  assert.ok(!pending.recommended_followup_actions.some(({ type }) => type === drawType));
+
+  const uncitedPaper = {
+    ...restored, sections: [], results: [prose.repeat(12)],
+    figure_panels: restored.figure_panels.map((panel) => ({ ...panel, caption: `Figure ${panel.figure_number}` })),
+  };
+  const uncited = review(uncitedPaper);
+  const citationActions = uncited.recommended_followup_actions.filter(({ type, target_rubric }) =>
+    type === drawType || target_rubric === "figure_evidence");
+  assert.equal(citationActions.filter(({ preferred_role }) => preferred_role === "author").length, 3);
+  assert.ok(!citationActions.some(({ preferred_role }) => preferred_role === "illustrator"));
+  const mixed = review({ ...uncitedPaper, figures: restored.figures.map((panel) => ({ ...panel, generator: null })) });
+  const production = mixed.recommended_followup_actions.find(({ type }) => type === drawType);
+  assert.equal(production.preferred_role, "illustrator");
+  assert.deepEqual(production.blocker_reasons, ["Section 8.8: every figure must name the generator script that drew it"]);
+  pending.figure_verification_requests.forEach((request, index) => verify(2293 + index, request));
+  const passed = review(restored);
+  assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
+  const advanced = observe(now + MINUTE);
+  assert.equal(advanced.current_milestone, "document_complete");
+  assert.equal(churn(advanced), undefined);
 });
 
 test("paper review consumes the Director's decision through its existing handoff", (t) => {
@@ -2169,6 +2473,71 @@ test("no_evidence fires once a lead exists and nothing has been measured since",
   assert.ok(finding);
   assert.equal(finding.signature, "no_evidence:lead_selected");
   assert.match(finding.detail, new RegExp(`no new measurement or evidence artifact for ${DEFAULT_NO_EVIDENCE_MINUTES} minutes`));
+});
+
+test("the maintainer hands an approved document cycle back to the controller to stop", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-02: document_complete
+  // had no successor and APPROVAL_GATE_PASSED was already on disk, but the
+  // 1520-minute evidence clock started maintenance before the terminal handoff.
+  const cwd = buildCycle("conclusion");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const now = Date.parse("2026-12-02T00:49:20.256Z");
+  const evidenceChangedAt = "2026-11-30T23:29:46.675Z";
+  const documentAt = "2026-12-02T00:45:00Z";
+  const reviewedAt = "2026-12-02T00:48:28.464Z";
+  writeState(cwd, "lab-director-hypothesis", {
+    status: "selected", statement: "current lead", validation_data_status: "materialized",
+    selected_at_epoch_ms: Date.parse("2026-11-30T16:00:44.988Z"),
+  });
+  appendJsonl(cwd, "gate-review-history", [{ ts: "2026-12-01T07:47:00Z", gate_passed: true }]);
+  writeState(cwd, "gate-review", { gate_passed: true });
+  writeState(cwd, "conclusion-review", { ts: "2026-12-01T07:48:41.421Z", conclusion_gate_passed: true });
+  const evidenceTime = new Date(evidenceChangedAt);
+  for (const file of [`state/${CYCLE}-validation-results.json`, `state/${CYCLE}-evidence-packets.json`,
+    `datasets/${CYCLE}/simulations/episodes.csv`]) {
+    fs.utimesSync(path.join(cwd, ".research-lab", file), evidenceTime, evidenceTime);
+  }
+  writeState(cwd, "claim-traces", { updated_at: evidenceChangedAt, claim_traces: [{ id: "last-trace" }] });
+  const documents = {
+    report_path: path.join(cwd, ".research-lab", "reports", `${CYCLE}-research-report-v0215.json`),
+    paper_path: path.join(cwd, ".research-lab", "papers", `${CYCLE}-paper-v0215.json`),
+  };
+  for (const kind of ["report", "paper"]) {
+    writeJson(documents[`${kind}_path`], { generated_at: documentAt, content_hash: "v0215" });
+    writeState(cwd, `${kind}-review`, {
+      ts: reviewedAt, [`${kind}_gate_passed`]: true, [`${kind}_path`]: documents[`${kind}_path`],
+    });
+  }
+  const approval = {
+    cycle_id: CYCLE, generated_at: "2026-12-02T00:44:46Z", source: "lab-director",
+    code: "APPROVAL_GATE_PASSED", category: "gate_passed", should_stop: true,
+  };
+  writeState(cwd, "termination-code", approval);
+  const reviewed = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
+  assert.equal(reviewed.current_milestone, "document_review");
+  assert.ok(__private.detectTriggers({ cwd, cycleId: CYCLE, progress: reviewed, now })
+    .some(({ signature, quiet_minutes }) => signature === "no_evidence:document_review" && quiet_minutes === 1520));
+
+  writeState(cwd, "claim-traces", { updated_at: "2026-12-02T00:46:20.103Z", claim_traces: [{ id: "last-trace" }] });
+  writeState(cwd, "final-claim-package", {
+    ...documents, generated_at: "2026-12-02T00:48:28.603Z", research_outcome: "approved",
+  });
+  const complete = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
+  assert.equal(complete.advanced, true);
+  assert.equal(complete.current_milestone, "document_complete");
+  assert.equal(complete.next_milestone, null);
+  assert.equal(complete.evidence_changed_at, reviewed.evidence_changed_at);
+
+  // Spend the only maintenance slot so any further diagnosis would overwrite
+  // the approval with a cap pause. The controller needs the approval to stop.
+  writeJson(__private.statePath({ cwd, cycleId: CYCLE }), { runs: [{ started_at: documentAt }] });
+  const maintenance = maybeRunMaintainer({
+    cwd, cycleId: CYCLE, deps: { now: () => now },
+    env: { RESEARCHLAB_MAINTAINER: "1", RESEARCHLAB_MAINTAINER_MAX_RUNS_PER_WEEK: "1" },
+  });
+  assert.equal(maintenance, null);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(stateDir(cwd), `${CYCLE}-termination-code.json`))), approval);
+  assert.equal(fs.existsSync(path.join(stateDir(cwd), `${CYCLE}-labdirector-pause.json`)), false);
 });
 
 test("no_evidence needs a lead: a cycle still choosing a problem is not measuring yet", () => {

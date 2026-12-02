@@ -20,6 +20,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { figureSourceTables } = require("../figure_sources");
 
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -45,6 +46,20 @@ function readJsonIfExists(filePath) {
 // The most recent completed lane of either shape owns the document.
 function laneBelongsToRole(name, role) {
   return name === role || name.startsWith(`${role}-`) || name.startsWith(`followup-${role}-`);
+}
+
+function legacyIllustratorCitationAssignment(resultPath) {
+  const plan = readJsonIfExists(path.join(path.dirname(resultPath), "role-plan.json"));
+  const metadata = plan?.planner_metadata;
+  const reasons = asArray(metadata?.blocker_reasons);
+  // MEASURED ON cycle-a-20260919, 2026-12-01: Illustrator 28
+  // was assigned only manuscript citations. Its two redrawn panels replaced
+  // Illustrator 27's three and stranded Gatekeeper 2292's verification.
+  // Older plans record the citation-only assignment as R27 (g) findings.
+  return plan?.action_type === "figure_submission_discipline_followup"
+    && metadata?.target_rubric === "figures_cited_and_reproducible"
+    && reasons.length > 0
+    && reasons.every((reason) => typeof reason === "string" && reason.startsWith("R27 (g): "));
 }
 
 // When the current lead was selected, or null when the cycle has no dated lead.
@@ -117,6 +132,29 @@ function foldAuthoredResults(entries) {
     if (!authored || typeof authored !== "object") continue;
     for (const [key, value] of Object.entries(authored)) {
       if (key === "manuscript") continue;
+      if (key === "figures" && Array.isArray(value)) {
+        const plan = readJsonIfExists(path.join(path.dirname(entry.path), "role-plan.json"));
+        const metadata = plan?.planner_metadata;
+        const request = metadata?.figure_repair_request;
+        const legacyRepair = plan?.action_type === "figure_submission_discipline_followup"
+          && metadata?.target_rubric === "figure_evidence";
+        if (request || legacyRepair) {
+          // MEASURED ON cycle-a-20260919, 2026-12-01: an individual
+          // repair replaced Illustrator 16's three-panel inventory with one
+          // panel. Apply patches to the assigned slot of the current set.
+          const revisions = new Map(value.filter((figure) => figure?.id).map((figure) => [figure.id, figure]));
+          folded.figures = asArray(folded.figures).map((figure) => {
+            // Older plans identified the target with the gate's "ID: reason"
+            // field. Match that prefix only within the current inventory.
+            const assigned = request
+              ? request.figure_id === figure.id && request.image_path === (figure.path || null)
+              : asArray(metadata.blocker_reasons).some((reason) =>
+                typeof reason === "string" && reason.startsWith(`${figure.id}: `));
+            return (assigned && revisions.get(figure.id)) || figure;
+          });
+          continue;
+        }
+      }
       if (supplied(key, value)) folded[key] = value;
     }
     const revision = authored.manuscript;
@@ -155,7 +193,7 @@ function figurePanelsFromFigures(figures) {
     figure_id: figure.id,
     figure_number: index + 1,
     image_path: figure.path,
-    source_tables: figure.source_artifact ? [figure.source_artifact] : [],
+    source_tables: figure.source_tables,
     caption: figure.caption || "",
     detailed_explanation: [figure.claim_carried, figure.why_not_a_table]
       .filter(Boolean)
@@ -261,7 +299,8 @@ function collectAuthoredDocument({ root, cycleId }) {
   // which is the lane whose decisions the current document mostly reflects.
   const sinceMs = currentLeadSelectedMs({ root, cycleId });
   const authorLanes = laneResultsOldestFirst({ root, cycleId, role: "author", sinceMs });
-  const illustratorLanes = laneResultsOldestFirst({ root, cycleId, role: "illustrator", sinceMs });
+  const illustratorLanes = laneResultsOldestFirst({ root, cycleId, role: "illustrator", sinceMs })
+    .filter((entry) => !legacyIllustratorCitationAssignment(entry.path));
   const authorLane = authorLanes[authorLanes.length - 1] || null;
   const illustratorLane = illustratorLanes[illustratorLanes.length - 1] || null;
   const authored = foldAuthoredResults(authorLanes);
@@ -270,21 +309,25 @@ function collectAuthoredDocument({ root, cycleId }) {
 
   if (!manuscript && !drawn) return null;
 
-  const figures = asArray(drawn?.figures).map((figure) => ({
-    id: figure?.id || null,
-    kind: figure?.kind || null,
-    path: figure?.path || null,
-    caption: figure?.caption || null,
-    claim_carried: figure?.claim_carried || null,
-    why_not_a_table: figure?.why_not_a_table || null,
-    source_artifact: figure?.source_artifact || null,
-    generator: figure?.generator || null,
-    axes: figure?.axes || null,
-    reference_marks: asArray(figure?.reference_marks),
-    // Measured in the generator that drew the figure; the figure gate reads it
-    // to decide whether labels collide, clip, or fall below print legibility.
-    layout_check: figure?.layout_check || null,
-  }));
+  const figures = asArray(drawn?.figures).map((figure) => {
+    const sources = figureSourceTables(figure);
+    return {
+      id: figure?.id || null,
+      kind: figure?.kind || null,
+      path: figure?.path || null,
+      caption: figure?.caption || null,
+      claim_carried: figure?.claim_carried || null,
+      why_not_a_table: figure?.why_not_a_table || null,
+      source_tables: sources,
+      source_artifact: sources.join("; ") || null,
+      generator: figure?.generator || null,
+      axes: figure?.axes || null,
+      reference_marks: asArray(figure?.reference_marks),
+      // Measured in the generator that drew the figure; the figure gate reads it
+      // to decide whether labels collide, clip, or fall below print legibility.
+      layout_check: figure?.layout_check || null,
+    };
+  });
 
   return {
     manuscript,

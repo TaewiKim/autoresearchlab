@@ -192,13 +192,16 @@ pub fn dispatch_followup_lanes(
     if let Some(action) = active_conclusion_strategy_requery_action(paths, cycle_id)? {
         ranked_actions.push(action);
     }
+    let writing_released = !falsification_replacement_required && document_stage_released(paths, cycle_id);
+    let document_work_pending = writing_released
+        && ranked_actions.iter().any(document_review_work_required);
     ranked_actions.sort_by(|a, b| {
-        followup_action_sort_key(a, external_validation_required, gate_closure_ready)
-            .cmp(&followup_action_sort_key(
-                b,
-                external_validation_required,
-                gate_closure_ready,
-            ))
+        let rank = |action| (
+            !(writing_released && document_review_work_required(action)),
+            followup_action_sort_key(action, external_validation_required, gate_closure_ready),
+        );
+        rank(a)
+            .cmp(&rank(b))
             .then_with(|| {
                 b.get("priority_score")
                     .and_then(Value::as_i64)
@@ -266,7 +269,7 @@ pub fn dispatch_followup_lanes(
         open_validation_gaps: &plan_open_validation_gaps,
     };
 
-    if !analyst_handoff_action_pending {
+    if !analyst_handoff_action_pending && !document_work_pending {
         // FIX-AD: when a forced data-materialization fail-closed pivot is active,
         // dispatch the pivot BEFORE runner-recovery. Otherwise the runner-recovery
         // requery lanes claim the single lab-director lane slot each pass and keep
@@ -1266,13 +1269,11 @@ pub fn dispatch_followup_lanes(
         // `role_action_available` stays in the condition, so this permits a RETRY,
         // never a second lane beside the first.
         let duplicate_is_retryable_document_blocker = duplicate_signature
-            && matches!(role, "author" | "illustrator")
-            && action
-                .get("required_for_gate")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
+            && (matches!(role, "author" | "illustrator")
+                || (role == "gatekeeper" && action_type == "figure_claim_verification"))
             && role_action_available
-            && document_stage_authorized(paths, cycle_id);
+            && writing_released
+            && document_review_work_required(&action);
         // The ordered simulation may be attempted again while the order still
         // has no data. A task signature deliberately ignores its `[attempt N]`
         // marker, so every successor engineer for one order is a duplicate by
@@ -1407,6 +1408,11 @@ pub fn dispatch_followup_lanes(
             // crate compiling.
             planner_metadata["analysis_proposals"] =
                 action.get("analysis_proposals").cloned().unwrap_or(Value::Null);
+            planner_metadata["required_for_gate"] = json!(document_review_work_required(&action));
+            planner_metadata["figure_repair_request"] =
+                action.get("figure_repair_request").cloned().unwrap_or(Value::Null);
+            planner_metadata["figure_verification_request"] =
+                action.get("figure_verification_request").cloned().unwrap_or(Value::Null);
             // Preserve the dispatch-time lead identity for the JS gate
             // aggregator; without it prose overlap can revive stale reviews.
             // Set outside json!: that literal is at serde_json's recursion limit.

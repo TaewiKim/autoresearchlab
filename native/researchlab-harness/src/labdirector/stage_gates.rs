@@ -111,6 +111,19 @@ pub(crate) fn document_stage_authorized(paths: &AppPaths, cycle_id: &str) -> boo
         .unwrap_or(false)
 }
 
+pub(crate) fn document_stage_released(paths: &AppPaths, cycle_id: &str) -> bool {
+    // MEASURED ON cycle-a-20260919, 2026-12-01: the effective gate
+    // and conclusion both passed into writing. The retry and launch queues
+    // only recognized the exceptional authorization to write after a reject.
+    document_stage_authorized(paths, cycle_id)
+        || (hypothesis_gate_passed(paths, cycle_id).unwrap_or(false)
+            && !super::lead_is_withdrawn(paths, cycle_id)
+            && read_json_cached(
+                &state_root(paths).join(format!("{cycle_id}-conclusion-review.json")),
+            )
+            .is_ok_and(|review| review.get("conclusion_gate_passed").and_then(Value::as_bool) == Some(true)))
+}
+
 pub(crate) fn hypothesis_gate_passed(paths: &AppPaths, cycle_id: &str) -> Result<bool> {
     let review_path = state_root(paths).join(format!("{cycle_id}-gate-review.json"));
     if !review_path.exists() {

@@ -427,7 +427,7 @@ pub fn run_plan(
                 } else {
                     all_cycle_contract_paths(paths, cycle_id)?
                 };
-                let document_stage_released = document_stage_authorized(paths, cycle_id);
+                let writing_released = document_stage_released(paths, cycle_id);
                 let mut items = dispatchable_contract_paths(paths, cycle_id, contract_paths)
                     .into_iter()
                     .map(|path| {
@@ -439,8 +439,10 @@ pub fn run_plan(
                     let mut novelty_rank = 2u8;
                     let mut gate_action_rank = 3u8;
                     let mut pipeline_unblock_rank = 1u8;
+                    let mut document_work = matches!(contract.role.as_str(), "author" | "illustrator");
                     let role_plan_path = lane_role_plan_path(paths, cycle_id, &contract.lane_id);
                     if let Ok(Some(role_plan)) = read_role_plan_if_compact(&role_plan_path) {
+                        document_work |= document_review_work_required(&role_plan);
                         pipeline_unblock_rank =
                             pending_lane_pipeline_unblock_rank(Some(&role_plan));
                         gate_action_rank = pending_lane_action_priority(
@@ -479,14 +481,14 @@ pub fn run_plan(
                         1u8
                     };
                     let (phase_rank, role_rank, lane_key) =
-                        lane_priority_rank_with_authorization(&contract, document_stage_released);
+                        lane_priority_rank_with_authorization(&contract, writing_released);
                     let phase_rank = if gate_action_rank <= 2 {
                         0u8
                     } else {
                         phase_rank
                     };
-                    // An owner authorization to document the cycle settles the order
-                    // at the FIRST key, because the five below it cannot.
+                    // Released document work sorts first so the writing stage
+                    // can use a slot even while scientific follow-ups remain queued.
                     //
                     // MEASURED ON cycle-g-v89: the cycle reached the budget wall with
                     // author-01 still pending. Not because author sorts last among the
@@ -496,17 +498,11 @@ pub fn run_plan(
                     // gate_review_rank or gate_action_rank, both compared before
                     // role_rank. An authorization that loses on the third key is a door
                     // the scheduler never walks through.
-                    let owner_document_rank = if document_stage_released
-                        && matches!(contract.role.as_str(), "author" | "illustrator")
-                    {
-                        0u8
-                    } else {
-                        1u8
-                    };
+                    let document_rank = u8::from(!(writing_released && document_work));
                     let starvation_rank =
                         dispatch_starvation_order(paths, cycle_id, &contract.lane_id);
                     (
-                        owner_document_rank,
+                        document_rank,
                         // MEASURED ON cycle-a-20260919, 2026-10-01:
                         // followup-runner-101 was the only lane that could turn
                         // the selected simulation bundle into fresh validation,

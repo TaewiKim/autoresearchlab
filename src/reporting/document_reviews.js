@@ -2,12 +2,14 @@
 
 const fs = require("fs");
 const { guideChecks, uncitedFigures } = require("./document_reviews/guide_checks");
+const { guideReviewAssessment } = require("./document_reviews/guide_review");
 const path = require("path");
 const { appendDialogueRow } = require("../observability/cycle_logs");
 const { ensureDir, readJson, writeJson } = require("../shared/json");
 const { runtimeRoot } = require("../runtime/native_client");
 const { attachUnifiedReviewFields } = require("./final_claim_package");
 const { referenceQuality } = require("./reference_policy");
+const { figureSourceTables } = require("./figure_sources");
 const { recordReviewSnapshot } = require("./review_history");
 const {
   configureDocumentReviewComments,
@@ -590,7 +592,7 @@ function reproducibleFigureQuality(paper) {
     };
   }
   const withGenerator = figures.filter((item) => String(item?.generator || "").trim());
-  const withSource = figures.filter((item) => String(item?.source_artifact || "").trim());
+  const withSource = figures.filter((item) => figureSourceTables(item).length > 0);
   const generatorsPresent = withGenerator.filter((item) => fs.existsSync(String(item.generator)));
   const reasons = [];
   if (withGenerator.length !== figures.length) {
@@ -641,6 +643,10 @@ function paperRubric(paper) {
   const guide = guideChecks(paper);
   const uncited = uncitedFigures(paper);
   const figureCount = Math.max(asArray(paper?.figure_panels).length, asArray(paper?.tables_and_figures).length);
+  const figureProductionReasons = [
+    ...missingIf(figureCount > 0, "Section 8: the paper carries no figure"),
+    ...reproducibleFigures.reasons.map((reason) => `Section 8.8: ${reason}`),
+  ];
   return [
     scoreItem(
       "title_abstract_framing",
@@ -661,19 +667,22 @@ function paperRubric(paper) {
       refQuality.passed ? 100 : Math.max(40, 100 - asArray(refQuality.blockers).length * 15),
       asArray(refQuality.blockers).map((reason) => `R24: ${reason}`),
     ),
-    scoreItem(
-      "figures_cited_and_reproducible",
-      // Deduct only for what a reason names, so the score and the comment agree.
-      Math.max(0, 100
-        - (figureCount === 0 ? 40 : 0)
-        - uncited.length * 10
-        - reproducibleFigures.reasons.length * 12),
-      [
-        ...missingIf(figureCount > 0, "Section 8: the paper carries no figure"),
-        ...uncited.map((index) => `R27 (g): Figure ${index} is not the subject of any sentence`),
-        ...reproducibleFigures.reasons.map((reason) => `Section 8.8: ${reason}`),
-      ],
-    ),
+    {
+      ...scoreItem(
+        "figures_cited_and_reproducible",
+        Math.max(0, 100
+          - (figureCount === 0 ? 40 : 0)
+          - uncited.length * 10
+          - reproducibleFigures.reasons.length * 12),
+        [
+          ...uncited.map((number) => `R27 (g): Figure ${number} is not the subject of any sentence`),
+          ...figureProductionReasons,
+        ],
+      ),
+      // The score combines prose and illustration checks. Only production
+      // findings authorize a new figure inventory from the illustrator.
+      illustration_reasons: figureProductionReasons,
+    },
     scoreItem(
       "data_code_availability",
       availabilityComplete.satisfied ? 100 : 70,
@@ -799,9 +808,12 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     documentArtifacts?.paper_path ||
     latestVersionedJson(path.join(root, "papers"), `${cycleId}-paper-`);
   const paper = readJsonIfExists(paperPath);
-  const rubric = paper ? paperRubric(paper) : [
-    scoreItem("paper_artifact_presence", 0, ["no manuscript JSON artifact exists"]),
-  ];
+  // OWNER DECISION 2026-12-02: the writing guide is part of the gate, read by an
+  // independent reviewer on the rendered revision (document_reviews/guide_review.js).
+  const guideReview = guideReviewAssessment({ root, cycleId, paper, paperPath });
+  const rubric = paper
+    ? paperRubric(paper).concat(guideReview.items.map((item) => scoreItem(item.name, item.score, item.reasons)))
+    : [scoreItem("paper_artifact_presence", 0, ["no manuscript JSON artifact exists"])];
   const rawScore = average(rubric);
   const editorialRisk = paperEditorialRisk(paper);
   const reviewComments = buildPaperReviewComments(paper, rubric, editorialRisk);
@@ -870,7 +882,9 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     standardFindings,
     dependencyBlockers: undecided.blockers,
   });
-  const blockers = subgates.paperGate.blockers;
+  const blockers = guideReview.pending_blocker
+    ? subgates.paperGate.blockers.concat([guideReview.pending_blocker])
+    : subgates.paperGate.blockers;
   const blockerAdjustedScore = gateAdjustedScore(rawScore, blockers);
   const score = subgates.paperGate.score;
   // An adopted experiment is analyst work, and this review's actions are the
@@ -879,9 +893,10 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   const actions = subgates.authorGate.recommended_followup_actions
     .concat(subgates.figureGate.recommended_followup_actions)
     .concat(subgates.integrationGate.recommended_followup_actions)
+    .concat(guideReview.actions)
     .concat(adoptedExperimentFollowupActions({ root, cycleId }))
     .concat(undecided.actions);
-  const pass = subgates.paperGate.passed;
+  const pass = subgates.paperGate.passed && !guideReview.pending_blocker;
   const review = attachUnifiedReviewFields({
     ts: new Date().toISOString(),
     cycle_id: cycleId,
@@ -892,6 +907,8 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     paper_blocker_adjusted_score: blockerAdjustedScore,
     paper_editorial_risk: editorialRisk,
     paper_gate_passed: pass,
+    writing_guide_review: guideReview.review,
+    writing_guide_review_request: guideReview.request,
     submission_gate_passed: pass,
     author_gate_passed: subgates.authorGate.passed,
     figure_gate_passed: subgates.figureGate.passed,

@@ -6,6 +6,7 @@ const {
   figureEvidenceChecks,
   figureVerificationFollowupActions,
 } = require("./figure_evidence");
+const { figureCitationChecks } = require("./guide_checks");
 const { calibratedPaperStandard } = require("./venue_standard");
 
 const { GATE_THRESHOLD: HIGH_IMPACT_THRESHOLD } = require("../../policy/research_gate");
@@ -218,6 +219,10 @@ function followupActions(kind, rubric, threshold = HIGH_IMPACT_THRESHOLD) {
       target_rubric: item.name,
       target_score: threshold,
       current_score: Number(item.score || 0),
+      // MEASURED ON cycle-a-20260919, 2026-12-01: citation
+      // and availability findings blocked the gates but their actions were
+      // deduplicated as optional work after the first author lane.
+      required_for_gate: true,
       blocker_reasons: item.reasons || [],
       description:
         kind === "report"
@@ -226,9 +231,9 @@ function followupActions(kind, rubric, threshold = HIGH_IMPACT_THRESHOLD) {
     }));
 }
 
-// The figure item is the illustrator's; everything else is the author's
-// (writing guide v15: docs/writing-guide/illustrator.md and author.md).
-const FIGURE_RUBRIC_ITEMS = new Set(["figures_cited_and_reproducible", "tables_figures_submission_discipline"]);
+// Figure rubric items contribute to the figure subgate. Their findings retain
+// separate owners (writing guide v15: illustrator.md and author.md).
+const FIGURE_RUBRIC_ITEMS = new Set(["figures_cited_and_reproducible", "tables_figures_submission_discipline", "writing_guide_figures"]);
 
 function paperAuthorRubric(rubric) {
   return asArray(rubric).filter((item) => !FIGURE_RUBRIC_ITEMS.has(item?.name));
@@ -276,6 +281,7 @@ function standardFindingFollowupActions(findings, threshold = HIGH_IMPACT_THRESH
 function paperFigureRubricFollowupActions(rubric, threshold = HIGH_IMPACT_THRESHOLD) {
   return paperFigureRubric(rubric)
     .filter((item) => item.applicable !== false && Number(item.score || 0) < threshold)
+    .filter((item) => item.illustration_reasons == null || item.illustration_reasons.length > 0)
     .map((item) => ({
       type: "figure_submission_discipline_followup",
       priority: "high",
@@ -284,8 +290,9 @@ function paperFigureRubricFollowupActions(rubric, threshold = HIGH_IMPACT_THRESH
       target_rubric: item.name,
       target_score: threshold,
       current_score: Number(item.score || 0),
-      blocker_reasons: item.reasons || [],
-      description: "redraw the figures to docs/writing-guide/illustrator.md: each from a committed artifact by a generator on disk, each the subject of a sentence in the text",
+      required_for_gate: true,
+      blocker_reasons: item.illustration_reasons ?? item.reasons ?? [],
+      description: "repair figure production as specified by the findings, using committed artifacts and reproducible generators",
     }));
 }
 
@@ -298,6 +305,7 @@ function analysisFollowupActions(analysisRequests) {
       preferred_role: "author",
       target_document: "paper",
       target_rubric: "review_driven_additional_analysis",
+      required_for_gate: item.required_for_gate === true,
       blocker_reasons: item.required_for_gate ? [`additional analysis required: ${item.objective}`] : [],
       description: `perform review-driven author analysis: ${item.objective}`,
       analysis_request: item,
@@ -313,6 +321,7 @@ function referenceFollowupActions(referenceRequests) {
       preferred_role: "author",
       target_document: "paper",
       target_rubric: "high_impact_references",
+      required_for_gate: item.required_for_gate === true,
       blocker_reasons: item.quality_blockers || [],
       description: `refresh manuscript citations with verified high-impact references: ${item.objective}`,
       reference_request: item,
@@ -328,21 +337,24 @@ function figureFollowupActions(figureRequests) {
       preferred_role: "illustrator",
       target_document: "paper",
       target_rubric: "figures_tables",
+      required_for_gate: item.required_for_gate === true,
       blocker_reasons: item.required_for_gate ? [`figure production required: ${item.objective}`] : [],
       description: `produce review-driven paper figures: ${item.objective}`,
       figure_production_request: item,
     }));
 }
 
-function integrationFollowupActions(integrationGate) {
+function integrationFollowupActions(integrationGate, paper) {
   if (!integrationGate || integrationGate.passed === true) return [];
   return [
     {
       type: "paper_integration_followup",
       priority: "high",
-      preferred_role: "author",
+      preferred_role: paper?.document_source === "lane-authored" && asArray(paper.figures).length < 3
+        ? "illustrator" : "author",
       target_document: "paper",
       target_rubric: "paper_integration",
+      required_for_gate: true,
       target_score: HIGH_IMPACT_THRESHOLD,
       current_score: Number(integrationGate.score || 0),
       blocker_reasons: asArray(integrationGate.blockers || integrationGate.reasons),
@@ -406,6 +418,7 @@ function buildPaperSubgates({
   // The deck rubric counts figures; this reads them. A figure that asserts
   // something its own source artifact refutes scores full marks on presence.
   const figureEvidence = figureEvidenceChecks({ root, cycleId, paper });
+  const citationChecks = figureEvidence.applicable ? figureEvidence.checks : figureCitationChecks(paper);
   const figureBlockers = uniqueStrings(
     rubricBlockers(figureRubric, threshold)
       .concat(figureRequestBlockers)
@@ -428,8 +441,9 @@ function buildPaperSubgates({
     figure_verdict_store: figureEvidence.verdict_store,
     recommended_followup_actions: paperFigureRubricFollowupActions(rubric, threshold)
       .concat(figureFollowupActions(figureRequests))
+      .concat(figureEvidence.repair_actions || [])
       .concat(figureVerificationFollowupActions(figureEvidence.verification_requests))
-      .concat(figureCitationFollowupActions(figureEvidence.checks)),
+      .concat(figureCitationFollowupActions(citationChecks)),
   };
 
   const integrationQuality = paperIntegrationQuality(paper);
@@ -443,7 +457,7 @@ function buildPaperSubgates({
     passed: integrationQuality.passed,
     blockers: integrationQuality.reasons,
     checks: integrationQuality.checks,
-    recommended_followup_actions: integrationFollowupActions(integrationQuality),
+    recommended_followup_actions: integrationFollowupActions(integrationQuality, paper),
   };
 
   const paperGateBlockers = uniqueStrings(authorGate.blockers.concat(figureGate.blockers, integrationGate.blockers));

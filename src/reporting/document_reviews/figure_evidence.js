@@ -31,6 +31,9 @@
 
 const fs = require("fs");
 const path = require("path");
+const { createHash } = require("crypto");
+const { figureSourceTables } = require("../figure_sources");
+const { figureCitationChecks } = require("./guide_checks");
 
 function asArray(value) {
   return Array.isArray(value) ? value : [];
@@ -65,22 +68,6 @@ function generatorIsAdopted(generator) {
   return /\/artifacts\/stats\//.test(normalized) || /\/blueprints\//.test(normalized);
 }
 
-function manuscriptText(paper) {
-  const parts = [
-    paper?.title,
-    JSON.stringify(paper?.abstract || ""),
-    JSON.stringify(asArray(paper?.sections)),
-    JSON.stringify(asArray(paper?.body)),
-    JSON.stringify(asArray(paper?.results)),
-    JSON.stringify(asArray(paper?.discussion)),
-  ];
-  return parts.filter(Boolean).join(" ");
-}
-
-function figureIdentity(figure, index) {
-  return String(figure?.id || figure?.figure_id || `figure-${index + 1}`);
-}
-
 // The verdict store. A gatekeeper writes here after reading an image against its
 // source table; anything absent from it is unverified, which is a blocker.
 function readVerdicts({ root, cycleId }) {
@@ -102,6 +89,44 @@ function verdictClears(verdict) {
   return String(verdict.checked_against || "").trim().length > 0;
 }
 
+function inputStamp(file) {
+  try {
+    const info = fs.statSync(file, { bigint: true });
+    return info.isFile()
+      ? [path.resolve(file), String(info.size), String(info.mtimeNs), String(info.ctimeNs)] : null;
+  } catch {
+    return null;
+  }
+}
+
+function laneFigureVerdicts(root, cycleId) {
+  // MEASURED ON cycle-a-20260919, 2026-12-01: Gatekeeper 2280
+  // saved its pixel audit in its writable lane. The paper gate read only a
+  // shared state file, and the figure ID alone deduplicated every later audit.
+  const newest = new Map();
+  const lanes = path.join(root, "lanes", cycleId);
+  let names;
+  try { names = fs.readdirSync(lanes); } catch { return newest; }
+  for (const lane of names.filter((name) => /^(?:followup-)?gatekeeper-/.test(name))) {
+    const entry = (name) => readJsonIfExists(path.join(lanes, lane, name));
+    const verdicts = entry("figure-verifications.json")?.figure_verifications;
+    if (!Array.isArray(verdicts)) continue;
+    const completed = entry("final-status.json");
+    if (completed?.status !== "completed") continue;
+    const plan = entry("role-plan.json");
+    if (plan?.role !== "gatekeeper" || plan.action_type !== "figure_claim_verification") continue;
+    const request = plan.planner_metadata?.figure_verification_request;
+    const verdict = verdicts.find((item) => item?.figure_id === request?.figure_id);
+    if (!request?.input_binding || typeof verdict?.verified !== "boolean"
+        || typeof verdict.checked_against !== "string" || !verdict.checked_against.trim()
+        || (verdict.verified && asArray(verdict.discrepancies).length)) continue;
+    const key = JSON.stringify([request.figure_id, request.input_binding]);
+    const finished = Date.parse(completed.completed_at) || 0;
+    if (!newest.has(key) || newest.get(key).finished <= finished) newest.set(key, { verdict, finished });
+  }
+  return newest;
+}
+
 // These checks are about figures a lane DREW for this manuscript: they ask which
 // script produced the image and whether the drawing matches the artifact. The
 // template path builds figure_panels from a slide manifest, where "the generator
@@ -114,12 +139,13 @@ function laneAuthored(paper) {
 
 function figureEvidenceChecks({ root, cycleId, paper }) {
   const figures = asArray(paper?.figures);
-  const prose = manuscriptText(paper);
+  const citations = figureCitationChecks(paper);
   const verdicts = readVerdicts({ root, cycleId });
 
   const checks = [];
   const blockers = [];
   const verificationRequests = [];
+  const repairActions = [];
 
   if (!figures.length) {
     if (!laneAuthored(paper)) {
@@ -147,10 +173,14 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
     };
   }
 
+  const laneVerdicts = laneFigureVerdicts(root, cycleId);
   figures.forEach((figure, index) => {
-    const id = figureIdentity(figure, index);
-    const sourceArtifact =
-      figure?.source_artifact || figure?.source_table || asArray(figure?.source_tables)[0] || null;
+    const { figure_id: id, passed: cited } = citations[index];
+    const sources = figureSourceTables(figure);
+    const sourceArtifact = sources.join("; ");
+    const sourceStamps = sources.map(inputStamp);
+    const missingSources = sources.filter((_, index) => !sourceStamps[index]);
+    const sourcesPresent = sources.length > 0 && missingSources.length === 0;
     const generator = figure?.generator || null;
     const imagePath = figure?.path || figure?.image_path || null;
 
@@ -161,9 +191,11 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
 
     record(
       "source_artifact_exists",
-      Boolean(sourceArtifact) && fs.existsSync(sourceArtifact),
-      sourceArtifact
-        ? `source artifact is not on disk (${sourceArtifact})`
+      sourcesPresent,
+      sourcesPresent
+        ? `source files are on disk (${sourceArtifact})`
+        : sources.length
+        ? `source artifact is not on disk (${missingSources.join("; ")})`
         : "figure names no source artifact",
     );
 
@@ -186,7 +218,7 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
 
     record(
       "cited_in_manuscript",
-      prose.includes(id),
+      cited,
       `figure is not cited anywhere in the manuscript text`,
     );
 
@@ -225,8 +257,13 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
 
     // The reading task. Everything above can pass on a figure that asserts
     // something its data refutes.
-    const verdict = verdicts.map.get(id);
-    const cleared = verdictClears(verdict);
+    const imageStamp = size >= MIN_RENDERED_IMAGE_BYTES ? inputStamp(imagePath) : null;
+    const binding = imageStamp && sourcesPresent
+      ? createHash("sha256").update(JSON.stringify([imageStamp, ...sourceStamps])).digest("hex") : null;
+    const verdict = laneVerdicts.get(JSON.stringify([id, binding]))?.verdict
+      || (sources.length === 1 ? verdicts.map.get(id) : null);
+    const cleared = Boolean(binding) && verdictClears(verdict)
+      && (sources.length === 1 || sources.every((source) => asArray(verdict.checked_sources).includes(source)));
     checks.push({
       figure_id: id,
       check: "on_image_claims_verified_against_source",
@@ -240,6 +277,19 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
       blockers.push(
         `${id}: on-image claims have not been verified against ${sourceArtifact || "the source artifact"}`,
       );
+      if (!binding || verdict?.verified === false) {
+        const repair = verdict?.verified === false && asArray(verdict.discrepancies).length
+          ? verdict.discrepancies.join("; ")
+          : "list all existing source files separately in source_tables and provide a readable rendered image";
+        repairActions.push({
+          type: "figure_submission_discipline_followup", preferred_role: "illustrator",
+          priority: "high", target_document: "paper", target_rubric: "figure_evidence",
+          required_for_gate: true, blocker_reasons: [`${id}: ${repair}`],
+          description: `repair figure ${id}: ${repair}`,
+          figure_repair_request: { figure_id: id, image_path: imagePath },
+        });
+        return;
+      }
       verificationRequests.push({
         request_id: "figure_claim_verification",
         figure_id: id,
@@ -248,6 +298,8 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
         preferred_role: "gatekeeper",
         image_path: imagePath,
         source_artifact: sourceArtifact,
+        source_tables: sources,
+        input_binding: binding,
         generator,
         caption: figure?.caption || null,
         claim_carried: figure?.claim_carried || null,
@@ -255,14 +307,15 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
         objective:
           `open ${imagePath || "the emitted image"} and read every assertion it makes in pixels - panel titles, ` +
           "annotations, reference lines, and the relative position of marks - against " +
-          `${sourceArtifact || "its source artifact"}. A title that the panel's own marks refute, ` +
+          `all files in source_tables (${sourceArtifact}). A title that the panel's own marks refute, ` +
           "or an offset that separates values the table records as equal, is a failed verification.",
         verdict_contract: {
-          write_to: verdicts.path,
+          write_to: "figure-verifications.json in the assigned lane",
           shape: {
             figure_id: id,
             verified: "true only when every on-image assertion is supported by the source artifact",
-            checked_against: "the artifact path and the columns you read",
+            checked_against: "the artifact paths and the columns you read",
+            checked_sources: "array of the exact source_tables paths you checked",
             discrepancies: "each on-image assertion the artifact does not support",
           },
         },
@@ -274,6 +327,7 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
     checks,
     blockers,
     verification_requests: verificationRequests,
+    repair_actions: repairActions,
     verdict_store: verdicts.path,
     applicable: true,
   };
@@ -296,7 +350,7 @@ function figureVerificationFollowupActions(verificationRequests) {
     blocker_reasons: [
       `figure ${item.figure_id} has not been read against ${item.source_artifact || "its source artifact"}`,
     ],
-    description: `verify the drawn figure against its source artifact: ${item.figure_id}`,
+    description: `verify the drawn figure against its source artifact: ${item.figure_id} (${item.input_binding || "unbound"})`,
     figure_verification_request: item,
   }));
 }
@@ -308,23 +362,23 @@ function figureCitationFollowupActions(checks) {
   // The recorded shape is one flat row per check -- {figure_id, check, detail,
   // passed} -- not a figure carrying a list of its own. Verified against the 21
   // rows cycle-g-v89 had recorded when this was written.
-  const uncited = new Map();
+  const uncited = new Set();
   for (const row of asArray(checks)) {
     if (row?.check !== "cited_in_manuscript" || row?.passed !== false) continue;
-    const id = String(row?.figure_id || "").trim();
-    if (id && !uncited.has(id)) uncited.set(id, row);
+    const reference = String(row.figure_id || (row.figure_number ? `Figure ${row.figure_number}` : "")).trim();
+    if (reference) uncited.add(reference);
   }
-  return [...uncited.values()]
-    .map((check) => ({
+  return [...uncited]
+    .map((reference) => ({
       type: "manuscript_standard_followup",
       priority: "critical",
       preferred_role: "author",
       target_document: "paper",
       target_rubric: "figure_evidence",
       required_for_gate: true,
-      blocker_reasons: [`${check.figure_id}: figure is not cited anywhere in the manuscript text`],
+      blocker_reasons: [`${reference}: figure is not cited anywhere in the manuscript text`],
       description:
-        `cite ${check.figure_id} in the manuscript text where it carries its claim, by its exact id, `
+        `cite ${reference} in the manuscript text where it carries its claim `
         + "and say in that sentence what the reader should take from it. A figure the text never "
         + "refers to is decoration the venue will ask you to remove",
     }));

@@ -538,6 +538,15 @@ function detectTriggers({ cwd, cycleId, error = null, state, progress = null, su
   }
 
   const termination = readTerminationCode({ cwd, cycleId });
+  // MEASURED ON cycle-a-20260919, 2026-12-02: the director had
+  // issued the approval stop and the final package reached document_complete.
+  // The old evidence clock started maintenance before the controller could
+  // record success. Let the controller finish when both records agree.
+  if (!error && !pause && termination?.cycle_id === cycleId && termination.should_stop === true
+      && termination.code === "APPROVAL_GATE_PASSED" && termination.category === "gate_passed") {
+    progress ??= deriveProgress({ cwd, cycleId, now });
+    if (progress.current_milestone === "document_complete" && progress.next_milestone === null) return triggers;
+  }
   // A pause writes its own stop code; that is one blocker, not two.
   if (!triggers.some((item) => item.kind === "pause") && isHarnessStop(termination)) {
     const laneIds = [];

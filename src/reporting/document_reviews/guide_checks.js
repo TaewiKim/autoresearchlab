@@ -214,16 +214,45 @@ function guideChecks(paper) {
   };
 }
 
-// R27 (g): every figure is the subject of at least one sentence.
-function uncitedFigures(paper) {
-  const { all } = manuscriptText(paper);
-  const figures = asArray(paper?.figure_panels).length ? asArray(paper.figure_panels) : asArray(paper?.tables_and_figures);
-  const count = figures.length;
-  const missing = [];
-  for (let index = 1; index <= count; index += 1) {
-    if (!new RegExp(`\\b(Figure|Fig\\.)\\s*${index}\\b`).test(all)) missing.push(index);
-  }
-  return missing;
+function figureCitationText(paper) {
+  return [
+    ...flatText(paper?.abstract), manuscriptText(paper).body,
+    ...flatText(paper?.body), ...flatText(paper?.limitations),
+  ].join("\n\n");
 }
 
-module.exports = { guideChecks, manuscriptText, proseStatistics, uncitedFigures, RESEARCH_PROCESS };
+// MEASURED ON cycle-a-20260919, 2026-12-01: the evidence gate
+// told authors to cite by ID, but R27 (g) accepted only figure numbers.
+// Both gates recognize a reference to the same figure in manuscript prose.
+function citesFigure(prose, id, number) {
+  const figureLabel = "\\b(?:Figure|Fig\\.)\\s*";
+  if (id) {
+    const name = String(id);
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const prefix = /^\w+$/.test(name) ? figureLabel : "(?:^|[^\\w-])";
+    if (new RegExp(`${prefix}${escaped}(?![\\w-])`).test(prose)) return true;
+  }
+  return new RegExp(`${figureLabel}${number}\\b`).test(prose);
+}
+
+// R27 (g): every figure is the subject of at least one sentence.
+function figureCitationChecks(paper) {
+  const drawn = Array.isArray(paper?.figures) ? paper.figures : [];
+  const panels = asArray(paper?.figure_panels);
+  const inventory = drawn.length ? drawn : panels.length ? panels : asArray(paper?.tables_and_figures);
+  const prose = figureCitationText(paper);
+  return inventory.map((figure, index) => {
+    const number = index + 1;
+    const id = String(figure?.id || figure?.figure_id || (drawn.length ? `figure-${number}` : ""));
+    return {
+      figure_id: id, figure_number: number, check: "cited_in_manuscript",
+      passed: citesFigure(prose, id, number),
+    };
+  });
+}
+
+function uncitedFigures(paper) {
+  return figureCitationChecks(paper).filter((row) => !row.passed).map((row) => row.figure_number);
+}
+
+module.exports = { guideChecks, manuscriptText, proseStatistics, figureCitationChecks, uncitedFigures, RESEARCH_PROCESS };

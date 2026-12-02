@@ -30,6 +30,7 @@
 const fs = require("fs");
 const path = require("path");
 const { ensureDir, writeJson } = require("../shared/json");
+const { figureSourceTables } = require("./figure_sources");
 
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -172,7 +173,7 @@ function citedArtifacts(paper) {
     for (const source of splitPaths(entry?.source_artifact)) cited.add(source);
   }
   for (const figure of asArray(paper?.figures)) {
-    for (const source of splitPaths(figure?.source_artifact)) cited.add(source);
+    for (const source of figureSourceTables(figure)) cited.add(source);
     const generator = text(figure?.generator);
     // The generator ships too: the owner's rule is that a figure must be
     // rebuildable from the data at any time, which is only true if the script

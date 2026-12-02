@@ -285,3 +285,160 @@ fn the_authorization_does_not_reorder_anyone_else() {
         );
     }
 }
+
+#[test]
+fn released_document_review_retries_the_author_before_another_interpretation() {
+    // MEASURED ON cycle-a-20260919, 2026-12-01: 44 finished
+    // interpretations of Runner 869 took the worker while the passed lead's
+    // citation actions were dropped as duplicates at document_review.
+    let temp = TempDir::new().unwrap();
+    let paths = build_paths(&temp.path().join(".research-lab"));
+    let cycle = "cycle-a-20260919";
+    let state = |name: &str, body: &Value| {
+        write_json(&state_root(&paths).join(format!("{cycle}-{name}.json")), body).unwrap();
+    };
+    let gate = json!({
+        "gate_passed": true, "independent_gate_passed": false, "score": 77,
+        "owner_gate_pass": {"issued_by": "owner", "reason": "Release this lead into writing"},
+    });
+    state("gate-review", &gate);
+    state("conclusion-review", &json!({
+        "ts": "2026-12-01T07:48:41Z", "conclusion_gate_passed": true,
+    }));
+    fs::write(
+        state_root(&paths).join(format!("{cycle}-gate-review-history.jsonl")),
+        "{\"ts\":\"2026-12-01T07:48:00Z\",\"gate_passed\":true}\n",
+    ).unwrap();
+    for (name, body) in [
+        ("field-landscape", json!({"subfields": [{}]})),
+        ("frontier-harvest", json!({"top_k": []})),
+        ("sota-cards", json!({"cards": [{}]})),
+        ("field-beliefs", json!({"beliefs": [{}]})),
+        ("candidate-slate", json!({"candidates": [{}]})),
+        ("expert-panel", json!({"ranking": [{}]})),
+        ("novelty-audit", json!({"audits": [{}]})),
+        ("candidate-feasibility", json!({"assessments": [{}]})),
+        ("owner-candidates", json!({"published_at": "2026-11-30T15:30:00Z", "candidates": [{}]})),
+        ("owner-selection", json!({"candidate_id": "c1"})),
+        ("lab-director-hypothesis", json!({"status": "selected", "statement": "A paired yaw-cut contrast",
+            "validation_data_status": "materialized", "selected_at_epoch_ms": 1796054444988_i64,
+            "selected_hypothesis": {"statement": "A paired yaw-cut contrast", "primary_family": "paired_observation_cut_intervention"}})),
+        ("simulation-orders", json!({"simulation_orders": [{"request_id": "panel"}]})),
+        ("validation-results", json!({"validation_results": [{}]})),
+        ("evidence-packets", json!({"evidence_packets": [{}]})),
+    ] {
+        state(name, &body);
+    }
+    let data = paths.runtime_root.join(format!("datasets/{cycle}/episodes.csv"));
+    fs::create_dir_all(data.parent().unwrap()).unwrap();
+    fs::write(&data, "episode_id,success\n1,1\n").unwrap();
+    let report = paths.runtime_root.join(format!("reports/{cycle}-research-report-v0215.json"));
+    let paper = paths.runtime_root.join(format!("papers/{cycle}-paper-v0215.json"));
+    for path in [&report, &paper] {
+        write_json(path, &json!({"content_hash": "current-lead", "generated_at": "2026-12-01T15:33:00Z"})).unwrap();
+    }
+    let review_time = "2026-12-01T15:34:20.238Z";
+    let reference_blocker = "reference list needs at least 4 article references";
+    let report_review = json!({
+        "ts": review_time, "report_path": report, "report_gate_passed": false,
+        "report_blockers": [reference_blocker],
+        "recommended_followup_actions": [{
+            "type": "report_high_impact_followup", "preferred_role": "author",
+            "target_document": "report", "target_rubric": "literature_positioning",
+            "required_for_gate": true, "blocker_reasons": [reference_blocker],
+            "description": "revise the research report to satisfy high-impact reviewer expectations for literature_positioning"
+        }],
+    });
+    let paper_review = json!({"ts": review_time, "paper_path": paper, "paper_gate_passed": false,
+        "paper_blockers": ["R24: reference list needs at least 5 article references"]});
+    state("report-review", &report_review);
+    state("paper-review", &paper_review);
+    let first = dispatch_followup_lanes(&paths, cycle, 4).unwrap();
+    let first_author = first.iter().find(|lane| lane["role"] == "author")
+        .unwrap_or_else(|| panic!("historical author attempt did not dispatch: {first:?}"));
+    let author_id = first_author["lane_id"].as_str().unwrap();
+    write_lane(&paths.runtime_root, cycle, author_id,
+        json!({"status": "completed", "completed_at": "2026-12-01T15:30:00Z"}),
+        json!({"status": "completed", "extracted_json": {"status": "blocked"}}));
+    let runner = "followup-runner-869";
+    write_stage_gate_lane(&paths, cycle, runner, "lab-runner", "analysis-runner", json!({
+        "validation_summary": {"overall_status": "passed", "analyst_quality_standard": {"satisfied": true}},
+    }));
+    write_stage_gate_lane(&paths, cycle, "followup-engineer-1430", "engineer", "codex-agent", json!({}));
+    write_json(&lane_role_plan_path(&paths, cycle, "followup-engineer-1430"), &json!({
+        "role": "engineer", "action_type": RUNNER_EXECUTION_AUDIT_ACTION,
+        "source_brief_id": format!("execution-audit-{runner}"),
+    })).unwrap();
+    for index in 0..44 {
+        let id = format!("followup-analyst-{}", 2083 + index);
+        write_lane(&paths.runtime_root, cycle, &id,
+            json!({"status": "completed", "completed_at": "2026-12-01T17:14:48Z"}),
+            json!({"status": "completed", "extracted_json": {"lab_director_validation_report": {}}}));
+        write_json(&lane_role_plan_path(&paths, cycle, &id), &json!({
+            "role": "analyst", "action_type": "runner_result_interpretation_followup",
+            "source_brief_id": runner,
+            "planner_metadata": {"analysis_request": {"source": "measured-contract-interpretation"}},
+        })).unwrap();
+    }
+    let mut gate_with_advice = gate;
+    gate_with_advice["recommended_followup_actions"] = json!([{
+        "type": "methods_followup", "preferred_role": "analyst", "target_rubric": "gate_independence",
+        "description": "Repeat the registered contrast with prospectively documented fit seeds."
+    }]);
+    state("gate-review", &gate_with_advice);
+    let observe = || {
+        let output = std::process::Command::new("node").arg("-e").arg(r#"
+            const m = require(process.argv[1]);
+            const now = Date.parse("2026-12-01T17:19:49.813Z");
+            const progress = m.deriveProgress({cwd: process.argv[2], cycleId: process.argv[3], now});
+            console.log(JSON.stringify({progress, findings: m.stallFindings({progress, config: m.supervisorConfig({}), now})}));
+        "#).arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/orchestrator/cycle_progress.js"))
+            .arg(&paths.project_root).arg(cycle).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let signature = "lane_churn:document_review:runner_result_interpretation_followup";
+    let stuck = observe();
+    assert_eq!(stuck["progress"]["current_milestone"], "document_review");
+    assert_eq!(stuck["progress"]["next_milestone"], "document_complete");
+    assert_eq!(stuck["progress"]["waiting_on"][0], format!("report_blocker: {reference_blocker}"));
+    assert_eq!(stuck["progress"]["lanes_since_milestone"]["by_action_type"]["runner_result_interpretation_followup"]["completed"], 44);
+    assert!(stuck["findings"].as_array().unwrap().iter().any(|f| f["signature"] == signature));
+
+    assert!(!document_stage_authorized(&paths, cycle));
+    let next = dispatch_followup_lanes(&paths, cycle, 1).unwrap();
+    assert_eq!(next[0]["role"], "author", "{next:?}");
+    assert_eq!(next[0]["source_brief_id"], "report-review");
+    assert_ne!(next[0]["lane_id"], author_id);
+    let contract_plan = read_json(Path::new(next[0]["role_plan_path"].as_str().unwrap())).unwrap();
+    assert!(document_review_work_required(&contract_plan));
+    assert!(!should_route_to_literature_analyst(
+        "author", "manuscript_standard_followup",
+        "The director declined extending the evaluation to the venue's paper norm.",
+    ));
+
+    // Replay the passing review receipts for a qualifying revision and run
+    // the package writer with the original scientific gate verdict.
+    let output = std::process::Command::new("node").arg("-e").arg(r#"
+        const assert = require("node:assert/strict");
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const {writeFinalClaimPackageIfReady} = require(process.argv[1]);
+        require("node:test").mock.timers.enable({apis: ["Date"], now: Date.parse("2026-12-01T17:19:30Z")});
+        const [root, cycleId, report, paper] = process.argv.slice(2);
+        const completeReview = (kind, artifact) => {
+            const review = {ts: "2026-12-01T17:19:00Z", [kind + "_path"]: artifact, [kind + "_gate_passed"]: true};
+            fs.writeFileSync(path.join(root, "state", cycleId + "-" + kind + "-review.json"), JSON.stringify(review));
+            return review;
+        };
+        const reportReview = completeReview("report", report);
+        const paperReview = completeReview("paper", paper);
+        assert.ok(writeFinalClaimPackageIfReady({root, cycleId, reportReview, paperReview}));
+    "#).arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/reporting/document_reviews.js"))
+        .arg(&paths.runtime_root).arg(cycle).arg(&report).arg(&paper).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let advanced = observe();
+    assert_eq!(advanced["progress"]["current_milestone"], "document_complete");
+    assert!(!advanced["findings"].as_array().unwrap().iter().any(|f| f["signature"] == signature));
+    assert_eq!(read_json(&state_root(&paths).join(format!("{cycle}-gate-review.json"))).unwrap(), gate_with_advice);
+}

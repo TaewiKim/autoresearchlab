@@ -1,5 +1,15 @@
 use serde_json::Value;
 
+pub(crate) fn document_review_work_required(work: &Value) -> bool {
+    matches!(
+        work.get("source_brief_id").or_else(|| work.get("brief_id")).and_then(Value::as_str),
+        Some("report-review" | "paper-review")
+    ) && work.get("required_for_gate")
+        .or_else(|| work.pointer("/planner_metadata/required_for_gate"))
+        .or_else(|| work.pointer("/planner_metadata/review_action/required_for_gate"))
+        .and_then(Value::as_bool) == Some(true)
+}
+
 fn value_text_contains_any(value: &Value, needles: &[&str]) -> bool {
     let text = serde_json::to_string(value)
         .unwrap_or_default()

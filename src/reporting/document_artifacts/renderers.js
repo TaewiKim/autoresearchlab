@@ -325,6 +325,20 @@ ${refs || "No external references supplied; dataset and analysis artifacts are t
 function renderPaperTex(paper) {
   const template = venueLatexTemplate(paper);
   if (template) return renderVenuePaperTex(paper, template);
+  // A manuscript an author wrote is rendered the same way on the plain article
+  // class when the venue's template is not on disk. MEASURED 2026-12-02: the
+  // template below printed "This section has not been written yet." under a
+  // forced Limitations heading, a figure-regeneration section of absolute
+  // generator paths, a "Tables and Figures" listing and internal figure ids --
+  // research process the writing guide keeps out of the paper (R10, R5).
+  if (paper?.document_source === "lane-authored" || asArray(paper?.authored_sections).length) {
+    return renderVenuePaperTex(paper, {
+      dir: null,
+      documentclass: "\\documentclass[11pt]{article}",
+      preamble: ["\\usepackage[margin=1in]{geometry}", "\\usepackage[hidelinks]{hyperref}", "\\usepackage{graphicx}", "\\usepackage{url}"],
+      source_url: null,
+    });
+  }
   const refs = asArray(paper.references)
     .map((item) => `\\item ${latexEscape(item.title || "Reference")}${item.year ? ` (${latexEscape(item.year)})` : ""}${item.venue ? `. ${latexEscape(item.venue)}` : ""}${item.doi ? `. DOI: ${latexEscape(item.doi)}` : ""}${item.url ? `. \\url{${latexEscape(item.url)}}` : ""}${item.reference_tier ? `. ${latexEscape(item.reference_tier)}` : ""}`)
     .join("\n");
@@ -454,7 +468,7 @@ ${itemize(paper.tables_and_figures)}
 \\end{itemize}
 \\section{Supplementary Material}
 ${supplementaryTex}
-\section{Figure Regeneration}
+\\section{Figure Regeneration}
 \\begin{itemize}
 ${figureRegenerationTex}
 \\end{itemize}
