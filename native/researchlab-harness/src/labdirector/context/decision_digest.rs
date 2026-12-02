@@ -601,6 +601,50 @@ pub(crate) fn admitted_references_for_author(paths: &AppPaths, cycle_id: &str) -
     Value::Array(references)
 }
 
+/// Where the cycle's verified runs are, and what they are about, for the writers.
+///
+/// OWNER DECISION 2026-12-02: the paper is written from the cycle's whole body
+/// of evidence. MEASURED ON cycle-a-20260919, 2026-12-02: 291 runs
+/// were verified, in some 40 analysis families (matched-state discordance 47,
+/// cross-architecture support-distance curves 15, loss-family factorials 19,
+/// coverage-diversity factorials 7, ...), and the author and illustrator were
+/// handed the five yaw-cut runs bound to the lead's contract. Both then held
+/// the manuscript for a refit the director had declined. The catalog itself is
+/// built with the paper (src/reporting/evidence_catalog.js); this is its index,
+/// bounded for the plan, with the path to the full entries.
+pub(crate) fn evidence_catalog_for_writers(paths: &AppPaths, cycle_id: &str) -> Value {
+    let json_path = state_root(paths).join(format!("{cycle_id}-evidence-catalog.json"));
+    let md_path = state_root(paths).join(format!("{cycle_id}-evidence-catalog.md"));
+    let Ok(catalog) = read_json_cached(&json_path) else {
+        return Value::Null;
+    };
+    let families: Vec<Value> = catalog
+        .get("families")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(40)
+        .map(|family| {
+            json!({
+                "family": family.get("family").cloned().unwrap_or(Value::Null),
+                "runs": family.get("runs").cloned().unwrap_or(Value::Null),
+                "recent_lanes": family.get("lanes").and_then(Value::as_array)
+                    .map(|lanes| lanes.iter().rev().take(4).cloned().collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                "example_claim": family.get("example_claim").and_then(Value::as_str)
+                    .map(|claim| claim.chars().take(240).collect::<String>()),
+            })
+        })
+        .collect();
+    json!({
+        "catalog_md": md_path.display().to_string(),
+        "catalog_json": json_path.display().to_string(),
+        "generated_at": catalog.get("generated_at").cloned().unwrap_or(Value::Null),
+        "verified_run_count": catalog.get("run_count").cloned().unwrap_or(Value::Null),
+        "families": families,
+    })
+}
+
 pub(crate) fn write_chronicle_decision_digest(paths: &AppPaths, cycle_id: &str) -> Result<PathBuf> {
     let digest_path = state_root(paths).join(format!("{cycle_id}-chronicle-decision-digest.json"));
     let mut digest = compact_chronicle_decision_digest(paths, cycle_id);
@@ -643,6 +687,35 @@ mod admitted_references_tests {
         assert_eq!(refs[0]["cited_by_count"], json!(4211));
         assert_eq!(refs[0]["authors"], json!("A One, B Two, C Three et al."));
         assert!(refs[0]["verified_from"].as_str().unwrap().contains("abstract sha256 abc"));
+    }
+
+    // MEASURED 2026-12-02: 291 verified runs, five handed to the writers.
+    #[test]
+    fn the_writers_get_the_index_of_every_verified_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            project_root: dir.path().to_path_buf(),
+            runtime_root: dir.path().join(".research-lab"),
+            data_root: dir.path().join("data"),
+            stats_driver_script: std::path::PathBuf::from("unused"),
+            literature_driver_script: std::path::PathBuf::from("unused"),
+        };
+        assert_eq!(evidence_catalog_for_writers(&paths, "c"), Value::Null, "no catalog yet, nothing claimed");
+        std::fs::create_dir_all(state_root(&paths)).unwrap();
+        write_json(&state_root(&paths).join("c-evidence-catalog.json"), &json!({
+            "generated_at": "2026-12-02T00:00:00Z",
+            "run_count": 3,
+            "families": [
+                {"family": "matched_state_discordance_audit", "runs": 2, "lanes": ["r-1", "r-2"], "example_claim": "x"},
+                {"family": "paired_observation_cut_intervention", "runs": 1, "lanes": ["r-3"], "example_claim": "y"},
+            ],
+            "entries": [],
+        })).unwrap();
+        let index = evidence_catalog_for_writers(&paths, "c");
+        assert_eq!(index["verified_run_count"], json!(3));
+        assert_eq!(index["families"].as_array().unwrap().len(), 2);
+        assert_eq!(index["families"][0]["recent_lanes"], json!(["r-2", "r-1"]));
+        assert!(index["catalog_md"].as_str().unwrap().ends_with("c-evidence-catalog.md"));
     }
 }
 

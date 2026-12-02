@@ -1335,6 +1335,7 @@ pub(crate) fn write_followup_role_plan(
     if role == "author" || role == "illustrator" {
         document_review_context = document_review_context_for(paths, cycle_id, role)?;
         planner_metadata["document_review_context"] = document_review_context.clone();
+        planner_metadata["evidence_catalog"] = crate::labdirector::context::evidence_catalog_for_writers(paths, cycle_id);
     }
     if role == "author" {
         planner_metadata["admitted_references"] = crate::labdirector::context::admitted_references_for_author(paths, cycle_id);

@@ -569,13 +569,26 @@ pub(crate) fn refresh_document_review_context_before_launch(
     let planned_references = role_plan
         .get("planner_metadata")
         .and_then(|metadata| metadata.get("admitted_references"));
-    if planned == Some(&fresh) && references.as_ref().is_none_or(|refs| planned_references == Some(refs)) {
+    // The cycle's verified runs (evidence_catalog_for_writers) grow while a
+    // writing lane waits, as the references do.
+    let catalog = matches!(contract.role.as_str(), "author" | "illustrator")
+        .then(|| crate::labdirector::context::evidence_catalog_for_writers(paths, cycle_id));
+    let planned_catalog = role_plan
+        .get("planner_metadata")
+        .and_then(|metadata| metadata.get("evidence_catalog"));
+    if planned == Some(&fresh)
+        && references.as_ref().is_none_or(|refs| planned_references == Some(refs))
+        && catalog.as_ref().is_none_or(|index| planned_catalog == Some(index))
+    {
         return Ok(());
     }
     if let Some(metadata) = role_plan.get_mut("planner_metadata").and_then(Value::as_object_mut) {
         metadata.insert("document_review_context".to_string(), fresh.clone());
         if let Some(refs) = references {
             metadata.insert("admitted_references".to_string(), refs);
+        }
+        if let Some(index) = catalog {
+            metadata.insert("evidence_catalog".to_string(), index);
         }
     }
     if role_plan.get("document_review_context").is_some() {

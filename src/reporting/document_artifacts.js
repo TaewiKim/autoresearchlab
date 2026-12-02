@@ -30,6 +30,7 @@ const {
   renderPaperTex,
 } = require("./document_artifacts/renderers");
 const { venueLatexTemplate } = require("./document_artifacts/venue_tex");
+const { buildEvidenceCatalog } = require("./evidence_catalog");
 
 function readJsonIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -323,6 +324,20 @@ function leadContractEvidence({ root, cycleId, contractId }) {
     .sort((a, b) => a.mtime_ms - b.mtime_ms);
 }
 
+function writerEvidenceCatalog({ root, cycleId }) {
+  try {
+    const built = buildEvidenceCatalog({ root, cycleId });
+    return {
+      path: built.md,
+      json_path: built.json,
+      run_count: built.run_count,
+      families: built.families.map(({ family, runs }) => ({ family, runs })),
+    };
+  } catch (error) {
+    return { path: null, error: String(error?.message || error).slice(0, 200) };
+  }
+}
+
 function collectLeadEvidence({ root, cycleId, leadHypothesis, contractId = null }) {
   const contractLanes = leadContractEvidence({ root, cycleId, contractId });
   const primaryContractLane = [...contractLanes].reverse()
@@ -512,6 +527,7 @@ function buildPaperDocument({ cycleId, revision, sections, evidence, contentHash
   return {
     cycle_id: cycleId,
     lead_evidence: evidence?.lead_evidence || null,
+    evidence_catalog: evidence?.evidence_catalog || null,
     revision,
     generated_at: new Date().toISOString(),
     generated_by: "document-artifact-builder",
@@ -647,6 +663,9 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
     leadHypothesis,
     contractId: gate?.current_hypothesis_identity?.analysis_contract_id || null,
   });
+  // Every verified run of the cycle, not only the lead's (evidence_catalog.js).
+  // Outside the content hash: a new run elsewhere is not a new manuscript.
+  evidence.evidence_catalog = writerEvidenceCatalog({ root, cycleId });
   const sections = highImpactSections({ cycleId, leadHypothesis, evidence, gateReview: gate });
   const contentHash = stableHash({
     document_schema_version: 6,

@@ -315,9 +315,12 @@ function undecidedExperimentFindings({ root, cycleId }) {
           description:
             `the programme has declined ${exhausted.declined} experiment request(s) and adopted none, so the`
             + " runs you are asking for are not coming. That is an answer, not a delay: state the claim your"
-            + " CURRENT evidence defends, name in the limitations exactly what the refused experiment would"
-            + " have settled and which way it could still go, and stop conditioning the manuscript on a run"
-            + " the programme has refused. Do not withdraw the finding -- bound it.",
+            + " CURRENT evidence defends -- the whole verified record in the cycle's evidence catalog"
+            + " (state/<cycle>-evidence-catalog.md), not only the lead's own runs -- write its scope into the"
+            + " claim, the methods and the discussion where it applies (the writing guide's R6/R11: no separate"
+            + " limitations section), say what the refused experiment would have settled and which way it could"
+            + " still go, and stop conditioning the manuscript on a run the programme has refused. Do not"
+            + " withdraw the finding -- bound it.",
           blocker_reasons: open.map((item) => text(item.claim_it_would_support)),
         },
         // The director still owes an answer on the open request; it just no

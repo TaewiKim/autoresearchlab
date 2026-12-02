@@ -81,6 +81,7 @@ const STATE_PROVENANCE = {
   "document-reference-context": { class: "derived", why: "rebuilt from the lane tree and the event log" },
   "document-supplement-context": { class: "derived", why: "rebuilt from the lane tree and the event log" },
   "engineering-capability": { class: "authoritative", why: "a measurement of what was provisioned at one moment" },
+  "evidence-catalog": { class: "derived", why: "rebuilt from the runner lanes' result files on each document build (src/reporting/evidence_catalog.js)" },
   "evidence-packets": { class: "derived", why: "rebuilt from the lane tree and the event log" },
   "experiment-requests": { class: "authoritative", why: "requests between roles; delivery is not re-derivable" },
   "external-validation-failed-attempt": { class: "authoritative", why: "a failed attempt that no successful rerun reproduces" },
