@@ -128,7 +128,7 @@ function decideExperimentRequest({ root, cycleId, claim, adopt, reason, decided_
   const target = asArray(ledger.requests).find((item) => requestKey(item) === key);
   if (!target) return { ok: false, error: "no request matches that claim" };
   target.status = adopt ? "adopted" : "declined";
-  target.decision = { adopt: Boolean(adopt), reason: text(reason), decided_by };
+  target.decision = { adopt: Boolean(adopt), reason: text(reason), decided_by, decided_at: new Date().toISOString() };
   ensureDir(path.dirname(requestsPath(root, cycleId)));
   writeJson(requestsPath(root, cycleId), ledger);
   return { ok: true, request: target };
@@ -280,17 +280,52 @@ function unansweredExperimentRequests({ root, cycleId, minIgnored = 3 }) {
 // question. cycle-g-v89 reached sixteen, every one of them for three experiments
 // asked over and over in new words.
 const EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES = 5;
+// How many decided requests the manuscript may be held for in all, adopted or
+// not. Past it, every further request is the director's to weigh at ordinary
+// priority while the paper goes on with what it has.
+const EXPERIMENT_REQUEST_BUDGET = 8;
 
-// Has the programme effectively closed this channel? Declines with no adoption
-// are an answer the author can act on; a mix means requests are still being
-// weighed one at a time and a pending one genuinely awaits a decision.
+// Has the programme effectively closed this channel?
+//
+// OWNER DECISION 2026-12-02: the paper gate does not demand experiments without
+// bound. MEASURED ON cycle-a-20260919, 2026-12-02: 16 requests, 15
+// declined and 1 adopted, and the paper still held on a refit the director had
+// declined five times in different words -- because the one adoption kept this
+// rule (which then required zero adoptions) from ever closing the channel. A
+// refusal count is now a refusal count whatever else was adopted, and the total
+// number of decided requests is capped as well. Once closed, the writing
+// guide's R11 applies: the experiment cannot be run here, so the claim is
+// written at the strength in hand.
 function experimentChannelExhausted(requests) {
   const decided = asArray(requests).filter((item) => item.decision);
   const declined = decided.filter((item) => item.decision?.adopt !== true);
   const adopted = decided.length - declined.length;
-  return adopted === 0 && declined.length >= EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES
-    ? { declined: declined.length }
-    : null;
+  if (declined.length >= EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES || decided.length >= EXPERIMENT_REQUEST_BUDGET) {
+    return { declined: declined.length, adopted, decided: decided.length };
+  }
+  return null;
+}
+
+// The paper gate's venue-scale request (document_reviews/venue_standard.js), and
+// the decision that answers it.
+//
+// OWNER DECISION 2026-12-02: the paper gate does not demand experiments
+// without bound. MEASURED ON cycle-a-20260919: the gate opened six
+// venue-scale requests (RSS, RSS 2027, PLOS ONE, ...), one for each venue the
+// author moved to after a decline, and the director declined every one for the
+// same reason. The question is the scale of the evaluation, not the venue's
+// name, so the director's first decision on it settles it for the cycle, and a
+// closed experiment channel opens no new one.
+function registerVenueScaleRequest({ root, cycleId, request, source }) {
+  if (!request) return null;
+  const requests = asArray(readExperimentRequests({ root, cycleId }).requests);
+  const settled = [...requests].reverse().find((item) => item.raised_by === source && item.decision) || null;
+  if (settled) return settled;
+  if (experimentChannelExhausted(requests)) return null;
+  recordExperimentRequests({ root, cycleId, requests: [request], source });
+  return asArray(readExperimentRequests({ root, cycleId }).requests).find(
+    (item) => text(item.claim_it_would_support) === text(request.claim_it_would_support),
+  ) || null;
 }
 
 function undecidedExperimentFindings({ root, cycleId }) {
@@ -313,8 +348,10 @@ function undecidedExperimentFindings({ root, cycleId }) {
           target_rubric: "claim_strength",
           required_for_gate: true,
           description:
-            `the programme has declined ${exhausted.declined} experiment request(s) and adopted none, so the`
-            + " runs you are asking for are not coming. That is an answer, not a delay: state the claim your"
+            `the programme has declined ${exhausted.declined} experiment request(s) and adopted`
+            + ` ${exhausted.adopted ? exhausted.adopted : "none"}, so further`
+            + " runs you are asking for are not coming. That is an answer, not a delay (the writing guide's R11:"
+            + " an experiment that cannot be run leaves the claim at the strength in hand): state the claim your"
             + " CURRENT evidence defends -- the whole verified record in the cycle's evidence catalog"
             + " (state/<cycle>-evidence-catalog.md), not only the lead's own runs -- write its scope into the"
             + " claim, the methods and the discussion where it applies (the writing guide's R6/R11: no separate"
@@ -541,8 +578,78 @@ function recordExecutedExperiments({ root, cycleId }) {
   return ledger;
 }
 
+// How many completed analyst designs of one adopted request the manuscript waits
+// for before it stops waiting. MEASURED ON cycle-a-20260919,
+// 2026-12-02: the director adopted "the paired audit distinguishes
+// representation-sensitive policy comparisons from a periodic-input control"
+// with the reason that it had been completed offline; no runner lane executed a
+// design of it, so the harness found no execution and kept a gate-required
+// analyst design task open (analysts 2204 and 2205), with nothing to end it.
+const ADOPTED_DESIGN_ATTEMPTS = 2;
+
+/**
+ * Completed analyst lanes that designed this adopted request, cached on the
+ * request: each lane is read once, and a lane still running is read again later.
+ */
+function recordDesignAttempts({ root, cycleId, ledger }) {
+  const open = asArray(ledger.requests).filter(
+    (item) => item.status === "adopted" && !asArray(item.executed_by).length,
+  );
+  if (!open.length) return false;
+  let changed = false;
+  const analystLanes = laneIds(root, cycleId).filter((laneId) => /(^|-)analyst-\d+$/.test(laneId));
+  for (const request of open) {
+    const key = requestKey(request);
+    if (!key) continue;
+    const examined = new Set(asArray(request.design_lanes_examined));
+    const designed = new Set(asArray(request.design_lanes));
+    // Designs come after the request was raised: the decision time, or for a
+    // request decided before that was recorded, the raising lane's result.
+    let since = Date.parse(request.decision?.decided_at || "") || 0;
+    if (!since && request.raised_by) {
+      try {
+        since = fs.statSync(String(request.raised_by)).mtimeMs;
+      } catch {
+        since = 0;
+      }
+    }
+    for (const laneId of analystLanes) {
+      if (examined.has(laneId)) continue;
+      const planPath = path.join(laneDir(root, cycleId, laneId), "role-plan.json");
+      let mtime = 0;
+      try {
+        mtime = fs.statSync(planPath).mtimeMs;
+      } catch {
+        examined.add(laneId);
+        continue;
+      }
+      if (since && mtime < since) {
+        examined.add(laneId);
+        continue;
+      }
+      const status = readJsonIfExists(path.join(laneDir(root, cycleId, laneId), "final-status.json"));
+      if (!status) continue; // still running: look again next pass
+      examined.add(laneId);
+      if (status.status !== "completed") continue;
+      const plan = laneText(root, cycleId, laneId, "role-plan.json");
+      if (plan.includes('"author_requested_experiment"') && plan.toLowerCase().includes(key)) designed.add(laneId);
+    }
+    if (examined.size !== asArray(request.design_lanes_examined).length || designed.size !== asArray(request.design_lanes).length) {
+      request.design_lanes_examined = [...examined];
+      request.design_lanes = [...designed];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function adoptedExperimentFollowupActions({ root, cycleId }) {
-  const requests = asArray(recordExecutedExperiments({ root, cycleId }).requests).filter(
+  const ledger = recordExecutedExperiments({ root, cycleId });
+  if (recordDesignAttempts({ root, cycleId, ledger })) {
+    ensureDir(path.dirname(requestsPath(root, cycleId)));
+    writeJson(requestsPath(root, cycleId), ledger);
+  }
+  const requests = asArray(ledger.requests).filter(
     (item) => item.status === "adopted",
   );
   // The run has happened. Asking for its design again is what put five analyst
@@ -578,6 +685,10 @@ function adoptedExperimentFollowupActions({ root, cycleId }) {
 
   return requests
     .filter((item) => !asArray(item.executed_by).length)
+    // Designed ADOPTED_DESIGN_ATTEMPTS times and still no run that executed a
+    // design: the manuscript stops waiting for it (OWNER DECISION 2026-12-02,
+    // experimentChannelExhausted). The director's adoption stands in the ledger.
+    .filter((item) => asArray(item.design_lanes).length < ADOPTED_DESIGN_ATTEMPTS)
     .map((item) => ({
       type: "author_requested_experiment",
       priority: "critical",
@@ -610,6 +721,8 @@ module.exports = {
   experimentChannelExhausted,
   recordExecutedExperiments,
   EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES,
+  EXPERIMENT_REQUEST_BUDGET,
+  ADOPTED_DESIGN_ATTEMPTS,
   requestsPath,
   recordExperimentRequests,
   readExperimentRequests,
@@ -618,6 +731,7 @@ module.exports = {
   applyDirectorExperimentDecisions,
   unansweredExperimentRequests,
   undecidedExperimentFindings,
+  registerVenueScaleRequest,
   adoptedExperimentFollowupActions,
   requestKey,
 };

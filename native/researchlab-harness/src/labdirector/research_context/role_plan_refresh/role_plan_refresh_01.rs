@@ -118,6 +118,13 @@ pub(crate) fn refresh_role_plan_context_before_launch(
         // The orders still standing from earlier decisions, and how to order an
         // environment. See labdirector::work_orders.
         planner_metadata["work_orders"] = work_orders_director_context(paths, cycle_id);
+        // Every run the cycle already verified, so an experiment is adopted or
+        // commissioned only when it measures something none of them did
+        // (OWNER DECISION 2026-12-02; MEASURED: 15 of 16 experiment requests on
+        // cycle-a-20260919 were declined, five of them rewordings of
+        // the same independent refit). See evidence_catalog_for_writers.
+        planner_metadata["evidence_catalog"] =
+            crate::labdirector::context::evidence_catalog_for_writers(paths, cycle_id);
         // The owner's standing direction, on every director lane until the owner
         // replaces or withdraws it. See labdirector::owner_direction.
         let owner_direction = crate::labdirector::owner_direction::owner_direction_director_context(paths, cycle_id);

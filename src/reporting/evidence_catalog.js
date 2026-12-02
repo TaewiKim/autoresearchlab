@@ -21,7 +21,7 @@ const path = require("path");
 
 const RUNNER_LANE = /(^|-)runner-\d+$/;
 const MAX_CONTRASTS = 6;
-const CATALOG_SCHEMA = 2;
+const CATALOG_SCHEMA = 3;
 
 function asArray(value) {
   return Array.isArray(value) ? value : value == null ? [] : [value];
@@ -146,6 +146,23 @@ function tableContrasts(tablePaths) {
   return found;
 }
 
+// The writing guide's R6 keeps only strong results that agree with the claim.
+// What can be read off a table mechanically is the first half: an estimable
+// contrast whose interval excludes zero is `strong`, one whose interval spans
+// zero is `weak` (null or ambiguous), and one the run marked non-estimable or
+// reported without an interval is `unresolved`. Whether a strong contrast is
+// large enough, and on the claim's side, is the author's reading.
+function contrastStrength(contrast) {
+  if (/non[-_ ]?estimable|not[-_ ]?estimable|inestimable|insufficient|undefined|failed/i.test(String(contrast?.status || ""))) {
+    return "unresolved";
+  }
+  const interval = contrast?.interval;
+  if (!Array.isArray(interval) || interval.length !== 2) return "unresolved";
+  const [lower, upper] = interval;
+  if (lower > 0 || upper < 0) return "strong";
+  return "weak";
+}
+
 function blueprintFiles(result, kind) {
   const files = [];
   for (const execution of asArray(result?.blueprint_executions)) {
@@ -193,7 +210,8 @@ function catalogEntry({ root, cycleId, lane, resultPath, mtimeMs }) {
     contrasts: (() => {
       const tables = blueprintFiles(result, "table");
       const fromTables = tableContrasts(tables);
-      return fromTables.length ? fromTables : reportedContrasts(result);
+      return (fromTables.length ? fromTables : reportedContrasts(result))
+        .map((contrast) => ({ ...contrast, strength: contrastStrength(contrast) }));
     })(),
     findings: asArray(result.hypothesis_results)
       .map((item) => ({ status: text(item?.status || "", 40) || null, statement: text(item?.statement || "", 700) }))
@@ -212,6 +230,10 @@ function catalogPaths(root, cycleId) {
   return { json: `${base}.json`, md: `${base}.md` };
 }
 
+function hasStrongContrast(entry) {
+  return asArray(entry?.contrasts).some((contrast) => contrast?.strength === "strong");
+}
+
 function familySummary(entries) {
   const byFamily = new Map();
   for (const entry of entries) {
@@ -223,28 +245,46 @@ function familySummary(entries) {
     .map(([family, runs]) => ({
       family,
       runs: runs.length,
+      strong_runs: runs.filter(hasStrongContrast).length,
+      strong_lanes: runs.filter(hasStrongContrast).map((run) => run.lane_id).slice(-12),
       lanes: runs.map((run) => run.lane_id).slice(-12),
       example_claim: (runs.find((run) => run.claim) || {}).claim || null,
     }))
     .sort((a, b) => b.runs - a.runs);
 }
 
+function contrastLine(contrast) {
+  const interval = contrast.interval ? ` [${contrast.interval.map((value) => Number(value.toFixed(4))).join(", ")}]` : "";
+  return `${contrast.contrast || "contrast"}: ${Number(contrast.estimate.toFixed(4))}${interval}`
+    + `${contrast.n != null ? `, n=${contrast.n}` : ""}${contrast.status ? `, ${contrast.status}` : ""}`
+    + `${contrast.table ? ` (${contrast.table})` : ""}`;
+}
+
 function renderMarkdown(catalog) {
   const lines = [
     `# Evidence catalog: ${catalog.cycle_id}`,
     "",
-    `${catalog.run_count} verified runs, generated ${catalog.generated_at}. One section per primary family, newest run last.`,
+    `${catalog.run_count} verified runs, generated ${catalog.generated_at}. First the strong results (an estimable`
+    + " contrast whose interval excludes zero), one line each; then one section per primary family, newest run last."
+    + " Whether a strong result is large enough and on the claim's side is the writer's reading (writing guide R6).",
+    "",
+    "## Strong results",
     "",
   ];
+  for (const entry of catalog.entries) {
+    for (const contrast of asArray(entry.contrasts).filter((item) => item.strength === "strong")) {
+      lines.push(`- ${entry.lane_id} | ${entry.primary_family || "unlabelled"} | ${contrastLine(contrast)}`);
+    }
+  }
+  lines.push("");
   for (const family of catalog.families) {
-    lines.push(`## ${family.family} (${family.runs} runs)`, "");
+    lines.push(`## ${family.family} (${family.runs} runs, ${family.strong_runs} with a strong result)`, "");
     for (const entry of catalog.entries.filter((item) => (item.primary_family || "unlabelled") === family.family)) {
       lines.push(`### ${entry.lane_id}${entry.evidence_role ? ` (${entry.evidence_role})` : ""}`);
       if (entry.claim) lines.push(`- Claim: ${entry.claim}`);
       if (entry.dataset) lines.push(`- Data: ${entry.dataset}`);
       for (const contrast of entry.contrasts) {
-        const interval = contrast.interval ? ` [${contrast.interval.map((value) => Number(value.toFixed(4))).join(", ")}]` : "";
-        lines.push(`- ${contrast.contrast || "contrast"}: ${Number(contrast.estimate.toFixed(4))}${interval}${contrast.n != null ? `, n=${contrast.n}` : ""}${contrast.status ? `, ${contrast.status}` : ""}${contrast.table ? ` (${contrast.table})` : ""}`);
+        lines.push(`- [${contrast.strength || "unresolved"}] ${contrastLine(contrast)}`);
       }
       if (entry.checks.total != null) lines.push(`- Checks: ${entry.checks.passed}/${entry.checks.total}`);
       for (const finding of entry.findings || []) lines.push(`- Finding${finding.status ? ` (${finding.status})` : ""}: ${finding.statement}`);
@@ -302,4 +342,4 @@ function buildEvidenceCatalog({ root, cycleId }) {
   return { ...paths, run_count: entries.length, families: catalog.families };
 }
 
-module.exports = { buildEvidenceCatalog, catalogPaths, reportedContrasts, tableContrasts, csvCells };
+module.exports = { buildEvidenceCatalog, catalogPaths, contrastStrength, reportedContrasts, tableContrasts, csvCells };

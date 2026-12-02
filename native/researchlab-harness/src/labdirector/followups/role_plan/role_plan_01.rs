@@ -1330,6 +1330,40 @@ pub(crate) fn write_followup_role_plan(
             json!([])
         }
     };
+    // What was already asked and answered, beside each open request, so a
+    // reworded ask is recognized as the run it repeats (OWNER DECISION
+    // 2026-12-02). MEASURED ON cycle-a-20260919: five of fifteen
+    // declined requests were the same independent refit in new words, each
+    // decided afresh because the director saw only the pending one. Matching
+    // rewordings by text was tried and fails (experiment_decision_loop.test.js),
+    // so the director reads them.
+    let decided_experiment_requests = if role == "lab-director"
+        && pending_experiment_requests.as_array().is_some_and(|rows| !rows.is_empty())
+    {
+        let ledger_path = state_root(paths).join(format!("{cycle_id}-experiment-requests.json"));
+        let rows = read_json(&ledger_path)
+            .ok()
+            .and_then(|ledger| ledger.get("requests").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        let short = |value: Option<&Value>, limit: usize| {
+            json!(value.and_then(Value::as_str).unwrap_or("").chars().take(limit).collect::<String>())
+        };
+        Value::Array(
+            rows.iter()
+                .filter(|row| row.get("decision").is_some_and(|decision| !decision.is_null()))
+                .rev()
+                .take(24)
+                .map(|row| json!({
+                    "claim_it_would_support": short(row.get("claim_it_would_support"), 220),
+                    "experiment": short(row.get("experiment"), 220),
+                    "status": row.get("status").cloned().unwrap_or(Value::Null),
+                    "reason": short(row.pointer("/decision/reason"), 300),
+                }))
+                .collect(),
+        )
+    } else {
+        Value::Null
+    };
     let mut author_deliverables = Value::Null;
     let mut reference_verification_policy = Value::Null;
     if role == "author" || role == "illustrator" {
@@ -1614,6 +1648,9 @@ pub(crate) fn write_followup_role_plan(
         "planner_metadata": planner_metadata,
         "dataset_root": dataset_root,
     });
+    if !decided_experiment_requests.is_null() {
+        role_plan["decided_experiment_requests"] = decided_experiment_requests;
+    }
     if let Some(search_agent_contract) = scout_search_agent_contract {
         let lane_dir = role_plan_path.parent().unwrap_or_else(|| Path::new("."));
         role_plan["search_agent_contract"] = search_agent_contract;

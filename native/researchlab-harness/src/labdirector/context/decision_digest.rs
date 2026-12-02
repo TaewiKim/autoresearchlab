@@ -628,6 +628,12 @@ pub(crate) fn evidence_catalog_for_writers(paths: &AppPaths, cycle_id: &str) -> 
             json!({
                 "family": family.get("family").cloned().unwrap_or(Value::Null),
                 "runs": family.get("runs").cloned().unwrap_or(Value::Null),
+                // Runs with an estimable contrast whose interval excludes zero:
+                // the writing guide's R6 shortlist (evidence_catalog.js).
+                "strong_runs": family.get("strong_runs").cloned().unwrap_or(Value::Null),
+                "strong_lanes": family.get("strong_lanes").and_then(Value::as_array)
+                    .map(|lanes| lanes.iter().rev().take(6).cloned().collect::<Vec<_>>())
+                    .unwrap_or_default(),
                 "recent_lanes": family.get("lanes").and_then(Value::as_array)
                     .map(|lanes| lanes.iter().rev().take(4).cloned().collect::<Vec<_>>())
                     .unwrap_or_default(),
@@ -641,6 +647,7 @@ pub(crate) fn evidence_catalog_for_writers(paths: &AppPaths, cycle_id: &str) -> 
         "catalog_json": json_path.display().to_string(),
         "generated_at": catalog.get("generated_at").cloned().unwrap_or(Value::Null),
         "verified_run_count": catalog.get("run_count").cloned().unwrap_or(Value::Null),
+        "how_to_read": "catalog_md opens with '## Strong results', one line per estimable contrast whose interval excludes zero (lane, family, estimate, interval, n, table); then one section per family with every run's claim, data, contrasts marked [strong|weak|unresolved], findings and artifact paths. grep it by family, lane id or contrast name rather than reading it whole.",
         "families": families,
     })
 }

@@ -240,9 +240,11 @@ test("a channel that has refused everything instructs the author, not blocks the
   assert.equal(directorAction.required_for_gate, false);
 });
 
-// A channel still weighing requests one at a time must keep its hold: a pending
-// request there is a real question, not a refused policy.
-test("one adoption keeps the channel live, and the blocker with it", () => {
+// OWNER DECISION 2026-12-02: the paper gate does not demand experiments without
+// bound. MEASURED ON cycle-a-20260919: 15 declined and 1 adopted, and
+// the one adoption kept the channel "live" while the paper held on a refit
+// declined five times in new words. Five refusals close it whatever was adopted.
+test("one adoption no longer keeps a refused channel holding the paper", () => {
   const fs = require("fs");
   const os = require("os");
   const path = require("path");
@@ -276,6 +278,87 @@ test("one adoption keeps the channel live, and the blocker with it", () => {
   ask("a genuinely new question");
 
   const findings = undecidedExperimentFindings({ root, cycleId });
+  assert.deepEqual(findings.blockers, [], "five refusals close the channel, adoption or not");
+  const authorAction = findings.actions.find((a) => a.preferred_role === "author");
+  assert.match(authorAction.description, /declined 5 experiment request\(s\) and adopted 1/);
+  assert.equal(findings.actions.find((a) => a.preferred_role === "lab-director").required_for_gate, false);
+});
+
+// A channel still weighing requests one at a time keeps its hold: a pending
+// request there is a real question, not a refused policy.
+test("a channel under its refusal count and budget still holds the paper", () => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const {
+    recordExperimentRequests,
+    decideExperimentRequest,
+    undecidedExperimentFindings,
+  } = require("../src/reporting/experiment_requests");
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "channel-live-"));
+  const cycleId = "cycle-01";
+  const ask = (claim) =>
+    recordExperimentRequests({
+      root,
+      cycleId,
+      requests: [{ claim_it_would_support: claim, experiment: `run something for ${claim}` }],
+      source: "followup-author-01",
+    });
+  for (let i = 0; i < 4; i += 1) {
+    ask(`claim number ${i}`);
+    decideExperimentRequest({ root, cycleId, claim: `claim number ${i}`, adopt: i < 2, reason: "weighed" });
+  }
+  ask("a genuinely new question");
+  const findings = undecidedExperimentFindings({ root, cycleId });
   assert.equal(findings.blockers.length, 1, "a live channel still holds the paper");
   assert.equal(findings.actions[0].preferred_role, "lab-director");
+});
+
+test("the decided-request budget closes the channel even when most were adopted", () => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const {
+    recordExperimentRequests,
+    decideExperimentRequest,
+    undecidedExperimentFindings,
+    EXPERIMENT_REQUEST_BUDGET,
+  } = require("../src/reporting/experiment_requests");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "channel-budget-"));
+  const cycleId = "cycle-01";
+  for (let i = 0; i < EXPERIMENT_REQUEST_BUDGET; i += 1) {
+    recordExperimentRequests({ root, cycleId, requests: [{ claim_it_would_support: `c${i}`, experiment: `e${i}` }], source: "a" });
+    decideExperimentRequest({ root, cycleId, claim: `c${i}`, adopt: i % 4 !== 0, reason: "weighed" });
+  }
+  recordExperimentRequests({ root, cycleId, requests: [{ claim_it_would_support: "one more", experiment: "again" }], source: "a" });
+  assert.deepEqual(undecidedExperimentFindings({ root, cycleId }).blockers, []);
+});
+
+// MEASURED 2026-12-02: an adoption the director said was "completed offline"
+// left a gate-required analyst design task with nothing to end it.
+test("an adopted request designed twice without a run stops holding the paper", () => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const {
+    recordExperimentRequests,
+    decideExperimentRequest,
+    adoptedExperimentFollowupActions,
+    ADOPTED_DESIGN_ATTEMPTS,
+  } = require("../src/reporting/experiment_requests");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adopted-design-"));
+  const cycleId = "cycle-01";
+  const claim = "The paired audit separates the periodic control";
+  recordExperimentRequests({ root, cycleId, requests: [{ claim_it_would_support: claim, experiment: "audit" }], source: null });
+  decideExperimentRequest({ root, cycleId, claim, adopt: true, reason: "completed offline" });
+  const design = (laneId) => {
+    const dir = path.join(root, "lanes", cycleId, laneId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "role-plan.json"), JSON.stringify({ action_type: "author_requested_experiment", experiment_request: { claim_it_would_support: claim } }));
+    fs.writeFileSync(path.join(dir, "final-status.json"), JSON.stringify({ status: "completed" }));
+  };
+  assert.equal(adoptedExperimentFollowupActions({ root, cycleId }).length, 1, "the adopted run is designed");
+  for (let i = 0; i < ADOPTED_DESIGN_ATTEMPTS; i += 1) design(`followup-analyst-${i + 1}`);
+  assert.deepEqual(adoptedExperimentFollowupActions({ root, cycleId }), [], "no third design, no hold");
 });

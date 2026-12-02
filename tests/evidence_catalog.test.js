@@ -57,7 +57,7 @@ test("every verified run of the cycle is catalogued, with the contrasts its head
   const yaw = catalog.entries.find((entry) => entry.lane_id === "followup-runner-1");
   assert.equal(yaw.contrasts.length, 1);
   assert.deepEqual(yaw.contrasts[0], {
-    contrast: "positive_yaw_cut_gap_change", estimate: 0.3143, interval: [0.0607, 0.5677], n: 46, status: "estimable", table: "primary_contrasts.csv",
+    contrast: "positive_yaw_cut_gap_change", estimate: 0.3143, interval: [0.0607, 0.5677], n: 46, status: "estimable", table: "primary_contrasts.csv", strength: "strong",
   });
   assert.equal(yaw.findings[0].status, "robust");
   assert.equal(yaw.claim, "Moving the yaw cut widens the gap.");
@@ -67,8 +67,10 @@ test("every verified run of the cycle is catalogued, with the contrasts its head
     "cross_architecture_support_distance_curves", "paired_observation_cut_intervention",
   ]);
   const markdown = fs.readFileSync(built.md, "utf8");
-  assert.match(markdown, /## paired_observation_cut_intervention \(1 runs\)/);
-  assert.match(markdown, /positive_yaw_cut_gap_change: 0\.3143 \[0\.0607, 0\.5677\], n=46/);
+  assert.match(markdown, /## paired_observation_cut_intervention \(1 runs, 1 with a strong result\)/);
+  assert.match(markdown, /\[strong\] positive_yaw_cut_gap_change: 0\.3143 \[0\.0607, 0\.5677\], n=46/);
+  // The R6 shortlist comes first, one line per strong contrast.
+  assert.match(markdown, /## Strong results\n\n- followup-runner-1 \| paired_observation_cut_intervention \| positive_yaw_cut_gap_change/);
 });
 
 test("a refresh reuses entries whose result file is unchanged and reads new runs", () => {
@@ -87,4 +89,14 @@ test("a refresh reuses entries whose result file is unchanged and reads new runs
 
 test("csv cells keep quoted commas", () => {
   assert.deepEqual(csvCells('a,"b, c",d'), ["a", "b, c", "d"]);
+});
+
+// The writing guide's R6: only strong results that agree with the claim.
+test("a contrast is strong when estimable with an interval that excludes zero", () => {
+  const { contrastStrength } = require("../src/reporting/evidence_catalog");
+  assert.equal(contrastStrength({ estimate: 0.31, interval: [0.06, 0.57], status: "estimable" }), "strong");
+  assert.equal(contrastStrength({ estimate: -0.12, interval: [-0.2, -0.05] }), "strong");
+  assert.equal(contrastStrength({ estimate: 0.04, interval: [-0.22, 0.29] }), "weak");
+  assert.equal(contrastStrength({ estimate: 0.5, interval: null }), "unresolved");
+  assert.equal(contrastStrength({ estimate: 0.5, interval: [0.1, 0.9], status: "non_estimable" }), "unresolved");
 });
