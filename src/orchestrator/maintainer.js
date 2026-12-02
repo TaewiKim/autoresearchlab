@@ -2978,16 +2978,36 @@ function restartOrchestrator({ cwd, cycleId, runId, env = process.env }) {
   const args = mainFile && path.resolve(mainFile) !== path.resolve(cliPath)
     ? [...process.execArgv, mainFile]
     : [...process.execArgv, ...process.argv.slice(1)];
-  logEvent({ cwd, cycleId }, "maintainer_restart", { run_id: runId, depth: depth + 1, argv: args.map((arg) => clip(arg, 200)) });
-  const child = spawnSync(process.execPath, args, {
-    cwd,
-    stdio: "inherit",
-    env: { ...env, RESEARCHLAB_MAINTAINER_RESTART_DEPTH: String(depth + 1) },
-    windowsHide: true,
-  });
-  process.exit(child.status ?? 1);
+  // MEASURED ON cycle-a-20260919, 2026-12-02: every restart ran the
+  // next orchestrator under spawnSync and waited for it, so each source change
+  // left one more launcher (and its follow viewer) parked under the last -- five
+  // nested pairs after a day of fixes, and at the depth cap a source change could
+  // no longer restart the cycle at all. A restarted orchestrator now hands back
+  // to the outermost one, which starts the next in its place.
+  if (depth > 0) {
+    logEvent({ cwd, cycleId }, "maintainer_restart", { run_id: runId, depth, handed_back: true });
+    process.exit(RESTART_EXIT_CODE);
+  }
+  logEvent({ cwd, cycleId }, "maintainer_restart", { run_id: runId, depth: 1, argv: args.map((arg) => clip(arg, 200)) });
+  let runs = 0;
+  let status;
+  do {
+    runs += 1;
+    const child = spawnSync(process.execPath, args, {
+      cwd,
+      stdio: "inherit",
+      env: { ...env, RESEARCHLAB_MAINTAINER_RESTART_DEPTH: String(runs) },
+      windowsHide: true,
+    });
+    status = child.status ?? 1;
+  } while (status === RESTART_EXIT_CODE && runs < config.maxRuns);
+  process.exit(status === RESTART_EXIT_CODE ? 1 : status);
   return true;
 }
+
+// The exit code a restarted orchestrator uses to ask the outermost one to start
+// the next run (EX_TEMPFAIL).
+const RESTART_EXIT_CODE = 75;
 
 module.exports = {
   maintainAfterAbort,
