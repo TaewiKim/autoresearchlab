@@ -461,6 +461,7 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs =
 const MAX_PREVIOUS_VIOLATIONS = 60;
 
 const isMinor = (item) => String(item?.severity || "").toLowerCase() === "minor";
+const VERDICT_ALONE_RULE = "section 8.8";
 
 // Every finding of one review, figure findings included, with its severity.
 // A review written before severities existed marks nothing minor.
@@ -470,7 +471,7 @@ function reviewFindings(review) {
     const items = asArray(figure?.violations).map((item) => (typeof item === "object" && item ? item : { quote: String(item) }));
     for (const item of items) violations.push({ ...item, owner: "illustrator", where: figure?.figure_id || item?.where });
     if (String(figure?.verdict || "").toLowerCase() !== "yes" && !items.length) {
-      violations.push({ rule: "section 8.8", owner: "illustrator", where: figure?.figure_id, quote: `figures-only verdict "${figure?.verdict || "none"}"` });
+      violations.push({ rule: VERDICT_ALONE_RULE, owner: "illustrator", where: figure?.figure_id, quote: `figures-only verdict "${figure?.verdict || "none"}"` });
     }
   }
   return violations.concat(unnamedPresentationFindings(review, violations));
@@ -531,6 +532,19 @@ function unnamedPresentationFindings(review, named) {
 // hours each found 35 to 85 violations, two reviews of one render differed by
 // 21, and every review scored both guide items at 0: each reviewer re-read the
 // paper from scratch and named whatever it noticed, so no revision could pass.
+//
+// A figure's verdict alone ("section 8.8: figures-only verdict ...") is not
+// carried: reviewFindings states it again for a figure the review still does
+// not pass and names no reason for, and where the review names the reasons
+// they are the finding.
+// MEASURED ON cycle-a-20260919, 2026-12-03: Review 2431 gave Figure
+// 1 "partly" with no finding. Reviews 2434 and 2438 each named one (F4, then a
+// caption sentence, F9), and the verdict of 2431 went to the illustrator with
+// them as "[unfixed from the previous review] section 8.8 (1): figures-only
+// verdict "partly"". Illustrator 225, sent the caption sentence and that
+// line, drew panel 1c again from another design.
+const isVerdictAlone = (item) => item?.rule === VERDICT_ALONE_RULE && /^figures-only verdict /.test(String(item?.quote || ""));
+
 function outstandingFindings(found) {
   const open = reviewFindings(found.review).filter((item) => !isMinor(item));
   // A review with no prior_checks at all was not written under the checking
@@ -540,7 +554,7 @@ function outstandingFindings(found) {
   const checks = new Map(asArray(found.review.prior_checks).filter((check) => check?.id).map((check) => [String(check.id), check]));
   for (const previous of asArray(found.request?.previous_violations)) {
     const check = checks.get(String(previous.id));
-    if (String(check?.status || "").toLowerCase() === "fixed" || isMinor(check)) continue;
+    if (String(check?.status || "").toLowerCase() === "fixed" || isMinor(check) || isVerdictAlone(previous)) continue;
     open.push({ ...previous, carried: true });
   }
   return open;

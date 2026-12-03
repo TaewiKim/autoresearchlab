@@ -174,6 +174,34 @@ test("only blocking findings hold the paper: fixed and minor ones do not, unfixe
   assert.equal(assessment.review.previous_unfixed, 2);
 });
 
+test("a figure's bare verdict is not carried beside the finding that explains it", () => {
+  // MEASURED ON cycle-a-20260919, 2026-12-03: Review 2438 named one
+  // caption sentence in Figure 1, and the illustrator was also sent Review
+  // 2431's "[unfixed from the previous review] section 8.8 (1): figures-only
+  // verdict "partly"". Illustrator 225 redrew panel 1c from another design.
+  const { root, paper, paperPath } = lab();
+  const previous = [
+    { id: "P1", rule: "F9", owner: "illustrator", where: "1", quote: "covers both neighborhoods", fix: "name the interval" },
+    { id: "P2", rule: "section 8.8", owner: "illustrator", where: "1", quote: "figures-only verdict \"partly\"", fix: "" },
+    { id: "P3", rule: "section 8.8", owner: "illustrator", where: "2", quote: "figures-only verdict \"partly\"", fix: "" },
+  ];
+  review(root, "followup-gatekeeper-2438", renderedPaperHash(paper, paperPath), {
+    verdict: "fail",
+    violations: [],
+    figures: [
+      { figure_id: "1", verdict: "partly", violations: [{ rule: "F9", quote: "the caption sentence", fix: "split it", severity: "blocking" }] },
+      { figure_id: "2", verdict: "partly", violations: [] },
+    ],
+    prior_checks: [{ id: "P1", status: "fixed" }, { id: "P2", status: "unfixed", severity: "blocking" }, { id: "P3", status: "unfixed", severity: "blocking" }],
+  }, { request: { previous_violations: previous } });
+  const [, figures] = guideReviewAssessment({ root, cycleId: "c", paper, paperPath }).items;
+  assert.deepEqual(figures.reasons, [
+    // Figure 1: the reason the review names. Figure 2: the verdict, once, as this review gives it.
+    "F9 (1): the caption sentence -- fix: split it",
+    "section 8.8 (2): figures-only verdict \"partly\"",
+  ]);
+});
+
 test("a review with only minor findings and every previous finding fixed passes", () => {
   const { root, paper, paperPath } = lab();
   review(root, "followup-gatekeeper-2391", renderedPaperHash(paper, paperPath), {
