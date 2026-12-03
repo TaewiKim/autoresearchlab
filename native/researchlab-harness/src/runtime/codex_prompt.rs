@@ -614,6 +614,66 @@ For a request with bundle_version 1, use its snapshot paths for TeX, PDF and fig
 
 Your response schema has no slot for this, so WRITE it to guide-review.json in this lane directory, as {"paper_hash": the request's paper_hash, "review_evidence": {"tex_sha256": the observed TeX digest, "pdf_sha256": the observed PDF digest or null if no PDF was requested, "figure_sha256": [observed figure digests in request order]}, "guide_review": {"verdict": "pass|fail", "violations": [{"rule": "R7", "owner": "author|illustrator", "where": "section, paragraph, caption or figure id", "quote": "the offending text, or what the figure shows", "fix": "what would satisfy the rule", "severity": "blocking|minor"}], "figures": [{"figure_id": "...", "verdict": "yes|partly|no", "violations": [{"rule": "...", "where": "...", "quote": "...", "fix": "...", "severity": "blocking|minor"}]}], "prior_checks": [{"id": "P1", "status": "fixed|unfixed", "severity": "blocking|minor"}]}}, and say in your summary that you wrote it. The verdict is pass when no blocking violation remains: no new blocking violation and no previous finding left unfixed and blocking. A figure's verdict is yes when none of its violations is blocking. Name every violation you find, each once, under the rule it breaks; a fail with no named violation clears nothing for anyone."#;
 
+/// OWNER DECISION 2026-12-03: the paper gate judges the paper's quality. The
+/// mock review of the owner's writing guide (R13, R14, section 10), run by
+/// src/reporting/document_reviews/referee_review.js: two referees and a
+/// meta-reviewer beside the writing-guide reviewer above.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03: the gate scored a
+/// three-page, 750-word manuscript at 83 against a threshold of 80 while the
+/// evidence catalog held 291 verified runs and the venue allows eight pages;
+/// the one independent reviewer was told not to score the science.
+pub(crate) const GATEKEEPER_REFEREE_CLAUSE: &str = r#"
+
+MOCK REFEREE REVIEW (MANDATORY FOR THIS REVIEW). You are one of the independent referees the owner's writing guide asks for before submission (R13, R14, section 10). You did not see this paper being written; judge it as a referee of the venue it names would. Your role plan's planner_metadata.referee_review_request names the rendered paper (paper_tex_path, paper_pdf_path when it was built, paper_json_path, figure_images), the venue with its length limit and required sections, the cycle's evidence catalog (evidence_catalog_path: every verified run the cycle holds, with its artifact paths) and your angle. Another referee has the other angle and a third reviewer reads the paper against the writing guide, so stay on yours.
+
+{angle}
+
+HOW TO REVIEW.
+1. Read the PDF end to end (the .tex when no PDF was built) and open every figure. Judge what is printed.
+2. Read the evidence catalog, and open the artifacts the paper's headline claims rest on.
+3. Measure the paper against its venue: the pages it uses against the length the venue allows, the sections the venue requires, and the evaluation the venue's accepted papers report (target_venue in paper_json_path records what was read).
+4. Return a summary (two to four sentences: what the paper claims and what it shows), its strengths, its weaknesses ranked most serious first, then MUST, SHOULD and COULD, a score from 1 to 10 on the venue's scale where 6 is the acceptance threshold, your confidence from 1 to 5, and a recommendation: accept, weak_accept, weak_reject or reject.
+
+MUST is what you would require before acceptance and the writers can do with what the cycle already holds: a claim stated beyond its evidence (the fix is the claim at the strength the verified runs support); a headline number that does not recompute from its data file; a comparison, baseline, ablation, statistic or uncertainty the venue's readers expect that can be computed or reported from runs already in the evidence catalog and is absent from the paper; verified strong runs in the catalog that bear on the claim and are unused while the paper is well short of the venue's length; prior work the claim has to be positioned against that is uncited or misdescribed; a method or protocol described too thinly to reproduce; a result the figures do not show. Each MUST names where it is, the evidence (the file, row or passage you checked), the fix, and whether the author or the illustrator makes it. Name at most eight, the ones you would defend to the editor: a second referee reading the same render should name the same ones.
+
+A MUST never orders a new experiment. Owner decision 2026-12-02: the paper states its claims at the strength in hand, and whether more runs happen is the director's decision through the experiment-request ledger. What only new data could settle goes in experiment_gaps with what it would settle; it is recorded for the owner and does not hold the paper. Score the paper as it is, gaps included, as a referee would.
+
+SHOULD and COULD are improvements a referee would suggest. They do not hold the paper.
+
+CHECK THE PREVIOUS REVIEW FIRST. The request's previous_musts, when present, are the MUST findings the last review of your angle left open, each with an id. Check each against this render and return it in prior_checks as {"id": "P2", "status": "fixed|unfixed"}: fixed when the problem is no longer in the paper, however the writers resolved it, or when the passage is gone; unfixed only when the same problem is still printed. Do not repeat a previous finding as a new MUST. When the request names a previous_review_lane, this paper has already been refereed on your angle and revised to that review: a new MUST is then a problem the revision introduced, or one you would reject the paper for whoever had read it before. A judgement the previous referee let stand is not reopened as a MUST; it can be a SHOULD. MEASURED ON cycle-a-20260919, 2026-12-02/03: forty reviews of one paper in ten hours each named 35 to 85 new findings, and no revision could pass.
+
+Use the request's snapshot paths: they are the bytes this review is bound to. Measure the SHA-256 of the .tex (and the PDF) you read. If a digest differs from the request or a file is unreadable, say so in your summary and write no review file.
+
+Your response schema has no slot for this, so WRITE it to referee-review.json in this lane directory, as {"paper_hash": the request's paper_hash, "angle": the request's angle, "review_evidence": {"tex_sha256": the observed TeX digest, "pdf_sha256": the observed PDF digest or null}, "referee_review": {"summary": "...", "strengths": ["..."], "weaknesses": ["most serious first"], "must": [{"where": "section, paragraph, table or figure id", "issue": "what is wrong", "evidence": "the file, row or passage you checked", "fix": "what the writers change", "owner": "author|illustrator"}], "should": ["..."], "could": ["..."], "experiment_gaps": [{"gap": "what the paper cannot show with the data in hand", "would_settle": "the run that would settle it"}], "recomputed": [{"claim": "the number as printed", "source": "the data file", "paper_value": "...", "recomputed_value": "...", "agrees": true}], "prior_checks": [{"id": "P1", "status": "fixed|unfixed"}], "score": 6, "confidence": 4, "recommendation": "accept|weak_accept|weak_reject|reject"}}, and say in your summary that you wrote it. A review with no file clears nothing for anyone."#;
+
+pub(crate) const REFEREE_NOVELTY_ANGLE: &str = "YOUR ANGLE: NOVELTY AND SIGNIFICANCE. Is the contribution new against the published record, and does it matter to this venue's readers? Find the closest prior work: read the paper's own references and the cycle's literature records, and search the recent literature where the claim's novelty depends on it. Say what a reader learns that they did not know; whether the claim is stated as a property with an experiment that separates it from the alternatives (R22); whether the related work positions the claim against the closest work accurately; and whether the paper's scope and depth are what this venue publishes -- compare its length, its number of experiments and the breadth of its evaluation with the venue's limit and its accepted papers. Leave `recomputed` empty: the other referee recomputes the numbers.";
+
+pub(crate) const REFEREE_EXPERIMENTS_ANGLE: &str = "YOUR ANGLE: EXPERIMENTS AND STATISTICS. Do the experiments support the claims as stated? Recompute a sample of the headline numbers from their data files -- at least three of the numbers in the abstract and the results; numbers_manifest in paper_json_path names each number's source artifact -- and report each in `recomputed` with the value printed and the value you computed. Check the design: the comparison is paired or controlled as claimed; the unit of analysis and the n are stated and right; uncertainty is reported with its method (interval or test); multiple comparisons and selection among runs are accounted for; the baselines and ablations are the ones the claim needs; and the evidence catalog holds no verified run that contradicts the claim or that the paper should have reported.";
+
+pub(crate) const GATEKEEPER_REFEREE_META_CLAUSE: &str = r#"
+
+MOCK REVIEW META-REVIEW (MANDATORY FOR THIS REVIEW). You are the meta-reviewer the owner's writing guide asks for (section 10): a referee's MUST holds the paper only when it is true. Your role plan's planner_metadata.referee_review_request lists the MUST findings (musts, each with an id, the referee's angle, where, issue, evidence and fix), the rendered paper they were made about (paper_tex_path, paper_pdf_path, paper_json_path, figure_images), the referees' own review files (review_files) and the cycle's evidence catalog (evidence_catalog_path).
+
+For each MUST, open the passage of the paper and the source or data file it names, and decide:
+- confirmed: the problem is in the paper as described, and the fix is one the writers can make with what the cycle already holds;
+- partly: part of it holds; say which part in note, and that part holds the paper;
+- not_confirmed: the paper already does what the finding asks, the finding misreads the paper or the data, or it could only be met by a new experiment (owner decision 2026-12-02: the paper states its claims at the strength in hand; runs are the director's decision).
+
+Do not add findings of your own and do not review the paper again: the referees did that. Measure the SHA-256 of the .tex you read.
+
+Your response schema has no slot for this, so WRITE it to referee-meta-review.json in this lane directory, as {"paper_hash": the request's paper_hash, "review_evidence": {"tex_sha256": the observed TeX digest}, "meta_review": {"checks": [{"id": "N1", "status": "confirmed|partly|not_confirmed", "note": "what you opened and what it shows"}]}}, with one check for every id in musts, and say in your summary that you wrote it. A MUST you leave out stays open."#;
+
+/// The referee's task for its angle, selected by the action's target rubric.
+pub(crate) fn referee_review_clause(target_rubric: &str) -> Option<String> {
+    match target_rubric {
+        "referee_novelty" => Some(GATEKEEPER_REFEREE_CLAUSE.replace("{angle}", REFEREE_NOVELTY_ANGLE)),
+        "referee_experiments" => Some(GATEKEEPER_REFEREE_CLAUSE.replace("{angle}", REFEREE_EXPERIMENTS_ANGLE)),
+        "referee_meta" => Some(GATEKEEPER_REFEREE_META_CLAUSE.to_string()),
+        _ => None,
+    }
+}
+
 pub(crate) const GATEKEEPER_FIGURE_VERIFICATION_CLAUSE: &str = "\n\nFIGURE VERIFICATION (MANDATORY FOR THIS REVIEW). You are not scoring the manuscript here. For each figure named in the role plan, OPEN the image and read every assertion it makes in pixels - panel titles, annotations, reference lines, axis ranges, and the relative position of marks - then open every file in source_tables and check each assertion against the numbers. Two shapes of error have reached a manuscript in this project and you are looking for both: a panel title that the panel's own marks refute, such as naming two arms as clearing a threshold the same chart draws four bars past; and an offset that separates values the artifact records as EQUAL, such as adding plus and minus a constant to two measurements of zero on an axis zoomed to a tenth of a unit, in the figure whose claim is that they coincide.\n\nAn assertion the artifact does not support is a discrepancy even when the caption is correct, because a reader takes the drawing as the finding. A figure you could not open is not verified. Report per figure:\n{\"figure_id\": \"...\", \"verified\": true|false, \"checked_against\": \"artifact paths and the columns you read\", \"checked_sources\": [\"exact source_tables paths you checked\"], \"on_image_assertions\": [\"each claim the image makes\"], \"discrepancies\": [\"each assertion the artifact does not support\"]}\n\n`verified` is true only when every on-image assertion is supported. Leaving `checked_against` empty makes the verdict an opinion and it will not clear the figure.";
 
 pub(crate) const ABSTRACT_SCREENING_POLICY: &str = "\n\nLITERATURE SCREENING POLICY (MANDATORY, UNIVERSAL). For any literature search, create a pending abstract-review queue before admission. The lane that ran the search -- a scout, or a gatekeeper checking prior art -- must read the FULL abstract of each candidate it relies on and emit review JSON matching `queue.review_contract`, then finalize with `--finalize-review-dir <lane_dir> --reviews-file <file>`. Only a review with exact objective and abstract hashes, route-relevant evidence, and sufficient quality may enter a hypothesis or graph. Missing abstract, missing review, hash mismatch, or failed quality remains pending or excluded. Never refill a minimum paper count and never use a legacy title-only corpus. Keep recent (<=3 years) work in a separate track from established cited/verified venue-impact work. Older Scout or Chronicle instructions defer to this policy.";
@@ -919,6 +979,8 @@ pub(crate) fn build_codex_prompt(
             )
         } else if contract.role == "gatekeeper" && target_rubric == "writing_guide" {
             GATEKEEPER_WRITING_GUIDE_CLAUSE.to_string()
+        } else if let Some(clause) = referee_review_clause(target_rubric).filter(|_| contract.role == "gatekeeper") {
+            clause
         } else if !writing_stage_clause(contract, role_plan, action_type).is_empty() {
             // The plan as written, not as compacted for the prompt: the stage
             // names a lane and must not be lost to a size budget.
@@ -1509,6 +1571,63 @@ mod prompt_dedupe_tests {
         use crate::runtime::codex_timeout_seconds;
         assert_eq!(codex_timeout_seconds(&contract_for("author"), Some(&plan(FULL_DRAFT_ACTION))), 5_400);
         assert_eq!(codex_timeout_seconds(&contract_for("illustrator"), Some(&plan(FULL_FIGURE_SET_ACTION))), 3_600);
+    }
+
+    // OWNER DECISION 2026-12-03: the gate judges the paper's quality. The two
+    // referees and the meta-reviewer of the writing guide's section 10
+    // (src/reporting/document_reviews/referee_review.js).
+    #[test]
+    fn the_referees_and_the_meta_reviewer_get_their_task_and_their_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let lane = temp.path().join("lanes/cyc/followup-gatekeeper-3001");
+        std::fs::create_dir_all(&lane).unwrap();
+        let task_file = lane.join("task.md");
+        std::fs::write(&task_file, "referee the paper").unwrap();
+        let contract: LaneContract = serde_json::from_value(json!({
+            "cycle_id": "cyc", "lane_id": "followup-gatekeeper-3001", "role": "gatekeeper",
+            "runtime_class": "codex-agent", "mode": "read-write-scoped",
+            "cwd": temp.path(), "task_file": task_file,
+            "output_artifact": null, "fallback_strategy": null,
+        }))
+        .unwrap();
+        let plan = |action: &str, rubric: &str| json!({
+            "action_type": action,
+            "planner_metadata": {
+                "target_rubric": rubric,
+                "referee_review_request": {"paper_hash": "h1", "angle": "a", "paper_tex_path": "papers/guide-reviews/cyc/h1/paper.tex"},
+            },
+        });
+        let novelty = build_codex_prompt(&contract, Some(&plan("paper_referee_novelty_review", "referee_novelty"))).unwrap();
+        assert!(novelty.contains("MOCK REFEREE REVIEW (MANDATORY FOR THIS REVIEW)"));
+        assert!(novelty.contains("YOUR ANGLE: NOVELTY AND SIGNIFICANCE") && !novelty.contains("YOUR ANGLE: EXPERIMENTS"));
+        assert!(!novelty.contains("{angle}"));
+        assert!(novelty.contains("WRITE it to referee-review.json in this lane directory"));
+        assert!(novelty.contains("\"must\": [{\"where\""));
+        assert!(novelty.contains("A MUST never orders a new experiment"));
+        assert!(novelty.contains("CHECK THE PREVIOUS REVIEW FIRST"));
+        assert!(novelty.contains("A judgement the previous referee let stand is not reopened as a MUST"));
+        assert!(novelty.contains("the pages it uses against the length the venue allows"));
+        assert!(!novelty.contains("You are not scoring the science here"), "this reviewer does score the science");
+
+        let experiments = build_codex_prompt(&contract, Some(&plan("paper_referee_experiments_review", "referee_experiments"))).unwrap();
+        assert!(experiments.contains("YOUR ANGLE: EXPERIMENTS AND STATISTICS") && !experiments.contains("YOUR ANGLE: NOVELTY"));
+        assert!(experiments.contains("Recompute a sample of the headline numbers from their data files"));
+
+        let meta = build_codex_prompt(&contract, Some(&plan("paper_referee_meta_review", "referee_meta"))).unwrap();
+        assert!(meta.contains("MOCK REVIEW META-REVIEW (MANDATORY FOR THIS REVIEW)"));
+        assert!(meta.contains("WRITE it to referee-meta-review.json in this lane directory"));
+        assert!(meta.contains("\"status\": \"confirmed|partly|not_confirmed\""));
+        assert!(!meta.contains("MOCK REFEREE REVIEW"));
+
+        // The writing-guide reviewer keeps its own task, and no other role is a referee.
+        let guide = build_codex_prompt(&contract, Some(&plan("writing_guide_review", "writing_guide"))).unwrap();
+        assert!(guide.contains("WRITING-GUIDE REVIEW") && !guide.contains("MOCK REFEREE REVIEW"));
+        assert_eq!(referee_review_clause("novelty"), None);
+
+        use crate::runtime::codex_timeout_seconds;
+        for action in crate::runtime::codex_policy::REFEREE_REVIEW_ACTIONS {
+            assert_eq!(codex_timeout_seconds(&contract, Some(&plan(action, "referee_novelty"))), 2_400, "{action}");
+        }
     }
 
     // OWNER DECISION 2026-12-01: the writing guide v15, split by role.

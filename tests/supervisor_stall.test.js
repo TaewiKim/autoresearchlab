@@ -44,6 +44,7 @@ const { maybeRunMaintainer, __private } = require("../src/orchestrator/maintaine
 const { buildGateReview } = require("../src/reporting/gate_review");
 const { buildPaperReview, buildReportReview } = require("../src/reporting/document_reviews");
 const { pastWritingStages } = require("./helpers/writing_stage");
+const { refereesAccept } = require("./helpers/referee_reviews");
 const { applyAuthoredDocument, collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { buildSubmissionPackage, citedArtifacts } = require("../src/reporting/submission_package");
 const { applyDirectorExperimentDecisions, recordExperimentRequests } = require("../src/reporting/experiment_requests");
@@ -814,9 +815,25 @@ require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " 
     }] });
   }
   writeVerdict(2307, request, evidence, []);
+  // OWNER DECISION 2026-12-03: the writing guide passing leaves the paper's
+  // science to its referees, who read the same render; it stays held for them.
+  const refereed = review();
+  assert.equal(refereed.paper_gate_passed, false);
+  assert.equal(refereed.writing_guide_review_pending, true);
+  assert.ok(refereed.paper_blockers.some((reason) => /no independent referee review/.test(reason)), JSON.stringify(refereed.paper_blockers));
+  assert.deepEqual(refereed.recommended_followup_actions.filter(({ preferred_role }) => preferred_role === "gatekeeper").map(({ type }) => type),
+    ["paper_referee_novelty_review", "paper_referee_experiments_review"]);
+  assert.equal(refereed.recommended_followup_actions[0].referee_review_request.paper_tex_path, request.paper_tex_path);
+  assert.equal(build().paper_path, first.paper_path);
+  assert.equal(digest(first.paper_tex_path), evidence.tex_sha256, "nor can it overwrite the render its referees are reading");
+  refereesAccept(root, CYCLE, request);
   build(); // The production refresh builds first, then consumes the review.
   const passed = review();
   assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
+  assert.equal(passed.decision_reason,
+    "high-impact manuscript gate passed; referees: novelty and significance 7/10 accept; experiments and statistics 7/10 accept",
+    "a pass reports what the referees would decide");
+  assert.equal(passed.referee_review.mean_score, 7);
   const advanced = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
   assert.equal(advanced.current_milestone, "document_complete");
   assert.equal(churn(advanced), undefined);
@@ -829,6 +846,11 @@ require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " 
   const nextRequest = next.writing_guide_review_request;
   writeVerdict(2308, nextRequest, { ...evidence, tex_sha256: digest(nextRequest.paper_tex_path),
     pdf_sha256: digest(nextRequest.paper_pdf_path) }, [{ rule: "R1", owner: "author", quote: "Title needs the comparison" }]);
+  // One reviewer's findings wait for the others': each writer gets one lane per render.
+  const reviewing = review();
+  assert.equal(reviewing.writing_rounds.round, "reviews_in_progress");
+  assert.ok(!reviewing.recommended_followup_actions.some(({ preferred_role }) => preferred_role === "author" || preferred_role === "illustrator"));
+  refereesAccept(root, CYCLE, nextRequest, 9710);
   const rejected = review();
   assert.equal(rejected.paper_gate_passed, false);
   assert.ok(rejected.recommended_followup_actions.some(({ target_rubric }) => target_rubric === "writing_guide_text"));
@@ -988,6 +1010,8 @@ test("completed document drafts leave submitted work available for the paper gat
     guide_review: { verdict: "pass", violations: [],
       figures: request.figure_images.map(({ id }) => ({ figure_id: id, verdict: "yes" })) },
   });
+  assert.equal(review().paper_gate_passed, false, "the writing guide passing still leaves the paper's referees");
+  refereesAccept(root, CYCLE, request);
   const passed = review();
   assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
   const advanced = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
@@ -1160,6 +1184,8 @@ test("submitted manuscript repairs survive body edits and reach the independent 
   }
   assert.equal(review().paper_gate_passed, false, "the current render still needs its own verdict");
   verdict(lane("followup-gatekeeper-2353", type, now), pending.writing_guide_review_request, []);
+  assert.equal(review().paper_gate_passed, false, "the writing guide passing still leaves the paper's referees");
+  refereesAccept(root, CYCLE, pending.writing_guide_review_request);
   const passed = review();
   assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
   const advanced = recordProgress({ cwd, cycleId: CYCLE, now }).progress;

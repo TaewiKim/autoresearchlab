@@ -1,0 +1,280 @@
+"use strict";
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const path = require("path");
+const os = require("os");
+const fs = require("fs");
+
+const {
+  ANGLES, META_ACTION, paperReviewState, refereeReviewAssessment, refereeStanding,
+} = require("../src/reporting/document_reviews/referee_review");
+const { paceWritingActions } = require("../src/reporting/document_reviews/writing_rounds");
+const { pastWritingStages } = require("./helpers/writing_stage");
+
+// OWNER DECISION 2026-12-03: the gate must judge the paper's quality.
+// MEASURED ON cycle-a-20260919, 2026-12-03: a three-page, 750-word
+// manuscript scored 83 against a threshold of 80 with 291 verified runs unused;
+// the one independent reviewer was told not to score the science. The owner's
+// writing guide (section 10) asks for a novelty referee, an experiments referee
+// and a meta-reviewer of their MUST findings; these tests are that review.
+const T0 = Date.parse("2026-12-03T10:00:00Z");
+const MIN = 60_000;
+const [NOVELTY, EXPERIMENTS] = ANGLES;
+
+function lab({ guide = true } = {}) {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), "referee-review-"));
+  const root = path.join(project, ".research-lab");
+  fs.mkdirSync(path.join(root, "state"), { recursive: true });
+  fs.writeFileSync(path.join(root, "state", "cyc-lab-director-hypothesis.json"), JSON.stringify({ statement: "the lead" }));
+  fs.writeFileSync(path.join(root, "state", "cyc-evidence-catalog.md"), "# catalog");
+  if (guide) {
+    fs.mkdirSync(path.join(project, "docs", "writing-guide"), { recursive: true });
+    fs.writeFileSync(path.join(project, "docs", "writing-guide", "how_to_write_a_paper_v15.md"), "# guide");
+  }
+  const paper = {
+    title: "t",
+    target_venue: { name: "RSS 2027", format: { length_limit: "eight pages excluding references", section_structure: "free" } },
+  };
+  const render = (hash) => ({
+    request_id: "writing_guide_compliance", bundle_version: 1, paper_hash: hash, tex_sha256: `tex-${hash}`, pdf_sha256: `pdf-${hash}`,
+    paper_json_path: `/bundle/${hash}/paper.json`, paper_tex_path: `/bundle/${hash}/paper.tex`,
+    paper_pdf_path: `/bundle/${hash}/paper.pdf`, figure_images: [],
+  });
+  // A gatekeeper lane as the dispatcher and the reviewer leave it: the request
+  // in the plan's planner_metadata, the review in a file in the lane.
+  const lane = (name, { action, request, at, minutes = 10, review = null, file = null, status = "completed", plan = true }) => {
+    const dir = path.join(root, "lanes", "cyc", name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "lane-contract.json"), "{}");
+    fs.utimesSync(path.join(dir, "lane-contract.json"), new Date(at), new Date(at));
+    if (plan) {
+      fs.writeFileSync(path.join(dir, "role-plan.json"), JSON.stringify({ action_type: action, planner_metadata: { referee_review_request: request } }));
+    }
+    if (!status) return dir;
+    fs.writeFileSync(path.join(dir, "final-status.json"), JSON.stringify({ status }));
+    fs.writeFileSync(path.join(dir, "result.json"), "{}");
+    fs.utimesSync(path.join(dir, "result.json"), new Date(at + minutes * MIN), new Date(at + minutes * MIN));
+    const meta = action === META_ACTION;
+    const body = file || (review && {
+      paper_hash: request.paper_hash, review_evidence: { tex_sha256: request.tex_sha256 },
+      [meta ? "meta_review" : "referee_review"]: review,
+    });
+    if (body) fs.writeFileSync(path.join(dir, meta ? "referee-meta-review.json" : "referee-review.json"), JSON.stringify(body));
+    return dir;
+  };
+  const assess = (hash, extra = {}) => refereeReviewAssessment({ root, cycleId: "cyc", paper, guideRequest: render(hash), ...extra });
+  // Run the dispatcher's part: open a lane for an action the assessment asked for.
+  const answer = (name, action, at, review, extra = {}) => lane(name, { action: action.type, request: action.referee_review_request, at, review, ...extra });
+  return { project, root, paper, render, lane, assess, answer };
+}
+
+const must = (issue, extra = {}) => ({ where: "Results", issue, evidence: "runs.csv row 3", fix: "state it at the measured strength", owner: "author", ...extra });
+const review = (extra = {}) => ({
+  summary: "s", strengths: ["a"], weaknesses: ["w"], must: [], should: ["x"], could: [], score: 6, confidence: 4,
+  recommendation: "weak_accept", ...extra,
+});
+
+test("without the owner's guide, or a render published as a snapshot, there is no referee review", () => {
+  const off = lab({ guide: false });
+  assert.equal(off.assess("h1").active, false);
+  const on = lab();
+  const legacy = refereeReviewAssessment({ root: on.root, cycleId: "cyc", paper: on.paper, guideRequest: { paper_hash: "h1" } });
+  assert.deepEqual([legacy.active, legacy.actions.length, legacy.pending_blocker], [false, 0, null]);
+  assert.equal(refereeReviewAssessment({ root: on.root, cycleId: "cyc", paper: on.paper, guideRequest: null }).active, false);
+});
+
+test("a render nobody has refereed asks for both referees and holds the gate", () => {
+  const { assess } = lab();
+  const first = assess("h1");
+  assert.deepEqual(first.actions.map((action) => [action.type, action.preferred_role, action.target_rubric, action.required_for_gate]), [
+    ["paper_referee_novelty_review", "gatekeeper", "referee_novelty", true],
+    ["paper_referee_experiments_review", "gatekeeper", "referee_experiments", true],
+  ]);
+  assert.match(first.pending_blocker, /no independent referee review \(novelty and significance; experiments and statistics\).*h1/);
+  assert.deepEqual(first.items, [], "pending scores nothing of its own");
+  assert.equal(first.current_reviews, 0);
+  const request = first.actions[1].referee_review_request;
+  assert.equal(request.angle, "experiments_statistics");
+  assert.equal(request.paper_hash, "h1");
+  assert.equal(request.venue.length_limit, "eight pages excluding references", "the referee is told what the venue allows");
+  assert.match(request.evidence_catalog_path, /cyc-evidence-catalog\.md$/, "and where the whole verified record is");
+  assert.equal(request.previous_musts, undefined);
+  assert.match(first.actions[0].description, /render h1/, "each render's request is its own task for the dispatcher");
+});
+
+test("the referees' MUST findings go to a meta-reviewer before they hold the paper", () => {
+  const { assess, answer } = lab();
+  const asked = assess("h1").actions;
+  answer("followup-gatekeeper-3001", asked[0], T0, review({ must: [must("the related work omits the closest paper")] }));
+  const half = assess("h1");
+  assert.deepEqual(half.actions.map((action) => action.type), ["paper_referee_experiments_review"], "only the missing referee is asked for");
+  assert.equal(half.current_reviews, 1);
+  assert.deepEqual(half.items.map((item) => item.reasons.length), [0, 0], "one referee's unchecked findings reach no writer");
+
+  answer("followup-gatekeeper-3002", asked[1], T0 + 5 * MIN, review({
+    score: 4, recommendation: "weak_reject",
+    must: [must("the abstract's 0.42 gap recomputes to 0.24"), must("panel b has no axis scale", { owner: "illustrator", where: "Figure 2b" })],
+    recomputed: [{ claim: "0.42", agrees: false }], experiment_gaps: [{ gap: "one robot only", would_settle: "a second platform" }],
+  }));
+  const both = assess("h1");
+  assert.deepEqual(both.actions.map((action) => action.type), ["paper_referee_meta_review"]);
+  assert.match(both.pending_blocker, /3 MUST finding\(s\).*await the meta-reviewer/);
+  const metaRequest = both.actions[0].referee_review_request;
+  assert.deepEqual(metaRequest.musts.map((item) => [item.id, item.angle, item.owner]), [
+    ["N1", "novelty_significance", "author"], ["E1", "experiments_statistics", "author"], ["E2", "experiments_statistics", "illustrator"],
+  ]);
+  assert.equal(metaRequest.review_files.length, 2);
+  assert.match(metaRequest.review_files[0], /followup-gatekeeper-3001[\\/]referee-review\.json$/);
+  assert.deepEqual(both.items.map((item) => item.reasons.length), [0, 0], "nothing holds the paper on an unchecked MUST");
+
+  answer("followup-gatekeeper-3003", both.actions[0], T0 + 20 * MIN, { checks: [
+    { id: "N1", status: "not_confirmed", note: "reference 7 is that paper" },
+    { id: "E1", status: "confirmed", note: "runs.csv gives 0.24" },
+    { id: "E2", status: "partly", note: "the scale is missing on the right panel only" },
+  ] });
+  const done = assess("h1");
+  assert.equal(done.pending_blocker, null);
+  assert.deepEqual(done.actions, []);
+  const [text, figures] = done.items;
+  assert.deepEqual([text.name, text.blocking, text.score], ["referee_review_text", true, 90]);
+  assert.equal(text.reasons.length, 1, "the finding the meta-reviewer rejected is gone");
+  assert.match(text.reasons[0], /referee \(experiments and statistics\) MUST \(Results\): the abstract's 0\.42 gap.*evidence: runs\.csv row 3.*fix:/);
+  assert.deepEqual([figures.name, figures.blocking], ["referee_review_figures", true]);
+  assert.match(figures.reasons[0], /Figure 2b.*the meta-reviewer confirmed this in part: the scale is missing on the right panel only/);
+  assert.equal(done.round_anchor_ms, T0 + 30 * MIN, "the round opens when the last review of the render is in");
+  assert.deepEqual(done.review.meta_review, { lane_id: "followup-gatekeeper-3003", checked: 3, confirmed: 1, partly: 1, not_confirmed: 1, unchecked: 0 });
+  // The referees' own verdicts are reported as given.
+  assert.deepEqual(done.review.referees.map((referee) => [referee.angle, referee.score, referee.recommendation, referee.must_open]), [
+    ["novelty_significance", 6, "weak_accept", 0], ["experiments_statistics", 4, "weak_reject", 2],
+  ]);
+  assert.equal(done.review.mean_score, 5);
+  assert.equal(done.review.referees[1].recomputed_disagreeing, 1);
+  assert.deepEqual(done.review.referees[1].experiment_gaps, ["one robot only"]);
+});
+
+test("a MUST the meta-reviewer did not check stays open, and referees with no MUST need no meta-review", () => {
+  const unchecked = lab();
+  const asked = unchecked.assess("h1").actions;
+  unchecked.answer("followup-gatekeeper-3001", asked[0], T0, review({ must: [must("a"), must("b")] }));
+  unchecked.answer("followup-gatekeeper-3002", asked[1], T0, review());
+  unchecked.answer("followup-gatekeeper-3003", unchecked.assess("h1").actions[0], T0 + 20 * MIN, { checks: [{ id: "N1", status: "Not Confirmed" }] });
+  const left = unchecked.assess("h1");
+  assert.equal(left.items[0].reasons.length, 1);
+  assert.match(left.items[0].reasons[0], /: b --/);
+  assert.equal(left.review.meta_review.unchecked, 1);
+
+  const clean = lab();
+  const first = clean.assess("h1").actions;
+  clean.answer("followup-gatekeeper-3001", first[0], T0, review({ score: 7, recommendation: "accept" }));
+  clean.answer("followup-gatekeeper-3002", first[1], T0, review({ score: 5, recommendation: "weak_reject", experiment_gaps: [{ gap: "g" }] }));
+  const passed = clean.assess("h1");
+  assert.deepEqual([passed.pending_blocker, passed.actions.length], [null, 0]);
+  assert.deepEqual(passed.items.map((item) => [item.score, item.blocking]), [[100, false], [100, false]]);
+  assert.equal(
+    refereeStanding(passed.review),
+    "referees: novelty and significance 7/10 accept; experiments and statistics 5/10 weak_reject, 1 gap(s) only new data would settle",
+    "a pass says no fixable MUST is left, and what the referees would decide is said beside it",
+  );
+});
+
+test("the next render's referee checks what the last one left open and adds only what is new", () => {
+  const { assess, answer } = lab();
+  const asked = assess("h1").actions;
+  answer("followup-gatekeeper-3001", asked[0], T0, review());
+  answer("followup-gatekeeper-3002", asked[1], T0, review({ must: [must("claim A outruns its runs"), must("no interval on the gap"), must("dropped by the meta-reviewer")] }));
+  answer("followup-gatekeeper-3003", assess("h1").actions[0], T0 + 20 * MIN, { checks: [
+    { id: "E1", status: "confirmed" }, { id: "E2", status: "confirmed" }, { id: "E3", status: "not_confirmed" },
+  ] });
+
+  // The writers revised: a new render, not yet refereed.
+  const next = assess("h2");
+  assert.match(next.pending_blocker, /h2/);
+  assert.equal(next.current_reviews, 0);
+  assert.equal(next.items[0].reasons.length, 2, "the last review's open findings are carried to the writers meanwhile");
+  assert.match(next.items[0].reasons[0], /^\[referee review of an earlier render, followup-gatekeeper-3002\] referee/);
+  const [novelty, experiments] = next.actions.map((action) => action.referee_review_request);
+  assert.deepEqual(novelty.previous_musts, [], "the novelty referee left nothing open");
+  assert.equal(experiments.previous_review_lane, "followup-gatekeeper-3002");
+  assert.deepEqual(experiments.previous_musts.map((item) => [item.id, item.issue]), [["P1", "claim A outruns its runs"], ["P2", "no interval on the gap"]]);
+
+  answer("followup-gatekeeper-3004", next.actions[0], T0 + 60 * MIN, review());
+  answer("followup-gatekeeper-3005", next.actions[1], T0 + 60 * MIN, review({ prior_checks: [{ id: "P1", status: "fixed" }, { id: "P2", status: "unfixed" }] }));
+  const second = assess("h2");
+  assert.deepEqual([second.pending_blocker, second.actions.length], [null, 0], "no new MUST, so nothing for a meta-reviewer to check");
+  assert.equal(second.items[0].reasons.length, 1);
+  assert.match(second.items[0].reasons[0], /^\[unfixed from the previous review\] referee \(experiments and statistics\) MUST \(Results\): no interval on the gap/);
+  assert.equal(second.review.referees[1].previous_unfixed, 1);
+
+  // A third render: the unfixed finding is handed on again, and a previous
+  // finding the referee did not check stays open.
+  const third = assess("h3");
+  assert.deepEqual(third.actions[1].referee_review_request.previous_musts.map((item) => item.issue), ["no interval on the gap"]);
+  answer("followup-gatekeeper-3006", third.actions[0], T0 + 120 * MIN, review());
+  answer("followup-gatekeeper-3007", third.actions[1], T0 + 120 * MIN, review());
+  assert.equal(assess("h3").items[0].reasons.length, 1);
+});
+
+test("a review is bound to the render it was asked about, and the first review of a render stands", () => {
+  const { assess, answer, lane, render } = lab();
+  const asked = assess("h1").actions;
+  const request = asked[0].referee_review_request;
+  // Not a review of this render: another hash in the file, another .tex read,
+  // no file at all, a lane that failed, a lane launched before the rewrite.
+  lane("followup-gatekeeper-2990", { action: asked[0].type, request, at: T0, file: { paper_hash: "other", referee_review: review({ must: [must("x")] }) } });
+  lane("followup-gatekeeper-2991", { action: asked[0].type, request, at: T0, file: { paper_hash: "h1", review_evidence: { tex_sha256: "tex-other" }, referee_review: review({ must: [must("x")] }) } });
+  lane("followup-gatekeeper-2992", { action: asked[0].type, request, at: T0 });
+  lane("followup-gatekeeper-2993", { action: asked[0].type, request, at: T0, review: review(), status: "failed" });
+  lane("followup-gatekeeper-2994", { action: asked[0].type, request: { ...request, ...render("h0") }, at: T0, review: review({ must: [must("of another render")] }) });
+  const still = assess("h1", { freshSinceMs: T0 + MIN });
+  assert.equal(still.actions.length, 2, "none of them is a review of this render");
+  assert.deepEqual(still.items, [], "and a referee who read the paper before it was rewritten is not carried over");
+
+  answer("followup-gatekeeper-3001", asked[0], T0 + 10 * MIN, review({ score: 3 }));
+  answer("followup-gatekeeper-3002", asked[0], T0 + 30 * MIN, review({ score: 8 }));
+  const one = assess("h1", { freshSinceMs: T0 + MIN });
+  assert.equal(one.review.referees[0].lane_id, "followup-gatekeeper-3001");
+  assert.equal(one.review.referees[0].score, 3);
+});
+
+test("a lane whose plan is not written yet is read once it is", () => {
+  const { assess, lane, root } = lab();
+  const asked = assess("h1").actions[0];
+  const dir = lane("followup-gatekeeper-3001", { action: asked.type, request: asked.referee_review_request, at: T0, review: review(), plan: false });
+  assert.equal(assess("h1").current_reviews, 0);
+  fs.writeFileSync(path.join(dir, "role-plan.json"), JSON.stringify({ action_type: asked.type, planner_metadata: { referee_review_request: asked.referee_review_request } }));
+  assert.equal(assess("h1").current_reviews, 1, "the index did not record it as some other lane");
+  const index = JSON.parse(fs.readFileSync(path.join(root, "state", "cyc-referee-lanes.json"), "utf8"));
+  assert.equal(index.lanes["followup-gatekeeper-3001"], asked.type);
+});
+
+test("nobody rewrites a render while its reviews are still coming in", () => {
+  const { root } = lab();
+  pastWritingStages(root, "cyc", T0 - 600 * MIN);
+  const actions = [
+    { type: "paper_high_impact_followup", preferred_role: "author", target_rubric: "writing_guide_text", blocker_reasons: ["R3: abstract"] },
+    { type: "figure_submission_discipline_followup", preferred_role: "illustrator", target_rubric: "writing_guide_figures", blocker_reasons: ["R18: no key"] },
+    { type: "paper_referee_experiments_review", preferred_role: "gatekeeper" },
+    { type: "author_requested_experiment", preferred_role: "analyst" },
+  ];
+  const guide = { available: true, request: { paper_hash: "h1" }, pending_blocker: null, round_anchor_ms: T0 };
+  const referee = { active: true, pending_blocker: "R13/R14: no independent referee review", round_anchor_ms: T0 + 5 * MIN, current_reviews: 1 };
+  const state = paperReviewState(guide, referee);
+  assert.deepEqual(state, { available: true, pending_blocker: referee.pending_blocker, round_anchor_ms: T0 + 5 * MIN, in_progress: true });
+  const paced = paceWritingActions({ root, cycleId: "cyc", paperPath: "/p.json", actions, guideReview: state, now: T0 + 6 * MIN });
+  assert.deepEqual(paced.actions.map((action) => action.type), ["paper_referee_experiments_review", "author_requested_experiment"],
+    "the guide reviewer's findings wait for the referees': one lane per writer per render");
+  assert.equal(paced.review_requested, true, "and the render is held for them");
+  assert.equal(paced.summary.round, "reviews_in_progress");
+
+  // Every review in: one round for each writer, anchored at the last review.
+  const complete = paperReviewState(guide, { ...referee, pending_blocker: null, current_reviews: 2 });
+  assert.equal(complete.in_progress, false);
+  const round = paceWritingActions({ root, cycleId: "cyc", paperPath: "/p.json", actions: actions.filter((action) => action.preferred_role !== "gatekeeper"), guideReview: complete, now: T0 + 6 * MIN });
+  assert.deepEqual(round.actions.map((action) => action.preferred_role), ["author", "illustrator", "analyst"]);
+
+  // A render no reviewer has read yet is not "in progress": the writers who
+  // have not answered the last round still do, as before.
+  assert.equal(paperReviewState({ ...guide, pending_blocker: "R14: no review" }, { ...referee, current_reviews: 0 }).in_progress, false);
+  // And where the referee review does not run, the guide review paces alone.
+  assert.equal(paperReviewState({ ...guide, pending_blocker: "R14: no review" }, { active: false, pending_blocker: null, current_reviews: 0 }).in_progress, false);
+});

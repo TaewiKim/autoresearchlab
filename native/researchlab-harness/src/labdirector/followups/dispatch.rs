@@ -1275,7 +1275,17 @@ pub fn dispatch_followup_lanes(
                 // so for 2.3 hours and 37 author and illustrator revisions the
                 // gate held on a review of a render that no longer existed.
                 || (role == "gatekeeper"
-                    && matches!(action_type, "figure_claim_verification" | "writing_guide_review")))
+                    && matches!(
+                        action_type,
+                        "figure_claim_verification"
+                            | "writing_guide_review"
+                            // The referees and their meta-reviewer read each new
+                            // render as the writing-guide reviewer does
+                            // (src/reporting/document_reviews/referee_review.js).
+                            | "paper_referee_novelty_review"
+                            | "paper_referee_experiments_review"
+                            | "paper_referee_meta_review"
+                    )))
             && role_action_available
             && writing_released
             && document_review_work_required(&action);
@@ -1411,6 +1421,11 @@ pub fn dispatch_followup_lanes(
             // serde_json's recursion limit.
             if let Some(request) = action.get("guide_review_request").filter(|value| !value.is_null()) {
                 planner_metadata["guide_review_request"] = request.clone();
+            }
+            // The referee and meta-review request, the same way
+            // (src/reporting/document_reviews/referee_review.js).
+            if let Some(request) = action.get("referee_review_request").filter(|value| !value.is_null()) {
+                planner_metadata["referee_review_request"] = request.clone();
             }
             // What the analysts asked for, for the LabDirector lane opened to
             // decide on it -- see collect_analysis_proposal_decision_actions.

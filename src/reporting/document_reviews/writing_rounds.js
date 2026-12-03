@@ -17,9 +17,12 @@
 // 1. Full draft. One author lane writes the complete manuscript from the whole
 //    evidence catalog, with the time to do it, and reads its own render.
 // 2. Full figure set. One illustrator lane draws every figure that draft plans.
-// 3. Review rounds. One writing-guide review per render; each review's findings
-//    go to one author lane and one illustrator lane; the next review is asked
-//    for when both have answered. Nothing is re-issued while a round is open.
+// 3. Review rounds. One review per render by each independent reviewer (the
+//    writing guide, guide_review.js; the two referees and their meta-reviewer,
+//    referee_review.js); together their findings go to one author lane and one
+//    illustrator lane; the next review is asked for when both have answered.
+//    Nothing is re-issued while a round is open, and nobody rewrites a render
+//    whose reviews are still coming in.
 //
 // A stage or a round that keeps failing is given up after its attempts, so the
 // loop always moves: the gate then holds on what the review says, as before.
@@ -30,7 +33,9 @@ const path = require("path");
 
 const FULL_DRAFT_ACTION = "paper_full_draft";
 const FULL_FIGURE_SET_ACTION = "paper_figure_full_set";
-const REVIEW_ACTION = "writing_guide_review";
+const { REFEREE_ACTIONS } = require("./referee_review");
+// Every independent review of the rendered paper.
+const REVIEW_ACTIONS = new Set(["writing_guide_review", ...REFEREE_ACTIONS]);
 // Bump to have every cycle write its paper again under a changed stage contract.
 const FULL_DRAFT_VERSION = 1;
 const STAGE_ATTEMPTS = 3;
@@ -286,12 +291,15 @@ function mergedRoundAction(due) {
 // Which of the review's actions go out now.
 //
 // `actions` is everything the paper review would ask for; `guideReview` is the
-// writing-guide assessment: `available` says whether the owner's guide is in the
-// tree, `round_anchor_ms` when the newest review of the paper as it stands
-// finished, `pending_blocker` whether the current render still waits for its own.
+// state of the paper's independent reviews (referee_review.js paperReviewState;
+// the writing-guide assessment alone has the same fields): `available` says
+// whether the owner's guide is in the tree, `round_anchor_ms` when the newest
+// review of the paper as it stands finished, `pending_blocker` whether the
+// current render still waits for a review of its own, `in_progress` whether
+// some of that render's reviews are already in.
 function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, stages = null, now = Date.now() }) {
   const state = stages || writingStages({ root, cycleId, now });
-  const isReview = (action) => action?.type === REVIEW_ACTION;
+  const isReview = (action) => REVIEW_ACTIONS.has(action?.type);
   const isWriter = (action) => isWriterAction(action, "author") || isWriterAction(action, "illustrator");
   const reviewActions = actions.filter(isReview);
   const summary = {
@@ -317,6 +325,17 @@ function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, st
   // review's actions go out as they always did.
   if (!guideReview?.available || (!anchor && !state.draft.done)) {
     return { actions, review_requested: reviewActions.length > 0, summary: { ...summary, round: "unpaced" } };
+  }
+  // A render with some of its reviews in is being reviewed: the rest of its
+  // reviews are asked for, and its findings go to the writers together when the
+  // last one is in. Handing out the first reviewer's findings would change the
+  // render under the others, and each writer would get a second lane for the
+  // same render an hour later.
+  if (guideReview.in_progress) {
+    return {
+      actions: reviewActions.concat(others), review_requested: reviewActions.length > 0,
+      summary: { ...summary, round: "reviews_in_progress" },
+    };
   }
   const out = [];
   let waiting = false;

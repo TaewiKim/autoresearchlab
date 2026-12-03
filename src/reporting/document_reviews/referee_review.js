@@ -1,0 +1,499 @@
+"use strict";
+
+// The mock review of the paper's science: two referees with fresh contexts and
+// a meta-reviewer who checks what they require against source and data.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03: the paper gate scored a
+// three-page, 750-word manuscript at 83 against a threshold of 80, with nine of
+// its ten deterministic items at 100, while the cycle's evidence catalog held
+// 291 verified runs and the venue it named allows eight pages. The one
+// independent reviewer of the paper (guide_review.js) is told "You are not
+// scoring the science here", and nothing in the gate read the venue's length
+// limit, the evidence catalog or a number's data file. The owner's writing
+// guide asks for more (section 10, R13 and R14): three reviewers -- novelty and
+// significance; experiments and statistics, recomputing a sample of the
+// headline numbers; presentation and figures -- and a meta-reviewer who checks
+// each MUST against source and data, repeated until no confirmed MUST the
+// paper can still fix remains. Only the third reviewer existed.
+//
+// OWNER DECISION 2026-12-03: the gate must judge the paper's quality.
+//
+// So each rendered revision also gets one review per angle below, on the same
+// snapshot the writing-guide reviewer reads, and one meta-review of the MUST
+// findings they add. A MUST the meta-reviewer confirms holds the paper and goes
+// to the author or the illustrator; the next render's referee checks it first
+// and adds only what is new. A MUST never orders an experiment (owner decision
+// 2026-12-02: the claim is written at the strength in hand; runs are the
+// director's to decide): what only new data would settle is recorded with the
+// referee's score and recommendation, which the paper review reports as given.
+
+const fs = require("fs");
+const path = require("path");
+const { guideAvailable } = require("./guide_review");
+
+const ANGLES = [
+  {
+    key: "novelty_significance", label: "novelty and significance",
+    action: "paper_referee_novelty_review", rubric: "referee_novelty", prefix: "N",
+  },
+  {
+    key: "experiments_statistics", label: "experiments and statistics",
+    action: "paper_referee_experiments_review", rubric: "referee_experiments", prefix: "E",
+  },
+];
+const META_ACTION = "paper_referee_meta_review";
+const META_RUBRIC = "referee_meta";
+const REFEREE_ACTIONS = new Set(ANGLES.map((angle) => angle.action).concat(META_ACTION));
+const REVIEW_FILE = "referee-review.json";
+const META_FILE = "referee-meta-review.json";
+// Bump when a lane's indexed action type is read differently.
+const INDEX_VERSION = 1;
+// A referee is asked for at most eight; a few more are still read.
+const MAX_MUSTS = 12;
+const MAX_PREVIOUS_MUSTS = 30;
+
+function asArray(value) {
+  return Array.isArray(value) ? value : value == null ? [] : [value];
+}
+
+function readJsonIfExists(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function mtimeMs(filePath) {
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+function clip(value, length) {
+  return String(value == null ? "" : value).trim().slice(0, length);
+}
+
+function indexPath(root, cycleId) {
+  return path.join(root, "state", `${cycleId}-referee-lanes.json`);
+}
+
+// Which gatekeeper lanes are referee lanes. A lane's action type does not
+// change once its plan is written, and a cycle has thousands of gatekeeper
+// lanes with plans of 100 KB and more, so each plan is opened for this once.
+function refereeLaneTypes({ root, cycleId }) {
+  const lanesDir = path.join(root, "lanes", cycleId);
+  let names = [];
+  try {
+    names = fs.readdirSync(lanesDir).filter((name) => /gatekeeper-\d+(-recovery-\d+)?$/.test(name));
+  } catch {
+    return [];
+  }
+  const file = indexPath(root, cycleId);
+  const index = readJsonIfExists(file);
+  const cached = index?.version === INDEX_VERSION && index.lanes && typeof index.lanes === "object" ? index.lanes : {};
+  const next = {};
+  let changed = false;
+  for (const name of names) {
+    if (typeof cached[name] === "string") {
+      next[name] = cached[name];
+      continue;
+    }
+    // The dispatcher writes the plan seconds after the lane directory: until
+    // then what the lane was opened for is not known, and nothing is recorded.
+    const plan = readJsonIfExists(path.join(lanesDir, name, "role-plan.json"));
+    if (!plan) continue;
+    const type = [plan.action_type, plan.requested_action_type].find((value) => REFEREE_ACTIONS.has(value)) || "";
+    next[name] = type;
+    changed = true;
+  }
+  if (changed || Object.keys(next).length !== Object.keys(cached).length) {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ cycle_id: cycleId, version: INDEX_VERSION, lanes: next }));
+    } catch {
+      // The index is an optimisation; the lanes are the record.
+    }
+  }
+  return Object.entries(next).filter(([, type]) => type).map(([name, type]) => ({ name, type, dir: path.join(lanesDir, name) }));
+}
+
+// Every completed referee and meta-review lane whose file is bound to the
+// render its request named, oldest first by when it finished.
+//
+// The gatekeeper's response schema has no slot for a review (the writing-guide
+// reviewer met the same wall on 2026-12-02), so each lane writes a file in its
+// own directory. It is bound twice: the file repeats the request's render hash,
+// and the .tex digest the reviewer measured is the one the request named.
+function refereeLanes({ root, cycleId, launchedAfterMs = null }) {
+  const out = [];
+  for (const { name, type, dir } of refereeLaneTypes({ root, cycleId })) {
+    if (readJsonIfExists(path.join(dir, "final-status.json"))?.status !== "completed") continue;
+    const launched = mtimeMs(path.join(dir, "lane-contract.json")) || 0;
+    // A referee launched before the paper was rewritten read another paper
+    // (writing_rounds.js).
+    if (launchedAfterMs != null && launched < launchedAfterMs) continue;
+    const plan = readJsonIfExists(path.join(dir, "role-plan.json"));
+    const request = plan?.planner_metadata?.referee_review_request
+      || plan?.planner_metadata?.review_action?.referee_review_request
+      || null;
+    if (!request?.paper_hash) continue;
+    const meta = type === META_ACTION;
+    const file = readJsonIfExists(path.join(dir, meta ? META_FILE : REVIEW_FILE));
+    const review = meta ? file?.meta_review : file?.referee_review;
+    if (!review || typeof review !== "object" || file.paper_hash !== request.paper_hash) continue;
+    const observed = file.review_evidence?.tex_sha256;
+    if (observed && request.tex_sha256 && observed !== request.tex_sha256) continue;
+    out.push({
+      lane_id: name,
+      action_type: type,
+      render: request.paper_hash,
+      request,
+      review,
+      launched_ms: launched,
+      finished_ms: mtimeMs(path.join(dir, "result.json")) || mtimeMs(path.join(dir, "final-status.json")) || launched,
+    });
+  }
+  return out.sort((a, b) => a.finished_ms - b.finished_ms);
+}
+
+// The first review of a render stands. MEASURED 2026-12-03 on the writing-guide
+// review: one render reviewed twice within ten minutes gave 63 findings, then
+// 40, and the paper's blockers changed without the paper changing.
+function reviewOf(lanes, action, render) {
+  return lanes.find((lane) => lane.action_type === action && lane.render === render) || null;
+}
+
+// The review of the render most recently sent to this reviewer, other than the
+// current one.
+function earlierReviewOf(lanes, action, render) {
+  const others = lanes.filter((lane) => lane.action_type === action && lane.render !== render);
+  if (!others.length) return null;
+  const newest = others.reduce((a, b) => (b.launched_ms > a.launched_ms ? b : a));
+  return reviewOf(lanes, action, newest.render);
+}
+
+function ownerOf(item) {
+  return String(item?.owner || "").toLowerCase() === "illustrator" ? "illustrator" : "author";
+}
+
+// One referee's new MUST findings, each with the id the meta-reviewer answers by.
+function mustsOf(lane, angle) {
+  return asArray(lane.review.must).slice(0, MAX_MUSTS).map((item, index) => {
+    const must = typeof item === "object" && item ? item : { issue: item };
+    return {
+      id: `${angle.prefix}${index + 1}`,
+      angle: angle.key,
+      owner: ownerOf(must),
+      where: clip(must.where, 200),
+      issue: clip(must.issue || must.weakness || must.text, 400),
+      evidence: clip(must.evidence, 300),
+      fix: clip(must.fix, 300),
+    };
+  }).filter((must) => must.issue);
+}
+
+const statusOf = (check) => String(check?.status || "").toLowerCase().replace(/[\s-]+/g, "_");
+
+function metaChecks(meta) {
+  return new Map(asArray(meta?.review?.checks).filter((check) => check?.id).map((check) => [String(check.id), check]));
+}
+
+// The MUST findings one referee's review leaves open: the new ones the
+// meta-reviewer did not reject, and every previous one the referee did not find
+// fixed. A finding nobody checked stays open -- each was handed over to be
+// checked. `meta` is the meta-review of the same render, or null before it ran.
+function outstandingMusts(lane, angle, meta) {
+  const checks = metaChecks(meta);
+  const fresh = mustsOf(lane, angle)
+    .filter((must) => statusOf(checks.get(must.id)) !== "not_confirmed")
+    .map((must) => {
+      const check = checks.get(must.id);
+      return statusOf(check) === "partly" ? { ...must, partly: clip(check.note, 300) } : must;
+    });
+  return fresh.concat(carriedMusts(lane));
+}
+
+function carriedMusts(lane) {
+  const prior = new Map(asArray(lane.review.prior_checks).filter((check) => check?.id).map((check) => [String(check.id), check]));
+  return asArray(lane.request?.previous_musts)
+    .filter((previous) => statusOf(prior.get(String(previous.id))) !== "fixed")
+    .map((previous) => ({ ...previous, owner: ownerOf(previous), carried: true }));
+}
+
+function mustText(must, angle, prefix = "") {
+  return `${prefix}${must.carried ? "[unfixed from the previous review] " : ""}referee (${angle.label}) MUST`
+    + `${must.where ? ` (${must.where})` : ""}: ${must.issue}`
+    + `${must.evidence ? ` -- evidence: ${must.evidence}` : ""}`
+    + `${must.fix ? ` -- fix: ${must.fix}` : ""}`
+    + `${must.partly ? ` -- the meta-reviewer confirmed this in part: ${must.partly}` : ""}`;
+}
+
+function evidencePaths(root, cycleId) {
+  const existing = (name) => {
+    const filePath = path.join(root, "state", `${cycleId}-${name}`);
+    return fs.existsSync(filePath) ? filePath : null;
+  };
+  return { evidence_catalog_path: existing("evidence-catalog.md"), evidence_catalog_json_path: existing("evidence-catalog.json") };
+}
+
+// What every referee lane is handed: the snapshot of the render the
+// writing-guide reviewer reads, the venue the paper is measured against, and
+// the cycle's whole verified record.
+function baseRequest({ root, cycleId, paper, guideRequest }) {
+  const format = paper?.target_venue?.format || {};
+  return {
+    bundle_version: guideRequest.bundle_version,
+    paper_hash: guideRequest.paper_hash,
+    tex_sha256: guideRequest.tex_sha256,
+    pdf_sha256: guideRequest.pdf_sha256,
+    paper_json_path: guideRequest.paper_json_path,
+    paper_tex_path: guideRequest.paper_tex_path,
+    paper_pdf_path: guideRequest.paper_pdf_path,
+    figure_images: guideRequest.figure_images,
+    venue: {
+      name: paper?.target_venue?.name || null,
+      guidelines_url: paper?.target_venue?.guidelines_url || null,
+      length_limit: format.length_limit || null,
+      section_structure: format.section_structure || null,
+    },
+    ...evidencePaths(root, cycleId),
+  };
+}
+
+function scoreOf(reasons) {
+  return reasons.length ? Math.max(0, 100 - reasons.length * 10) : 100;
+}
+
+function finiteOrNull(value) {
+  const number = Number(value);
+  return value != null && value !== "" && Number.isFinite(number) ? number : null;
+}
+
+// What one referee said, for the paper review: the score and recommendation are
+// reported as given, whatever the gate then holds on.
+function refereeSummary(angle, lane, { earlier, open }) {
+  const review = lane.review;
+  const lines = (value, count, length) => asArray(value).slice(0, count)
+    .map((item) => clip(typeof item === "object" && item ? item.gap || item.issue || item.text || JSON.stringify(item) : item, length));
+  return {
+    angle: angle.key,
+    lane_id: lane.lane_id,
+    render: lane.render,
+    earlier_render: earlier,
+    score: finiteOrNull(review.score),
+    confidence: finiteOrNull(review.confidence),
+    recommendation: clip(review.recommendation, 40) || null,
+    summary: clip(review.summary, 600),
+    strengths: lines(review.strengths, 4, 240),
+    weaknesses: lines(review.weaknesses, 6, 240),
+    must_named: asArray(review.must).length,
+    must_open: open.length,
+    previous_checked: asArray(lane.request?.previous_musts).length,
+    previous_unfixed: open.filter((must) => must.carried).length,
+    should_count: asArray(review.should).length,
+    could_count: asArray(review.could).length,
+    // What only new data would settle: recorded, not demanded.
+    experiment_gaps: lines(review.experiment_gaps, 6, 300),
+    recomputed: asArray(review.recomputed).length,
+    recomputed_disagreeing: asArray(review.recomputed).filter((item) => item && item.agrees === false).length,
+  };
+}
+
+function refereeAction({ angle, request, reason }) {
+  return {
+    type: angle.action,
+    priority: "critical",
+    preferred_role: "gatekeeper",
+    target_document: "paper",
+    target_rubric: angle.rubric,
+    required_for_gate: true,
+    blocker_reasons: [reason],
+    description:
+      // The render hash makes each revision's request its own task: the
+      // dispatcher's duplicate check reads role, source and text.
+      `referee render ${request.paper_hash} of the paper (${request.paper_tex_path}) for ${angle.label}`
+      + ` as a reviewer of ${request.venue.name || "its venue"} would: summary, strengths, ranked weaknesses,`
+      + " MUST/SHOULD/COULD, score, confidence and recommendation",
+    referee_review_request: request,
+  };
+}
+
+function metaAction({ request, reason }) {
+  return {
+    type: META_ACTION,
+    priority: "critical",
+    preferred_role: "gatekeeper",
+    target_document: "paper",
+    target_rubric: META_RUBRIC,
+    required_for_gate: true,
+    blocker_reasons: [reason],
+    description:
+      `meta-review the referees' ${request.musts.length} MUST finding(s) on render ${request.paper_hash} of the paper`
+      + ` (${request.paper_tex_path}): check each against the paper, its sources and its data files, and mark it`
+      + " confirmed, partly or not confirmed",
+    referee_review_request: request,
+  };
+}
+
+const INACTIVE = Object.freeze({
+  active: false, items: [], actions: [], review: null, pending_blocker: null, round_anchor_ms: null, current_reviews: 0,
+});
+
+// Rubric items for the paper gate, and the actions that ask for the reviews
+// this revision still lacks. `referee_review_figures` is the illustrator's
+// (requests.js FIGURE_RUBRIC_ITEMS); the rest is the author's.
+//
+// `guideRequest` is the writing-guide review's request for the current render
+// (guide_review.js): the referees read the same snapshot. Like that review,
+// this one runs where the owner's guide is in the working tree, and only on a
+// render published as a snapshot.
+function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinceMs = null }) {
+  if (!paper || !guideAvailable(root) || guideRequest?.bundle_version !== 1 || !guideRequest.paper_hash) return INACTIVE;
+  const render = guideRequest.paper_hash;
+  const lanes = refereeLanes({ root, cycleId, launchedAfterMs: freshSinceMs });
+  const base = baseRequest({ root, cycleId, paper, guideRequest });
+  const meta = reviewOf(lanes, META_ACTION, render);
+  const states = ANGLES.map((angle) => {
+    const current = reviewOf(lanes, angle.action, render);
+    const earlier = current ? null : earlierReviewOf(lanes, angle.action, render);
+    return { angle, current, earlier };
+  });
+  const missing = states.filter((state) => !state.current);
+  const fresh = missing.length ? [] : states.flatMap((state) => mustsOf(state.current, state.angle));
+  const metaPending = fresh.length > 0 && !meta;
+  const anchor = lanes.length ? Math.max(...lanes.map((lane) => lane.finished_ms)) : null;
+
+  // What each angle leaves open, and from which review. While this render waits
+  // for a referee, the review of the earlier render is carried to the writers,
+  // marked as such (MEASURED 2026-12-02 on the writing-guide review: a revision
+  // made while the previous render's findings were unread lost all of them).
+  // A new MUST on this render holds nothing until both referees are in and the
+  // meta-reviewer has checked it; until then only what earlier rounds left open
+  // and this render's referee found unfixed counts.
+  const unchecked = missing.length > 0 || metaPending;
+  const reasons = { author: [], illustrator: [] };
+  const referees = [];
+  let openCount = 0;
+  for (const { angle, current, earlier } of states) {
+    const lane = current || earlier;
+    if (!lane) continue;
+    const open = current
+      ? (unchecked ? carriedMusts(current) : outstandingMusts(current, angle, meta))
+      : outstandingMusts(earlier, angle, reviewOf(lanes, META_ACTION, earlier.render));
+    const prefix = current ? "" : `[referee review of an earlier render, ${earlier.lane_id}] `;
+    for (const must of open) reasons[must.owner].push(mustText(must, angle, prefix));
+    openCount += open.length;
+    referees.push(refereeSummary(angle, lane, { earlier: !current, open }));
+  }
+
+  const actions = [];
+  let pendingBlocker = null;
+  if (missing.length) {
+    pendingBlocker = `R13/R14: no independent referee review (${missing.map((state) => state.angle.label).join("; ")})`
+      + ` of this revision yet (rendered hash ${render}); no review is not a pass`;
+    for (const { angle, earlier } of missing) {
+      const request = { request_id: "referee_review", angle: angle.key, ...base };
+      // OWNER DECISION 2026-12-03 (writing-guide review, applied here from the
+      // start): the reviewer checks the previous review's open findings one by
+      // one, and only new findings are added.
+      if (earlier) {
+        request.previous_review_lane = earlier.lane_id;
+        request.previous_musts = outstandingMusts(earlier, angle, reviewOf(lanes, META_ACTION, earlier.render))
+          .slice(0, MAX_PREVIOUS_MUSTS)
+          .map((must, index) => ({
+            id: `P${index + 1}`, angle: angle.key, owner: must.owner, where: must.where, issue: must.issue,
+            evidence: must.evidence, fix: must.fix,
+          }));
+      }
+      actions.push(refereeAction({ angle, request, reason: pendingBlocker }));
+    }
+  } else if (metaPending) {
+    pendingBlocker = `R13/R14: the referees' ${fresh.length} MUST finding(s) on this revision (rendered hash ${render})`
+      + " await the meta-reviewer's check against source and data";
+    const lanesDir = path.join(root, "lanes", cycleId);
+    actions.push(metaAction({
+      reason: pendingBlocker,
+      request: {
+        request_id: "referee_meta_review",
+        ...base,
+        musts: fresh,
+        review_lanes: states.map((state) => state.current.lane_id),
+        review_files: states.map((state) => path.join(lanesDir, state.current.lane_id, REVIEW_FILE)),
+      },
+    }));
+  }
+
+  const checks = metaChecks(meta);
+  const counted = (status) => fresh.filter((must) => statusOf(checks.get(must.id)) === status).length;
+  const scores = referees.map((referee) => referee.score).filter((score) => score != null);
+  return {
+    active: true,
+    round_anchor_ms: anchor,
+    // How many of this render's referee reviews are in: a render with some of
+    // its reviews is being reviewed, and nobody rewrites it meanwhile
+    // (writing_rounds.js).
+    current_reviews: states.length - missing.length + (meta ? 1 : 0),
+    pending_blocker: pendingBlocker,
+    actions,
+    items: referees.length ? [
+      {
+        name: "referee_review_text", score: scoreOf(reasons.author), reasons: reasons.author,
+        blocking: reasons.author.length > 0, applicable: true,
+      },
+      {
+        name: "referee_review_figures", score: scoreOf(reasons.illustrator), reasons: reasons.illustrator,
+        blocking: reasons.illustrator.length > 0, applicable: true,
+      },
+    ] : [],
+    review: {
+      render,
+      pending: Boolean(pendingBlocker),
+      must_open: openCount,
+      mean_score: scores.length ? Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1)) : null,
+      referees,
+      meta_review: meta ? {
+        lane_id: meta.lane_id, checked: fresh.length, confirmed: counted("confirmed"), partly: counted("partly"),
+        not_confirmed: counted("not_confirmed"),
+        unchecked: fresh.filter((must) => !checks.has(must.id)).length,
+      } : null,
+    },
+  };
+}
+
+// One line of where the paper stands with its referees, for the gate's reason:
+// a pass says the paper holds no confirmed MUST it can still fix, not that a
+// referee would accept it.
+function refereeStanding(review) {
+  const parts = asArray(review?.referees).filter((referee) => !referee.earlier_render).map((referee) => {
+    const label = ANGLES.find((angle) => angle.key === referee.angle)?.label || referee.angle;
+    const gaps = referee.experiment_gaps.length;
+    return `${label} ${referee.score == null ? "unscored" : `${referee.score}/10`}`
+      + `${referee.recommendation ? ` ${referee.recommendation}` : ""}`
+      + `${gaps ? `, ${gaps} gap(s) only new data would settle` : ""}`;
+  });
+  return parts.length ? `referees: ${parts.join("; ")}` : "";
+}
+
+// The independent reviews of one render, as the writing rounds pace by them
+// (writing_rounds.js paceWritingActions): pending while any is missing, in
+// progress once the first is in, and anchored at the newest to finish.
+function paperReviewState(guideReview, refereeReview) {
+  const pending = guideReview?.pending_blocker || refereeReview?.pending_blocker || null;
+  const guideCurrent = Boolean(guideReview?.available && guideReview.request && !guideReview.pending_blocker);
+  const anchor = Math.max(Number(guideReview?.round_anchor_ms) || 0, Number(refereeReview?.round_anchor_ms) || 0);
+  return {
+    available: Boolean(guideReview?.available),
+    pending_blocker: pending,
+    round_anchor_ms: anchor || null,
+    in_progress: Boolean(pending) && Boolean(refereeReview?.active)
+      && (guideCurrent || Number(refereeReview.current_reviews) > 0),
+  };
+}
+
+module.exports = {
+  ANGLES, META_ACTION, META_FILE, REFEREE_ACTIONS, REVIEW_FILE,
+  paperReviewState, refereeLanes, refereeReviewAssessment, refereeStanding,
+};

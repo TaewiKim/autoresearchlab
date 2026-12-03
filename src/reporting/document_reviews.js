@@ -3,6 +3,7 @@
 const fs = require("fs");
 const { guideChecks, uncitedFigures } = require("./document_reviews/guide_checks");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
+const { paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
 const { paceWritingActions, writingStages } = require("./document_reviews/writing_rounds");
 const path = require("path");
 const { appendDialogueRow } = require("../observability/cycle_logs");
@@ -817,8 +818,16 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   // (document_reviews/writing_rounds.js).
   const stages = paper ? writingStages({ root, cycleId }) : null;
   const guideReview = guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs: stages?.fresh_since_ms ?? null });
+  // OWNER DECISION 2026-12-03: the gate judges the paper's quality. Two referees
+  // read the same render for its science, and a meta-reviewer checks what they
+  // require (document_reviews/referee_review.js; the guide's section 10).
+  const refereeReview = refereeReviewAssessment({
+    root, cycleId, paper, guideRequest: guideReview.request, freshSinceMs: stages?.fresh_since_ms ?? null,
+  });
+  const independentReviews = paperReviewState(guideReview, refereeReview);
+  const reviewPending = [guideReview.pending_blocker, refereeReview.pending_blocker].filter(Boolean);
   const rubric = paper
-    ? paperRubric(paper).concat(guideReview.items)
+    ? paperRubric(paper).concat(guideReview.items).concat(refereeReview.items)
     : [scoreItem("paper_artifact_presence", 0, ["no manuscript JSON artifact exists"])];
   const rawScore = average(rubric);
   const editorialRisk = paperEditorialRisk(paper);
@@ -885,7 +894,7 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   });
   // A paper that passes its review as it stands is not sent back to be written
   // again; the stages are for a paper the gate is holding.
-  const passesAsItStands = subgates.paperGate.passed && !guideReview.pending_blocker;
+  const passesAsItStands = subgates.paperGate.passed && reviewPending.length === 0;
   const staged = stages && !passesAsItStands ? stages : null;
   const stageBlocker = staged && staged.stage !== "review_rounds"
     ? [staged.stage === "full_draft"
@@ -893,7 +902,7 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
       : "the complete figure set for the new manuscript has not been drawn yet"]
     : [];
   const blockers = subgates.paperGate.blockers
-    .concat(guideReview.pending_blocker ? [guideReview.pending_blocker] : [])
+    .concat(reviewPending)
     .concat(stageBlocker);
   const blockerAdjustedScore = gateAdjustedScore(rawScore, blockers);
   const score = subgates.paperGate.score;
@@ -904,13 +913,14 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     .concat(subgates.figureGate.recommended_followup_actions)
     .concat(subgates.integrationGate.recommended_followup_actions)
     .concat(guideReview.actions)
+    .concat(refereeReview.actions)
     .concat(adoptedExperimentFollowupActions({ root, cycleId }))
     .concat(undecided.actions);
   const paced = staged
-    ? paceWritingActions({ root, cycleId, paperPath, actions: everyAction, guideReview, stages: staged })
-    : { actions: everyAction, review_requested: guideReview.actions.length > 0, summary: null };
+    ? paceWritingActions({ root, cycleId, paperPath, actions: everyAction, guideReview: independentReviews, stages: staged })
+    : { actions: everyAction, review_requested: guideReview.actions.length + refereeReview.actions.length > 0, summary: null };
   const actions = paced.actions;
-  const pass = subgates.paperGate.passed && !guideReview.pending_blocker && stageBlocker.length === 0;
+  const pass = subgates.paperGate.passed && reviewPending.length === 0 && stageBlocker.length === 0;
   const review = attachUnifiedReviewFields({
     ts: new Date().toISOString(),
     cycle_id: cycleId,
@@ -924,8 +934,12 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     writing_guide_review: guideReview.review,
     writing_guide_review_request: guideReview.request,
     // "Awaiting its verdict" holds the published render in place
-    // (document_artifacts.js): true only while a review of it is asked for.
-    writing_guide_review_pending: Boolean(guideReview.pending_blocker) && paced.review_requested,
+    // (document_artifacts.js): true only while a review of it is asked for,
+    // by the writing-guide reviewer, a referee or the meta-reviewer.
+    writing_guide_review_pending: reviewPending.length > 0 && paced.review_requested,
+    // What the referees said of the paper's science, as they said it: their
+    // scores and recommendations are the paper's level, whatever the gate holds on.
+    referee_review: refereeReview.review,
     writing_rounds: paced.summary,
     submission_gate_passed: pass,
     author_gate_passed: subgates.authorGate.passed,
@@ -969,7 +983,9 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     blockers,
     recommendedActions: actions,
     decisionMode: pass ? "approved" : "refine",
-    decisionReason: pass ? "high-impact manuscript gate passed" : blockers[0] || "paper subgate blockers remain",
+    decisionReason: pass
+      ? ["high-impact manuscript gate passed", refereeStanding(refereeReview.review)].filter(Boolean).join("; ")
+      : blockers[0] || "paper subgate blockers remain",
   });
   const reviewPath = path.join(root, "state", `${cycleId}-paper-review.json`);
   // Append the trajectory before the value is overwritten; this file is

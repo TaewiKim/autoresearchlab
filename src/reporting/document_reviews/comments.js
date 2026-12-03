@@ -184,6 +184,8 @@ function buildPaperReviewComments(paper, rubric, editorialRisk = null) {
     data_code_availability: ["data_code_availability", "Data and code availability is stated with stable identifiers."],
     writing_guide_text: ["writing_guide", "An independent reviewer read the rendered paper against the owner's writing guide v15 (docs/writing-guide/author.md); each item names its rule and where it is."],
     writing_guide_figures: ["figures_tables", "An independent reviewer read every figure against the writing guide's figure protocol (section 8, docs/writing-guide/illustrator.md); each item names its rule and figure."],
+    referee_review_text: ["referee_review", "Independent referees read the rendered paper for novelty and significance and for experiments and statistics, as reviewers of its venue would, and a meta-reviewer checked each required change against source and data (writing guide R13, R14, section 10); each item names where it is, the evidence and the fix."],
+    referee_review_figures: ["figures_tables", "The referees' required changes to the figures, checked by the meta-reviewer (writing guide R13, R14, section 10); each item names the figure, the evidence and the fix."],
   };
   const comments = asArray(rubric).map((item, index) => {
     const [section, summary] = SECTIONS[item?.name] || [String(item?.name || "section"), `Rubric item ${item?.name}.`];

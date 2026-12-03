@@ -477,6 +477,9 @@ fn env_seconds(name: &str, default: u64) -> u64 {
 /// The two whole-paper writing stages (src/reporting/document_reviews/writing_rounds.js).
 pub(crate) const FULL_DRAFT_ACTION: &str = "paper_full_draft";
 pub(crate) const FULL_FIGURE_SET_ACTION: &str = "paper_figure_full_set";
+/// The mock review of the paper's science (src/reporting/document_reviews/referee_review.js).
+pub(crate) const REFEREE_REVIEW_ACTIONS: [&str; 3] =
+    ["paper_referee_novelty_review", "paper_referee_experiments_review", "paper_referee_meta_review"];
 
 pub(crate) fn codex_timeout_seconds(contract: &LaneContract, role_plan: Option<&Value>) -> u64 {
     // A field landscape verifies canonical and frontier works across every
@@ -537,6 +540,13 @@ pub(crate) fn codex_timeout_seconds(contract: &LaneContract, role_plan: Option<&
     }
     if contract.role == "illustrator" && role_plan_action_type(role_plan) == FULL_FIGURE_SET_ACTION {
         return env_seconds("RESEARCHLAB_FULL_FIGURE_SET_TIMEOUT_SECONDS", 3_600);
+    }
+    // A referee reads the paper, its figures and the evidence catalog, searches
+    // the closest prior work or recomputes headline numbers from their data
+    // files, and the meta-reviewer opens the source of every MUST
+    // (src/reporting/document_reviews/referee_review.js): twice a gate review.
+    if contract.role == "gatekeeper" && REFEREE_REVIEW_ACTIONS.contains(&role_plan_action_type(role_plan)) {
+        return env_seconds("RESEARCHLAB_REFEREE_REVIEW_TIMEOUT_SECONDS", 2_400);
     }
     env::var("RESEARCHLAB_CODEX_TIMEOUT_SECONDS")
         .ok()

@@ -5,6 +5,7 @@ const path = require("path");
 const { GATE_REVIEW_RUBRICS, filterRubricNamesForObjective } = require("../constants");
 const { parseJsonFromText, readJsonIfExists, readJsonIfExistsBounded } = require("../io");
 const { uniqueStrings } = require("../utils");
+const { REFEREE_ACTIONS } = require("../../../document_reviews/referee_review");
 
 function completedRolePlanCandidates({ root, cycleId, role, actionType, allowMissingActionType = false, maxCandidates = null }) {
   const lanesRoot = path.join(root, "lanes", cycleId);
@@ -36,6 +37,10 @@ function completedRolePlanCandidates({ root, cycleId, role, actionType, allowMis
       lane_id: laneId,
     };
     if (!rolePlan || rolePlan.role !== role) continue;
+    // A referee of the paper (document_reviews/referee_review.js) scores the
+    // manuscript, not the hypothesis: its lane is no candidate for a gate
+    // review, whatever rubric names its reply happens to carry.
+    if (REFEREE_ACTIONS.has(rolePlan.action_type) || REFEREE_ACTIONS.has(rolePlan.requested_action_type)) continue;
     const matchesActionType = rolePlan.action_type === actionType;
     const matchesMissingActionType = allowMissingActionType && (rolePlan.action_type == null || rolePlan.action_type === "");
     let mtime = 0;
