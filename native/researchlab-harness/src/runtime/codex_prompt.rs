@@ -279,6 +279,14 @@ const AUTHOR_REPRODUCTION_HANDOFF: &str = r#"
 
 When submitting a reproduction ZIP, set top-level reproduction_archive to its path relative to your lane directory. Include an index that resolves every cited supplementary label to its archived file or section. Cite the archive by its submission name (reproduction.zip), without lane paths. Record the selected submission track's body page allowance as an integer in target_venue.format.body_page_limit, or null only when the venue sets no page limit."#;
 
+// MEASURED ON cycle-a-20260919, 2026-12-03: reviews 2427, 2431 and
+// 2434 and Referee 2436 sent the illustrator findings about the figure drivers
+// in the submitted ZIP. Illustrators 222 and 223 rebuilt the ZIP unasked, and
+// nothing told them how to hand it back.
+const ILLUSTRATOR_REPRODUCTION_HANDOFF: &str = r#"
+
+THE PAPER'S REPRODUCTION ARCHIVE REBUILDS THE FIGURES YOU SUBMIT. When the published paper has an archive (reproduction_archive.path in the paper JSON at document_review_context.paper.paper_path) and you add, change or remove a figure, the figure drivers in it are stale until you replace them. Copy that archive, replace the figure generators, their source tables, the style sheet and the rebuild entry point with the ones that produced the figures you return, and keep every other member under its name. Extract the new ZIP into an empty directory, run its documented command there, and compare what it draws with your figures. Then set top-level reproduction_archive to the new ZIP's path relative to your lane directory. The paper takes your archive only when it holds every member of the archive it replaces; without one the paper keeps the earlier archive and its drivers."#;
+
 const REVIEW_REPRODUCTION_HANDOFF: &str = r#"
 
 If your review request includes reproduction_archive, open the ZIP at its snapshot path and inspect the index and files relevant to your findings or prior checks. Add the SHA-256 you measured from that ZIP as reproduction_archive_sha256 in review_evidence. Use the supplied snapshot, since a private lane archive or evidence catalog does not show what was submitted. A readable archive without the cited item is a finding. If you cannot bind your review to the assigned bytes, report the mismatch and leave the review pending."#;
@@ -1138,6 +1146,7 @@ pub(crate) fn build_codex_prompt(
     };
     let paper_reproduction_clause = match (contract.role.as_str(), target_rubric) {
         ("author", _) => format!("{PAPER_REPRODUCIBILITY_CONVENTION}{AUTHOR_REPRODUCTION_HANDOFF}"),
+        ("illustrator", _) => ILLUSTRATOR_REPRODUCTION_HANDOFF.to_string(),
         ("gatekeeper", "writing_guide" | "referee_novelty" | "referee_experiments" | "referee_meta") => {
             format!("{PAPER_REPRODUCIBILITY_CONVENTION}{REVIEW_REPRODUCTION_HANDOFF}")
         }
@@ -1667,6 +1676,12 @@ mod prompt_dedupe_tests {
         let author = prompt("author", FULL_DRAFT_ACTION, "full_draft");
         assert!(author.contains(PAPER_REPRODUCIBILITY_CONVENTION));
         assert!(author.contains("set top-level reproduction_archive"));
+        // The illustrator who redraws a figure hands back the archive that draws it.
+        for (action, rubric) in [("figure_submission_discipline_followup", REVIEW_ROUND_RUBRIC), (FULL_FIGURE_SET_ACTION, "full_figure_set")] {
+            let illustrator = prompt("illustrator", action, rubric);
+            assert!(illustrator.contains(ILLUSTRATOR_REPRODUCTION_HANDOFF), "{action}");
+            assert!(!illustrator.contains(AUTHOR_REPRODUCTION_HANDOFF), "{action}");
+        }
         for (action, rubric) in [
             ("writing_guide_review", "writing_guide"),
             ("paper_referee_novelty_review", "referee_novelty"),

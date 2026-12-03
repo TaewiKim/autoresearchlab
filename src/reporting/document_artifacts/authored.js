@@ -23,6 +23,7 @@ const path = require("path");
 const { figureSourceTables } = require("../figure_sources");
 const { fileSha256 } = require("../document_reviews/guide_review");
 const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, writerLanes } = require("../document_reviews/writing_rounds");
+const { zipMemberNames } = require("../../shared/zip_members");
 
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -145,8 +146,12 @@ function entryActionType(entry) {
   return plan?.action_type || plan?.requested_action_type || null;
 }
 
-function laneArchivePath(resultPath, name) {
-  if (typeof name !== "string" || !/\.zip$/i.test(name) || path.isAbsolute(name)) return null;
+// The ZIP a lane submitted, when it lies inside that lane's directory. An
+// author names it by a path relative to the lane; an illustrator's reply has
+// also given {path, sha256} with the absolute path (followup-illustrator-223).
+function laneArchivePath(resultPath, archive) {
+  const name = archive && typeof archive === "object" ? archive.path : archive;
+  if (typeof name !== "string" || !/\.zip$/i.test(name)) return null;
   try {
     const dir = fs.realpathSync(path.dirname(resultPath));
     const file = fs.realpathSync(path.resolve(dir, name));
@@ -163,6 +168,7 @@ function foldAuthoredResults(entries, drawnFigures = []) {
   let publishedBy = null;
   let experimentRequests = null;
   let archivePath = null;
+  let archiveEntry = null;
   const drawnById = new Map(drawnFigures.map((figure) => [figure.id, figure]));
   const figureCaptions = new Map();
   for (const entry of entries) {
@@ -196,6 +202,7 @@ function foldAuthoredResults(entries, drawnFigures = []) {
       ?? authored.scope_records?.reproduction_archive;
     if (authored.status === "submitted" && archive != null) {
       archivePath = laneArchivePath(entry.path, archive);
+      archiveEntry = archivePath && entry.path;
       published ||= Boolean(archivePath);
     }
     // MEASURED ON cycle-a-20260919, 2026-12-03: Guide review 2411
@@ -315,7 +322,44 @@ function foldAuthoredResults(entries, drawnFigures = []) {
     manuscript.sections = body;
   }
   if (Object.keys(manuscript).length) folded.manuscript = manuscript;
-  return { folded, publishedBy, experimentRequests, figureCaptions, archivePath };
+  return { folded, publishedBy, experimentRequests, figureCaptions, archivePath, archiveEntry };
+}
+
+// When a lane's result was written; a preview that is not on disk is folded
+// last, as if its lane had just finished.
+function entryTimeMs(resultPath) {
+  try {
+    return fs.statSync(resultPath).mtimeMs;
+  } catch (error) {
+    return Infinity;
+  }
+}
+
+// The archive submitted with the paper: the author's, or the illustrator's
+// redrawn copy of it.
+//
+// The author's archive holds the scripts that draw the figures. An illustrator
+// who redraws a figure afterwards makes those scripts stale, and the only
+// archive the paper took was the author's.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03: three presentation
+// reviews in a row (2427, 2431, 2434) held "§10 step 9 (Data and Code
+// Availability and submitted reproduction.zip)" as unfixed, and Referee 2436
+// went from weak accept to weak reject on a MUST for the illustrator: "The
+// documented rebuild command generates superseded figures." Illustrators 222
+// and 223 had each returned the author's archive with their drivers in it (56
+// members kept, 6 added); the paper went out with Author 340's archive.
+//
+// The illustrator's archive is taken when it was submitted after the author's
+// and holds every member of it: it is that archive redrawn, not another one.
+function submittedArchive(author, illustrator) {
+  if (!author.archivePath || !illustrator.archivePath) return author.archivePath;
+  if (entryTimeMs(illustrator.archiveEntry) <= entryTimeMs(author.archiveEntry)) return author.archivePath;
+  const kept = zipMemberNames(author.archivePath);
+  const offered = zipMemberNames(illustrator.archivePath);
+  if (!kept || !offered) return author.archivePath;
+  const holds = new Set(offered);
+  return kept.every((name) => holds.has(name)) ? illustrator.archivePath : author.archivePath;
 }
 
 function latestLaneResult({ root, cycleId, role }) {
@@ -490,9 +534,12 @@ function collectAuthoredDocument({ root, cycleId, preview = null }) {
   const authorLanes = withPreview(laneResultsOldestFirst({ root, cycleId, role: "author", sinceMs }), "author");
   const illustratorLanes = withPreview(laneResultsOldestFirst({ root, cycleId, role: "illustrator", sinceMs })
     .filter((entry) => !legacyIllustratorCitationAssignment(entry.path)), "illustrator");
-  const { folded: drawn, publishedBy: illustratorSource } = foldAuthoredResults(illustratorLanes);
+  const drawnFold = foldAuthoredResults(illustratorLanes);
+  const { folded: drawn, publishedBy: illustratorSource } = drawnFold;
   const drawnFigures = asArray(drawn.figures);
-  const { folded: authored, publishedBy: authorSource, experimentRequests, figureCaptions, archivePath } = foldAuthoredResults(authorLanes, drawnFigures);
+  const authorFold = foldAuthoredResults(authorLanes, drawnFigures);
+  const { folded: authored, publishedBy: authorSource, experimentRequests, figureCaptions } = authorFold;
+  const archivePath = submittedArchive(authorFold, drawnFold);
   const archiveDigest = archivePath && fileSha256(archivePath);
   const manuscript = authored?.manuscript || null;
 
@@ -741,4 +788,6 @@ module.exports = {
   applyAuthoredReport,
   applyAuthoredSectionsToImrad,
   latestLaneResult,
+  foldAuthoredResults,
+  submittedArchive,
 };
