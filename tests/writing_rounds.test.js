@@ -160,9 +160,27 @@ test("each review's findings go to one author lane and one illustrator lane, the
   assert.deepEqual(types(first), ["paper_high_impact_followup", "figure_submission_discipline_followup", "author_requested_experiment"],
     "the figures the illustrator is about to redraw are not checked against their sources");
   assert.equal(first.summary.figure_checks_held, true);
-  const [author] = first.actions;
+  const [author, illustrator] = first.actions;
   assert.deepEqual(author.blocker_reasons, ["R3: abstract", "R5: codes", "the claim outruns its evidence"], "one lane gets every finding of the round");
   assert.equal(author.priority, "critical");
+  // The lane's task is the round, not the first finding's rubric.
+  assert.equal(author.target_rubric, "review_round");
+  assert.equal(author.description,
+    "answer every finding of this review round in one revision of the paper: 3 findings (writing_guide_text, claim_strength), each listed in blocker_reasons");
+  assert.deepEqual(author.round_findings_from.map((from) => from.target_rubric), ["writing_guide_text", "claim_strength"]);
+  // One action is its own task and keeps it.
+  assert.equal(illustrator.target_rubric, "writing_guide_figures");
+  // A round that redraws several figures is not scoped to the first one.
+  const figureRound = paceWritingActions({
+    root, cycleId: "cyc", paperPath: "/papers/p.json", now: review + MIN, guideReview: reviewed,
+    actions: [
+      { type: "figure_submission_discipline_followup", preferred_role: "illustrator", target_rubric: "figure_evidence", blocker_reasons: ["3: the label has no source"], figure_repair_request: { figure_id: "3", image_path: "/figs/3.png" } },
+      { type: "figure_submission_discipline_followup", preferred_role: "illustrator", target_rubric: "writing_guide_figures", blocker_reasons: ["R8 (yaw-cut-rates): unequal axes"] },
+    ],
+  }).actions[0];
+  assert.equal(figureRound.figure_repair_request, undefined);
+  assert.equal(figureRound.target_rubric, "review_round");
+  assert.deepEqual(figureRound.blocker_reasons, ["3: the label has no source", "R8 (yaw-cut-rates): unequal axes"]);
   assert.equal(first.review_requested, false, "the next review waits for both writers");
 
   lane("followup-author-323", { action: "paper_high_impact_followup", at: review + 2 * MIN, state: "open" });

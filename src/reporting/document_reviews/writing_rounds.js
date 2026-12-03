@@ -36,6 +36,9 @@ const FULL_FIGURE_SET_ACTION = "paper_figure_full_set";
 const { REFEREE_ACTIONS } = require("./referee_review");
 // Every independent review of the rendered paper.
 const REVIEW_ACTIONS = new Set(["writing_guide_review", ...REFEREE_ACTIONS]);
+// The rubric of the lane that answers a whole review round
+// (runtime/codex_prompt.rs gives it the round as its task).
+const REVIEW_ROUND_RUBRIC = "review_round";
 // The gatekeeper's check of one drawn figure against its source tables
 // (figure_evidence.js). Its verdict holds for that image only.
 const FIGURE_CHECK_ACTION = "figure_claim_verification";
@@ -276,19 +279,35 @@ function roundStatus(lanes, anchorMs) {
   };
 }
 
-// One lane answers a round, so it is handed every finding of the round at once.
+// One lane answers a round, so it is handed every finding of the round at
+// once, and its task is the round.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03 (followup-author-336): the
+// round's ten findings, seven referee MUSTs among them, went out under the
+// first action's own task, "revise the manuscript ... for
+// data_code_availability". The author rewrote the availability statement in
+// six minutes and returned; the round counted as answered and the render went
+// back to its reviewers with nine findings as they were.
 function mergedRoundAction(due) {
   if (due.length === 1) return due[0];
   const reasons = [];
   for (const action of due) {
     for (const reason of asArray(action.blocker_reasons)) if (!reasons.includes(reason)) reasons.push(reason);
   }
-  return {
+  const rubrics = [...new Set(due.map((action) => action.target_rubric).filter(Boolean))];
+  const merged = {
     ...due[0],
+    target_rubric: REVIEW_ROUND_RUBRIC,
+    description: `answer every finding of this review round in one revision of the paper: ${reasons.length} findings`
+      + ` (${rubrics.join(", ")}), each listed in blocker_reasons`,
     priority: due.some((action) => action.priority === "critical") ? "critical" : due[0].priority,
     blocker_reasons: reasons,
     round_findings_from: due.map((action) => ({ type: action.type, target_rubric: action.target_rubric || null })),
   };
+  // A repair scoped to one figure keeps that figure alone from the lane's
+  // reply (document_artifacts/authored.js); a round redraws what it must.
+  delete merged.figure_repair_request;
+  return merged;
 }
 
 // Which of the review's actions go out now.

@@ -264,6 +264,10 @@ fn fit_prompt_to_byte_limit(
     (prompt, role_text, task, note)
 }
 
+/// The rubric of the lane that answers a whole review round
+/// (src/reporting/document_reviews/writing_rounds.js REVIEW_ROUND_RUBRIC).
+pub(crate) const REVIEW_ROUND_RUBRIC: &str = "review_round";
+
 /// The whole-paper stage tasks (src/reporting/document_reviews/writing_rounds.js).
 /// `{lane_dir}` and `{cycle_id}` are filled in for the lane.
 pub(crate) const AUTHOR_FULL_DRAFT_CLAUSE: &str = "\n\nWRITE THE WHOLE PAPER (THIS LANE'S TASK; OWNER DECISION 2026-12-03). You are not repairing a manuscript. You are writing this cycle's paper from its evidence, from the first sentence to the last reference, and what you submit REPLACES the manuscript: a field you leave out is left out of the paper. Return the complete manuscript (title, abstract, every section, references, the figure plan) and every declaration the Output Contract requires. You have 90 minutes of wall clock for this lane; use them on the paper. The published paper (document_review_context.paper.paper_path) is material you may read, not a base to edit, and planner_metadata.blocker_reasons lists what reviewers found in it so the new paper does not repeat it.\n\nWork in this order.\n1. Read your part of the writing guide in full.\n2. Read the evidence catalog's catalog_md in full (planner_metadata.evidence_catalog), then open the result tables of the strong runs you will use. Build the claim-evidence ledger from the whole catalog (rules 5a and 5b): the central claim, and for each supporting claim the strong verified runs that measure it, set its scope, or exclude its nearest rival explanation. A paper that reports one contrast while the catalog holds other strong, agreeing runs that bear on the same claim - another architecture, coverage level or support distance, a control that excludes a rival explanation - has left its evidence out.\n3. Decide the venue (Stage 0) and read its length limit. Write the full paper that venue prints: the problem with a worked instance, the related work positioned against the admitted references, methods a reader could re-run, each result with its number, denominator and interval, the alternative explanations and the runs that exclude them, and the discussion. Length comes from evidence and argument, never from filler; a manuscript far under the venue's limit while strong verified runs go unreported is unfinished.\n4. Plan the figures in manuscript.figures: one entry for every figure the argument needs, each with the id the text cites, its caption, and in source_artifact the result table or tables it is drawn from and the quantities it plots. The illustrator draws exactly this plan in the next lane and reads nothing else from you, so a figure you do not plan is not drawn.\n5. Write your reply JSON to draft.json in your lane directory ({lane_dir}) and render it: `node scripts/preview_paper.js --cycle {cycle_id} --draft {lane_dir}/draft.json --action paper_full_draft`. It prints the PDF path, the page count and the words per section. OPEN the PDF and read every page as the reviewer will (guide R14): a section that reads thin, a number without its denominator, a placeholder, a path, a term used before it is defined, a heading the template added. Fix draft.json and render again until the pages are the paper you mean. The figures in this preview are the previous set until the illustrator's lane has run; judge the text and where each figure is cited.\n6. Return the final JSON - the content of draft.json - with status \"submitted\". An experiment you would want is a request in additional_experiments_requested beside the complete paper written at the strength in hand (rule 1c), never a reason to return less than the paper. Return \"blocked\" only when the catalog holds no strong verified run for any claim, and say so.";
@@ -281,7 +285,52 @@ fn writing_stage_field<'a>(role_plan: Option<&'a Value>, field: &str) -> Option<
         .find_map(|action| action.get("writing_stage")?.get(field)?.as_str())
 }
 
+/// The task of the lane that answers a whole review round
+/// (src/reporting/document_reviews/writing_rounds.js mergedRoundAction): every
+/// finding of the round, numbered, where the lane reads its task.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03 (followup-author-336): the
+/// round's ten findings were in the role plan's blocker_reasons, 114,000
+/// characters into a 167,000-character prompt, under a task line that named the
+/// first finding's rubric. The author answered that one.
+fn review_round_clause(contract: &LaneContract, role_plan: Option<&Value>) -> Option<String> {
+    if !matches!(contract.role.as_str(), "author" | "illustrator") {
+        return None;
+    }
+    let queued = role_plan?.get("planner_metadata")?.get("review_action")?;
+    let round = [queued.get("review_action"), Some(queued)]
+        .into_iter()
+        .flatten()
+        .find(|action| action.get("target_rubric").and_then(Value::as_str) == Some(REVIEW_ROUND_RUBRIC))?;
+    let findings = round
+        .get("blocker_reasons")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|finding| !finding.trim().is_empty())
+        .enumerate()
+        .map(|(index, finding)| format!("{}. {}", index + 1, finding.trim()))
+        .collect::<Vec<_>>();
+    if findings.is_empty() {
+        return None;
+    }
+    let reply = if contract.role == "illustrator" {
+        " Return in figures each figure you redraw, under its published id; the paper keeps the rest of its inventory."
+    } else {
+        ""
+    };
+    Some(format!(
+        "\n\nANSWER THE WHOLE REVIEW ROUND (THIS LANE'S TASK). Every reviewer of the current render has reported, and their findings were held so that one lane answers them together: for the {role}, that lane is this one. The {count} findings are numbered below. Each of them is this lane's work, whichever section or figure it names; the first one is not the task. The next review reads the render this lane produces and reports again every finding it finds as it was.{reply}\n\n{findings}",
+        role = contract.role,
+        count = findings.len(),
+        findings = findings.join("\n"),
+    ))
+}
+
 fn writing_stage_clause(contract: &LaneContract, role_plan: Option<&Value>, action_type: &str) -> String {
+    if let Some(clause) = review_round_clause(contract, role_plan) {
+        return clause;
+    }
     let template = match (contract.role.as_str(), action_type) {
         ("author", FULL_DRAFT_ACTION) => AUTHOR_FULL_DRAFT_CLAUSE,
         ("illustrator", FULL_FIGURE_SET_ACTION) => ILLUSTRATOR_FULL_FIGURE_SET_CLAUSE,
@@ -1567,6 +1616,32 @@ mod prompt_dedupe_tests {
         // Other roles keep their context.
         let director = build_codex_prompt(&contract_for("lab-director"), Some(&plan("lab_director_requery_followup"))).unwrap();
         assert!(director.contains("HOW THE RESEARCH WAS RUN"));
+
+        // The lane that answers a review round reads the round as its task.
+        let round = |action: &str, repair: Value| json!({
+            "action_type": action,
+            "planner_metadata": {
+                "target_rubric": "review_round",
+                "figure_repair_request": repair,
+                "review_action": {"type": action, "review_action": {
+                    "type": action, "target_rubric": "review_round",
+                    "blocker_reasons": ["the availability statement names no archive", "referee MUST (Results): the second contrast is absent", " "],
+                }},
+            },
+        });
+        let answer = build_codex_prompt(&contract_for("author"), Some(&round("paper_high_impact_followup", Value::Null))).unwrap();
+        assert!(answer.contains("ANSWER THE WHOLE REVIEW ROUND"));
+        assert!(answer.contains("The 2 findings are numbered below."));
+        assert!(answer.contains("1. the availability statement names no archive\n2. referee MUST (Results): the second contrast is absent"));
+        assert!(!answer.contains("Return in figures each figure you redraw"));
+        let redraw = build_codex_prompt(&contract_for("illustrator"), Some(&round("figure_submission_discipline_followup", Value::Null))).unwrap();
+        assert!(redraw.contains("ANSWER THE WHOLE REVIEW ROUND") && redraw.contains("for the illustrator, that lane is this one"));
+        assert!(redraw.contains("Return in figures each figure you redraw, under its published id"));
+        assert!(!redraw.contains("This is an individual repair"));
+        // One finding's own action is not a round, and neither is another role's.
+        assert!(!repair.contains("ANSWER THE WHOLE REVIEW ROUND"));
+        let reviewer = build_codex_prompt(&contract_for("gatekeeper"), Some(&round("writing_guide_review", Value::Null))).unwrap();
+        assert!(!reviewer.contains("ANSWER THE WHOLE REVIEW ROUND"));
 
         use crate::runtime::codex_timeout_seconds;
         assert_eq!(codex_timeout_seconds(&contract_for("author"), Some(&plan(FULL_DRAFT_ACTION))), 5_400);
