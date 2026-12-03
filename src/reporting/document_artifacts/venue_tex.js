@@ -220,8 +220,13 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
     "\\end{abstract}",
     ...sections,
     ...figures,
-    // Flush floats before the bibliography so their order matches the text.
-    ...(figureBlocks.size && references.length ? ["\\clearpage"] : []),
+    // Flush floats before the bibliography so their order matches the text,
+    // and report where the body ends: the venue's page limit counts the body
+    // (writing guide section 8.8; figures.js buildPaperPdf reads the line,
+    // guide_checks.js pageLimitReasons checks it).
+    ...(references.length
+      ? ["\\clearpage", "\\typeout{RESEARCHLAB-BODY-PAGES=\\the\\numexpr\\value{page}-1\\relax.}"]
+      : []),
     references.length ? ["\\begin{thebibliography}{99}", ...references, "\\end{thebibliography}"].join("\n") : "",
     "\\end{document}",
     "",

@@ -63,6 +63,10 @@ const COMPOSITE = {
   question: "What changes at the observation cut?",
   panels: [{ letter: "a", shows: "paired outcomes on matched starts" }, { letter: "b", shows: "the contrast per seed" }],
 };
+// A caption opens with a bold title phrase and describes every panel by its
+// letter (guide_checks.js captionContractProblems).
+const contractCaption = (title) => `**${title}** a, Comparison of paired terminal outcomes on matched starts.`
+  + ` b, Trajectory of the contrast per seed.${" Bars are simultaneous 95% intervals over the fit pairs.".repeat(6)}`;
 // The text cites every panel at the sentence it supports (guide_checks.js uncitedPanels).
 const citesPanels = (count) => Array.from({ length: count }, (_, index) =>
   `Figure ${index + 1}a and b show the paired outcomes and the contrast per seed.`).join(" ");
@@ -571,7 +575,7 @@ test("document review advances when figure verdicts read the pinned inputs", (t)
   };
   const figures = ["yaw-cut-rates", "yaw-gap-distribution", "yaw-boundary-schematic"].map((id) => ({
     id, path: builtImage(`${id}.png`, rankedPlot), source_tables: [seeds, primary], generator,
-    caption: "Comparisons across fixed starts.",
+    caption: contractCaption("Comparisons across fixed starts."),
     claim_carried: "The comparison holds each physical start and checkpoint fixed and displays paired terminal-success outcomes for every eligible start.",
     ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 },
   }));
@@ -1046,7 +1050,7 @@ test("completed document drafts leave submitted work available for the paper gat
     const image = path.join(root, `${id}.png`);
     fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
     writeFigureManifest(image);
-    return { id, path: image, source_tables: [source], generator, caption: "Comparison on matched starts.",
+    return { id, path: image, source_tables: [source], generator, caption: contractCaption("Comparison on matched starts."),
       claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });
   const integration = "paper_integration_followup";
@@ -1193,7 +1197,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
     const image = path.join(root, `${id}.png`);
     fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
     writeFigureManifest(image);
-    return { id, path: image, source_tables: [source], generator, caption: "**Matched starts.** The outcomes are paired.",
+    return { id, path: image, source_tables: [source], generator, caption: contractCaption("Matched starts."),
       claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });
   const base = {
@@ -1300,7 +1304,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
   const tex = publish(rebuild());
   assert.match(tex, /\\section\{Data and Code Availability\}[\s\S]+regenerate\.py/);
   assert.match(tex, /\\section\{AI Use Disclosure\}\s+AI was used for editing/);
-  assert.ok(tex.includes("\\caption{\\textbf{Matched starts.} The outcomes are paired.}"));
+  assert.ok(tex.includes("\\caption{\\textbf{Matched starts.} a, Comparison of paired terminal outcomes"));
   // Each float is written before the paragraph that first cites it, and the
   // floats are flushed before the reference list.
   for (const id of ["rates", "distribution"]) {
@@ -1308,7 +1312,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
     assert.ok(float > 0 && float < tex.indexOf(`Figure~\\ref{fig:${id}}`), id);
     assert.ok(tex.indexOf("\\end{figure}", float) < tex.indexOf("\\clearpage"), id);
   }
-  assert.match(tex, /\n\\clearpage\n\\begin\{thebibliography\}/);
+  assert.match(tex, /\n\\clearpage\n\\typeout\{RESEARCHLAB-BODY-PAGES=[^\n]*\n\\begin\{thebibliography\}/);
   assert.ok(tex.includes("\\cite{study0}") && tex.includes("\\bibitem{study0} Lee K.")
     && tex.includes("Figure~\\ref{fig:rates}") && tex.includes("Figure~\\ref{fig:distribution}"));
   const repaired = review();
@@ -1372,14 +1376,14 @@ test("an author can resolve a caption finding after the full figure set has been
   const generator = path.join(root, "draw.py");
   fs.writeFileSync(source, "pair,contrast\n1,0.25\n2,0.50\n3,0.75\n");
   fs.writeFileSync(generator, "# fixture");
-  const oldCaption = "The common conditional mean gap change is 50 percentage points.";
-  const newCaption = "The observed mean gap change across three fit pairs is 50 percentage points. The interval gives simultaneous coverage across both contrasts.";
+  const oldCaption = contractCaption("The common conditional mean gap change is 50 percentage points.");
+  const newCaption = `${contractCaption("The observed mean gap change across three fit pairs is 50 percentage points.")} The interval gives simultaneous coverage across both contrasts.`;
   const prose = "The comparison held each physical start fixed while varying the observation cut and measured paired policy outcomes across the recorded panel.";
   const figures = ["rates", "distribution", "3", "4"].map((id, i) => {
     const image = path.join(root, `${id}.png`);
     fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
     writeFigureManifest(image);
-    return { id, path: image, source_tables: [source], generator, caption: i === 0 ? oldCaption : "Paired outcomes.",
+    return { id, path: image, source_tables: [source], generator, caption: i === 0 ? oldCaption : contractCaption("Paired outcomes."),
       claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });
   const key = fullDraftKey({ root, cycleId: CYCLE });
@@ -1507,7 +1511,9 @@ test("an author can resolve a caption finding after the full figure set has been
     { ...edit, caption: "Stale prose." }] });
   const revised = publish();
   assert.deepEqual(revised.paper.figures, original.paper.figures.map((figure, i) => i === 0 ? { ...figure, caption: newCaption } : figure));
-  assert.ok(revised.tex.includes(newCaption) && !revised.tex.includes(oldCaption));
+  assert.ok(revised.tex.includes("The interval gives simultaneous coverage across both contrasts.")
+    && revised.tex.includes("The observed mean gap change across three fit pairs")
+    && !revised.tex.includes("The common conditional mean gap change"));
   assert.equal(revised.paper.figure_panels[0].caption, newCaption);
   assert.match(revised.tex, /two distinct starts/);
   const pending = review();

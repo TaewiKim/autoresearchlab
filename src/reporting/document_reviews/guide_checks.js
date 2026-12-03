@@ -352,6 +352,122 @@ function uncitedPanels(paper) {
     .filter(Boolean);
 }
 
+// The panel letters a caption describes: "a, Schematic of ...", "(b) Comparison
+// of ...", "**c**, ...", "c and d, ...", "a-c, ...", "Panel d shows ...". The
+// article "a" is followed by a word, a panel letter by punctuation.
+function captionPanelLetters(caption) {
+  const text = String(caption || "");
+  const letters = new Set();
+  const group = "[A-Za-z](?:\\s*(?:,|and|&|to|[\\u2013\\u2014-])\\s*[A-Za-z](?![A-Za-z]))*";
+  const forms = [
+    new RegExp(`\\((${group})\\)`, "g"),
+    new RegExp(`\\*\\*\\(?(${group})\\)?[,.:|]?\\*\\*`, "g"),
+    new RegExp(`(?<![\\w'\\u2019.(*])(${group})(?=\\s*[,:|)]|\\.\\s+[A-Z(])`, "g"),
+    new RegExp(`\\b[Pp]anels?\\s+(${group})(?![A-Za-z])`, "g"),
+  ];
+  for (const form of forms) {
+    for (const [, run] of text.matchAll(form)) {
+      let previous = null;
+      let ranged = false;
+      for (const token of run.match(/and|to|[A-Za-z]|[,&\u2013\u2014-]/g) || []) {
+        if (!/^[A-Za-z]$/.test(token)) {
+          ranged = /^(?:to|[\u2013\u2014-])$/.test(token);
+          continue;
+        }
+        const letter = token.toLowerCase();
+        if (ranged && previous) {
+          for (let code = previous.charCodeAt(0) + 1; code < letter.charCodeAt(0); code += 1) letters.add(String.fromCharCode(code));
+        }
+        letters.add(letter);
+        previous = letter;
+        ranged = false;
+      }
+    }
+  }
+  return letters;
+}
+
+// Section 8.8, the caption contract: a caption opens with the bold title
+// phrase, describes every panel by its letter and runs about 80 to 150 words.
+// What it says of each panel is the reviewer's to read; that it says something
+// of each is counted here, on the panels the figure kit laid out
+// (figure_build.js) or those the illustrator declares. The bounds leave a
+// quarter either side of the guide's "about".
+const CAPTION_WORDS = { stated: "about 80 to 150", fewest: 60, most: 190 };
+function captionContractProblems(paper) {
+  return asArray(paper?.figures)
+    .map((figure, index) => {
+      if (!figure?.path) return null;
+      const built = figureBuild(figure).manifest;
+      const letters = asArray(built ? built.panels : figure.panels)
+        .map((panel) => String(panel?.letter || "").trim().toLowerCase())
+        .filter((letter) => /^[a-z]$/.test(letter));
+      if (letters.length < 2) return null;
+      const caption = String(figure.caption || "");
+      const problems = [];
+      if (!/^\s*\*\*[^*]+\*\*/.test(caption)) problems.push("no bold title phrase");
+      const described = captionPanelLetters(caption);
+      const missing = letters.filter((letter) => !described.has(letter));
+      if (missing.length) problems.push(`${missing.length === 1 ? "panel" : "panels"} ${missing.join(", ")} not described`);
+      const words = (caption.replace(/\*\*/g, " ").match(/[A-Za-z0-9][^\s]*/g) || []).length;
+      if (words < CAPTION_WORDS.fewest || words > CAPTION_WORDS.most) problems.push(`${words} words`);
+      return problems.length ? { figure_number: index + 1, problems } : null;
+    })
+    .filter(Boolean);
+}
+
+// One reason names every figure (as figureCompositionReasons does): the cycle
+// status shows the first four blockers of a paper.
+function figureTextReasons(paper) {
+  const panels = uncitedPanels(paper);
+  const captions = captionContractProblems(paper);
+  const reasons = [];
+  if (panels.length) {
+    const single = panels.length === 1 && panels[0].panels.length === 1;
+    reasons.push(`Section 8.8: ${panels.map(({ figure_number: number, panels: letters }) =>
+      `Figure ${number} ${letters.length === 1 ? "panel" : "panels"} ${letters.join(", ")}`).join("; ")}`
+      + ` ${single ? "is" : "are"} not cited in the text; every panel is cited at the sentence it supports`
+      + ` ("Figure ${panels[0].figure_number}${panels[0].panels[0]}")`);
+  }
+  if (captions.length) {
+    reasons.push(`Section 8.8 (caption contract): ${captions.map(({ figure_number: number, problems }) =>
+      `Figure ${number} (${problems.join("; ")})`).join(", ")}; a caption opens with a bold title phrase ("**...**"),`
+      + ` describes every panel by its letter ("a, Schematic of ...") and runs ${CAPTION_WORDS.stated} words`);
+  }
+  return { reasons, findings: panels.length + captions.length };
+}
+
+// Section 8.8 (Space) and section 10 step 3: the body is within the page limit
+// after the last figure change. Read from the compiled paper
+// (document_artifacts/figures.js buildPaperPdf, venue_tex.js) against the limit
+// the author records as a number; a limit recorded only as text cannot be
+// checked, and is asked for (null records a venue that sets none).
+function pageLimitReasons(paper) {
+  const build = paper?.paper_pdf_build || {};
+  const body = Number(build.body_pages);
+  if (build.passed !== true || !Number.isInteger(body) || body < 1) return [];
+  const format = paper?.target_venue?.format || {};
+  const limit = Number(format.body_page_limit);
+  const reasons = [];
+  if (Number.isInteger(limit) && limit > 0) {
+    if (body > limit) {
+      reasons.push(`Section 8.8 (Space): the body of the compiled paper ends on page ${body} and the venue allows ${limit};`
+        + " recover the space first from prose that duplicates a panel, then from captions");
+    }
+  } else if (format.body_page_limit === undefined && String(format.length_limit || "").trim()) {
+    reasons.push("Section 8.8 (Space): the venue's length limit is recorded only as text; state"
+      + " target_venue.format.body_page_limit, the number of pages the venue allows the body of this submission,"
+      + ` so that the compiled paper (its body ends on page ${body}) is checked against it`);
+  }
+  const oversize = Number(build.floats_too_large) || 0;
+  if (oversize) {
+    reasons.push(`Section 8.8 (Space): ${oversize} ${oversize === 1 ? "float is" : "floats are"} taller than the page in the compiled paper;`
+      + " a figure and its caption fit on one page");
+  }
+  return reasons;
+}
+
 module.exports = {
-  guideChecks, manuscriptText, proseStatistics, figureCitationChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, uncitedPanels, RESEARCH_PROCESS,
+  guideChecks, manuscriptText, proseStatistics, figureCitationChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, uncitedPanels,
+  captionPanelLetters, captionContractProblems, figureTextReasons, pageLimitReasons, RESEARCH_PROCESS,
 };

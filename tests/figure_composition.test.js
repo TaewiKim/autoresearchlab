@@ -7,8 +7,11 @@ const fs = require("fs");
 
 const { collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { renderVenuePaperTex } = require("../src/reporting/document_artifacts/venue_tex");
-const { figureCitationChecks, figureCompositionReasons, uncitedPanels } = require("../src/reporting/document_reviews/guide_checks");
-const { paperFigureRubricFollowupActions } = require("../src/reporting/document_reviews/requests");
+const {
+  figureCitationChecks, figureCompositionReasons, uncitedPanels, captionPanelLetters, captionContractProblems, pageLimitReasons,
+} = require("../src/reporting/document_reviews/guide_checks");
+const { paperFigureRubricFollowupActions, paperAuthorFollowupActions } = require("../src/reporting/document_reviews/requests");
+const { buildPaperPdf } = require("../src/reporting/document_artifacts/figures");
 
 // OWNER DECISION 2026-12-03: a main figure is a composite at the full text
 // width that answers one question in several panels (writing guide section 8).
@@ -141,7 +144,7 @@ test("a figure is printed where the text first cites it, under its number in the
     "Nothing cites the third.",
     // A figure no paragraph cites is still printed, after the text and before the references.
     "\\setcounter{figure}{2}\n\\begin{figure}[t]", "\\label{fig:3}",
-    "\n\\clearpage\n\\begin{thebibliography}",
+    "\n\\clearpage\n\\typeout{RESEARCHLAB-BODY-PAGES=",
   ].map(at);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   // Each figure is written once.
@@ -295,9 +298,121 @@ test("every panel of a composite is cited in the text at the sentence it support
   assert.deepEqual(missing("Figure 1 a comparison. Figure 2a–c. Figure 3ab. Figure 4a and b."), ["1:abcd", "3:ab"]);
 
   const { paperRubric } = require("../src/reporting/document_reviews");
-  const item = paperRubric(paper("Figure 1a-d, Figure 2a and Figure 3a and b are cited."))
-    .find(({ name }) => name === "figures_cited_and_reproducible");
+  const rubric = paperRubric(paper("Figure 1a-d, Figure 2a and Figure 3a and b are cited."));
+  const item = rubric.find(({ name }) => name === "figure_captions_and_panel_citations");
   assert.ok(item.reasons.includes('Section 8.8: Figure 2 panels b, c are not cited in the text; every panel is cited at the sentence it supports ("Figure 2b")'));
-  // The illustrator is not asked to redraw for a citation the author owes.
-  assert.ok(!item.illustration_reasons.some((reason) => reason.startsWith("Section 8.8: Figure 2")));
+  assert.equal(item.blocking, true);
+  // The citation is the author's to write: the finding is an action of the
+  // author's round, and the illustrator is not asked to redraw for it.
+  // Counted in figures_cited_and_reproducible, the finding holds the figure
+  // gate and no lane is asked to clear it.
+  const asked = paperAuthorFollowupActions(rubric).find((action) => action.target_rubric === "figure_captions_and_panel_citations");
+  assert.equal(asked.preferred_role, "author");
+  assert.ok(asked.blocker_reasons.some((reason) => reason.startsWith("Section 8.8: Figure 2 panels b, c")));
+  assert.ok(!paperFigureRubricFollowupActions(rubric).some((action) => action.blocker_reasons.some((reason) => /not cited in the text/.test(reason))));
+  const cited = rubric.find(({ name }) => name === "figures_cited_and_reproducible");
+  assert.ok(!cited.reasons.some((reason) => /panels b, c/.test(reason)));
+});
+
+test("a caption opens with a bold title phrase and describes every panel by its letter", () => {
+  // Writing guide section 8.8, the caption contract.
+  const letters = (caption) => [...captionPanelLetters(caption)].sort().join("");
+  // The article "a" is followed by a word; a panel letter by punctuation.
+  assert.equal(letters("**The cut changes the gap.** a, Recorded reset with a simultaneous interval. b, Terminal error. c, Counts per cut, with a 95% interval."), "abc");
+  assert.equal(letters("**The cut changes the gap.** (a) Instance at a fixed start. (b-d) Rates at a cut."), "abcd");
+  assert.equal(letters("**The cut changes the gap.** **a**, Schematic of a reset. **b** | Comparison. Panels c and d show a rate; panel e shows it."), "abcde");
+  assert.equal(letters("**The cut changes the gap.** A, Schematic. B, Comparison. C\u2013E, Rates."), "abcde");
+  assert.equal(letters("Comparison of a method and a baseline at a threshold, with a rate (95% interval)."), "");
+
+  const { image } = texLab();
+  const panels = (count) => [..."abcdef".slice(0, count)].map((letter) => panel(letter, `quantity ${letter}`));
+  const filler = Array(12).fill("Bars are simultaneous 95% intervals over the fit pairs.").join(" ");
+  const paper = {
+    target_venue: VENUE,
+    sections: [{ heading: "Results", text: "Figure 1a-c, Figure 2a and b, Figure 3a and b and Figure 4a and b are cited." }],
+    figures: [
+      { id: "1", path: image("one.png"), panels: panels(3), caption: `**The cut changes the gap.** a, Schematic of the reset. b, Comparison of the errors. c, Counts per cut. ${filler}` },
+      { id: "2", path: image("two.png"), panels: panels(2), caption: `Comparison of rates. a, Rates per cut. ${filler}` },
+      { id: "3", path: image("three.png"), panels: panels(2), caption: "**Rates agree.** a, Rates per cut. b, Rates per recipe." },
+      { id: "4", path: image("four.png"), panels: panels(2), caption: `**Rates agree.** a, Rates per cut. b, Rates per recipe. ${filler} ${filler} ${filler}` },
+      // One panel is the composition check's finding, and a planned figure is not in the paper yet.
+      { id: "5", path: image("five.png"), panels: panels(1), caption: "Rates." },
+      { id: "planned", panels: panels(2), caption: "Rates." },
+    ],
+  };
+  assert.deepEqual(captionContractProblems(paper), [
+    { figure_number: 2, problems: ["no bold title phrase", "panel b not described"] },
+    { figure_number: 3, problems: ["10 words"] },
+    { figure_number: 4, problems: ["334 words"] },
+  ]);
+
+  const { paperRubric } = require("../src/reporting/document_reviews");
+  const rubric = paperRubric(paper);
+  const item = rubric.find(({ name }) => name === "figure_captions_and_panel_citations");
+  assert.deepEqual(item.reasons, [
+    "Section 8.8 (caption contract): Figure 2 (no bold title phrase; panel b not described), Figure 3 (10 words), Figure 4 (334 words);"
+    + ' a caption opens with a bold title phrase ("**...**"), describes every panel by its letter ("a, Schematic of ...") and runs about 80 to 150 words',
+  ]);
+  assert.deepEqual([item.score, item.blocking], [70, true]);
+  // The author revises a caption (figure_caption_revisions).
+  assert.equal(paperAuthorFollowupActions(rubric).find((action) => action.target_rubric === item.name).preferred_role, "author");
+
+  const kept = { ...paper, figures: [paper.figures[0]], sections: [{ heading: "Results", text: "Figure 1a-c is cited." }] };
+  const clear = paperRubric(kept).find(({ name }) => name === "figure_captions_and_panel_citations");
+  assert.deepEqual([clear.score, clear.blocking, clear.reasons], [100, false, []]);
+  // A deck venue's captions sit on its slides.
+  const deck = { ...paper, target_venue: { ...VENUE, format: { figure_submission: "figure_deck" } } };
+  assert.equal(paperRubric(deck).find(({ name }) => name === "figure_captions_and_panel_citations").blocking, false);
+});
+
+test("the body of the compiled paper ends within the venue's page limit", (t) => {
+  // Writing guide section 8.8 (Space) and section 10 step 3.
+  const build = (body, extra = {}) => ({ attempted: true, passed: true, pages: body + 1, body_pages: body, floats_too_large: 0, ...extra });
+  const paper = (format, pdf) => ({ target_venue: { ...VENUE, format: { ...VENUE.format, ...format } }, paper_pdf_build: pdf });
+  assert.deepEqual(pageLimitReasons(paper({ length_limit: "8 pages excluding references", body_page_limit: 8 }, build(8))), []);
+  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 8 }, build(9))), [
+    "Section 8.8 (Space): the body of the compiled paper ends on page 9 and the venue allows 8;"
+    + " recover the space first from prose that duplicates a panel, then from captions",
+  ]);
+  // A limit the author recorded only as text is asked for as a number.
+  assert.match(pageLimitReasons(paper({ length_limit: "Stage 2 permits up to 8 pages excluding references." }, build(5)))[0],
+    /^Section 8\.8 \(Space\): the venue's length limit is recorded only as text; state target_venue\.format\.body_page_limit, .* \(its body ends on page 5\)/);
+  // No stated limit, a venue without one, and a paper that did not compile have nothing to compare.
+  assert.deepEqual(pageLimitReasons(paper({}, build(5))), []);
+  assert.deepEqual(pageLimitReasons(paper({ length_limit: "none", body_page_limit: null }, build(5))), []);
+  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 4 }, { attempted: true, passed: false })), []);
+  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 4 }, undefined)), []);
+  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 8 }, build(6, { floats_too_large: 2 }))), [
+    "Section 8.8 (Space): 2 floats are taller than the page in the compiled paper; a figure and its caption fit on one page",
+  ]);
+
+  const { paperRubric } = require("../src/reporting/document_reviews");
+  const rubric = paperRubric(paper({ body_page_limit: 8 }, build(9)));
+  const item = rubric.find(({ name }) => name === "venue_page_limit");
+  assert.deepEqual([item.score, item.blocking, item.reasons.length], [80, true, 1]);
+  assert.equal(paperAuthorFollowupActions(rubric).find((action) => action.target_rubric === "venue_page_limit").preferred_role, "author");
+  assert.equal(paperRubric(paper({ body_page_limit: 8 }, build(8))).find(({ name }) => name === "venue_page_limit").blocking, false);
+
+  // The renderer reports where the body ends, and the build reads it.
+  const { dir, image } = texLab();
+  const tex = renderVenuePaperTex({
+    target_venue: VENUE, title: "T",
+    sections: [{ heading: "Results", text: "Figure 1 shows the rate [ref-1]." }],
+    figures: [{ id: "1", path: image("one.png"), caption: "Rates." }],
+    references: [{ id: "ref-1", citation: "A. Author. A title. 2026." }],
+  }, { documentclass: "\\documentclass{article}", preamble: [] });
+  assert.match(tex, /\n\\clearpage\n\\typeout\{RESEARCHLAB-BODY-PAGES=\\the\\numexpr\\value\{page\}-1\\relax\.\}\n\\begin\{thebibliography\}/);
+  const texPath = path.join(dir, "paper.tex");
+  fs.writeFileSync(texPath, [
+    "\\documentclass{article}", "\\begin{document}", "One.\\newpage Two.\\newpage Three.",
+    "\\clearpage", "\\typeout{RESEARCHLAB-BODY-PAGES=\\the\\numexpr\\value{page}-1\\relax.}",
+    "\\begin{thebibliography}{9}\\bibitem{a} A. Author. A title. 2026.\\end{thebibliography}", "\\end{document}", "",
+  ].join("\n"));
+  const built = buildPaperPdf(texPath);
+  if (!built.paper_pdf_build.attempted) return t.skip("pdflatex is not installed");
+  assert.equal(built.paper_pdf_build.passed, true);
+  assert.deepEqual(
+    [built.paper_pdf_build.pages, built.paper_pdf_build.body_pages, built.paper_pdf_build.floats_too_large],
+    [4, 3, 0],
+  );
 });

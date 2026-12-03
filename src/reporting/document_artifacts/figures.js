@@ -139,6 +139,11 @@ function buildPaperPdf(paperTexPath, { templateDir = null } = {}) {
   }
   const errorLogPath = texPath.replace(/\.tex$/i, ".pdf-build-error.log");
   if (fs.existsSync(errorLogPath)) fs.rmSync(errorLogPath, { force: true });
+  // pdflatex breaks its terminal lines at 79 characters.
+  const unbroken = lastOutput.replace(/\r?\n/g, "");
+  const pages = /Output written on .*?\((\d+) pages?, \d+ bytes\)/.exec(unbroken);
+  // Written by the venue renderer where the body ends (venue_tex.js).
+  const bodyPages = /^RESEARCHLAB-BODY-PAGES=(\d+)\.$/m.exec(lastOutput);
   return {
     paper_pdf_path: fs.existsSync(pdfPath) ? pdfPath : null,
     paper_pdf_build: {
@@ -146,6 +151,9 @@ function buildPaperPdf(paperTexPath, { templateDir = null } = {}) {
       passed: fs.existsSync(pdfPath),
       engine: pdflatex,
       passes: 2,
+      ...(pages ? { pages: Number(pages[1]) } : {}),
+      ...(bodyPages ? { body_pages: Number(bodyPages[1]) } : {}),
+      floats_too_large: (unbroken.match(/Float too large for page/g) || []).length,
       bytes: fs.existsSync(pdfPath) ? fs.statSync(pdfPath).size : 0,
       log_tail: lastOutput.split(/\r?\n/).slice(-8),
     },

@@ -2,7 +2,7 @@
 
 const fs = require("fs");
 const {
-  guideChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, uncitedPanels,
+  guideChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, figureTextReasons, pageLimitReasons,
 } = require("./document_reviews/guide_checks");
 const { figureBuildReasons, unbuiltFigures } = require("./document_reviews/figure_build");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
@@ -647,8 +647,9 @@ function paperRubric(paper) {
   const abstractHasNumber = /\d/.test(resultsText);
   const guide = guideChecks(paper);
   const uncited = uncitedFigures(paper);
-  // A deck venue's panels are slides, cited as figures.
-  const uncitedPanelRows = venueUsesDirectFigureInsertion(paper) ? uncitedPanels(paper) : [];
+  // A deck venue's panels are slides, cited as figures and captioned there.
+  const figureText = venueUsesDirectFigureInsertion(paper) ? figureTextReasons(paper) : { reasons: [], findings: 0 };
+  const pageLimit = pageLimitReasons(paper);
   const figureCount = venueUsesDirectFigureInsertion(paper)
     ? asArray(paper?.figures).length
     : Math.max(asArray(paper?.figure_panels).length, asArray(paper?.tables_and_figures).length);
@@ -688,16 +689,9 @@ function paperRubric(paper) {
         Math.max(0, 100
           - (figureCount === 0 ? 40 : 0)
           - uncited.length * 10
-          - uncitedPanelRows.length * 10
           - reproducibleFigures.reasons.length * 12),
         [
           ...uncited.map((number) => `R27 (g): Figure ${number} is not the subject of any sentence`),
-          // One reason names every figure (as figureCompositionReasons does).
-          ...(uncitedPanelRows.length ? [`Section 8.8: ${uncitedPanelRows.map(({ figure_number: number, panels }) =>
-            `Figure ${number} ${panels.length === 1 ? "panel" : "panels"} ${panels.join(", ")}`).join("; ")}`
-            + ` ${uncitedPanelRows.length === 1 && uncitedPanelRows[0].panels.length === 1 ? "is" : "are"} not cited in the text;`
-            + " every panel is cited at the sentence it supports"
-            + ` ("Figure ${uncitedPanelRows[0].figure_number}${uncitedPanelRows[0].panels[0]}")`] : []),
           ...figureProductionReasons,
         ],
       ),
@@ -717,6 +711,20 @@ function paperRubric(paper) {
       // did not run on is not in the paper yet, whatever the average.
       blocking: build.length > 0,
       illustration_reasons: build,
+    },
+    {
+      // The text's part of the figures: the author cites the panels and can
+      // revise a caption (figure_caption_revisions), so this item is the
+      // author's and its findings reach the author's round (requests.js
+      // paperAuthorRubric). Counted inside figures_cited_and_reproducible,
+      // an uncited panel holds the figure gate and no lane is asked to cite
+      // it: that item asks the illustrator, and only for production findings.
+      ...scoreItem("figure_captions_and_panel_citations", Math.max(0, 100 - figureText.findings * 10), figureText.reasons),
+      blocking: figureText.reasons.length > 0,
+    },
+    {
+      ...scoreItem("venue_page_limit", Math.max(0, 100 - pageLimit.length * 20), pageLimit),
+      blocking: pageLimit.length > 0,
     },
     scoreItem(
       "data_code_availability",
