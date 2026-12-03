@@ -474,6 +474,25 @@ test("a figure is drawn with the paper's style sheet, and a set with one", () =>
     /2 different style sheets \(1 \| 2\)/);
 });
 
+test("a fix to the figure kit does not make a built figure's inputs differ", () => {
+  // MEASURED ON cycle-a-20260919, 2026-12-03 17:31 UTC: the manifests
+  // of Figures 1 to 3 named the kit by its sha256, the kit changed by four
+  // lines, and each figure's source was "missing or differs".
+  const { figureSourceInputs } = require("../src/reporting/figure_sources");
+  const { dir, image } = texLab();
+  const kit = path.resolve(__dirname, "..", "drivers", "figures", "figure_kit.py");
+  const table = path.join(dir, "fits.csv");
+  fs.writeFileSync(table, ["fit,gap", "1,0.5", ""].join(String.fromCharCode(10)));
+  const built = image("built.png");
+  const manifestPath = writeFigureManifest(built);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  manifest.sources = [{ path: kit, sha256: "e".repeat(64) }, { path: table, sha256: "f".repeat(64) }];
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  const inputs = figureSourceInputs({ id: "1", path: built, source_tables: [kit, table] }, { root: dir, cycleId: "c" });
+  // The kit is read as it is; a table of the study is still held to its bytes.
+  assert.deepEqual(inputs, [{ file: kit, original: kit }, { file: table, original: table, sha256: "f".repeat(64) }]);
+});
+
 test("a plot panel shows more than a sentence carries, as the kit counted it on the render", () => {
   const { figureBuild, figureBuildReasons, panelEvidence } = require("../src/reporting/document_reviews/figure_build");
   const { image } = texLab();

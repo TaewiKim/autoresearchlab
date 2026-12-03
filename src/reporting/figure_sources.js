@@ -3,7 +3,18 @@
 const path = require("path");
 const { writeFileAtomic } = require("../shared/json");
 const { fileSha256 } = require("./document_reviews/guide_review");
-const { figureBuild } = require("./document_reviews/figure_build");
+const { KIT_PATH, figureBuild } = require("./document_reviews/figure_build");
+
+// The figure kit is the harness's program, not a figure's data. A manifest
+// names it as a drawing input by its bytes, and a fix to the kit changes them.
+// Which kit a figure was built with is the manifest's kit_version, and the
+// review decides by that version whether a figure is drawn again.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03 17:31 UTC: a four-line
+// change to the kit (fa6b2e04) made the review report for each of Figures 1 to
+// 3 that its "source artifact is missing or differs from the figure build
+// input (/work/researchlab/drivers/figures/figure_kit.py)".
+const KIT_FILE = path.resolve(__dirname, "..", "..", KIT_PATH);
 
 function figureSourceTables(figure) {
   // MEASURED ON cycle-a-20260919, 2026-12-01: drawing lanes used
@@ -42,6 +53,7 @@ function figureSourceInputs(figure, { root, cycleId } = {}) {
   const digests = new Map((Array.isArray(manifest?.sources) ? manifest.sources : [])
     .map((source) => [source?.path, source?.sha256]));
   return sources.map((original) => {
+    if (path.resolve(original) === KIT_FILE) return { file: original, original };
     const sha256 = digests.get(path.resolve(original));
     const name = path.basename(original);
     const prefix = `${cycleId}-paper-`;
