@@ -270,8 +270,12 @@ pub(crate) fn model_route_parameter(
     // MEASURED ON cycle-a-20260919, 2026-12-03: followup-illustrator-218
     // drew the paper's whole figure set on gpt-6.2-sol at high effort, and the
     // owner judged the figures far under the bar.
+    // OWNER DECISION 2026-12-04: the concept figure has a reviewer of its own
+    // (src/reporting/document_reviews/referee_review.js), who judges a picture
+    // and is routed as the presentation reviewer is.
     let presentation = role == "illustrator"
-        || (role == "gatekeeper" && routing_task.contains("writing_guide_review"));
+        || (role == "gatekeeper"
+            && (routing_task.contains("writing_guide_review") || routing_task.contains("paper_concept_figure_review")));
     let mut model = if astra_eligible || presentation {
         CODEX_ASTRA_MODEL
     } else {
@@ -1400,6 +1404,7 @@ mod model_route_tests {
             ("illustrator", "paper_figure_full_set"),
             ("illustrator", "figure_submission_discipline_followup"),
             ("gatekeeper", "writing_guide_review"),
+            ("gatekeeper", "paper_concept_figure_review"),
         ] {
             let route = model_route_parameter(role, "codex-agent", action, "", 70_000, 0, false, false, CODEX_DEFAULT_AGENT_MODEL);
             assert_eq!(route["model"], CODEX_ASTRA_MODEL, "{role} {action}");

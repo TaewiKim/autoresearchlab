@@ -969,7 +969,7 @@ require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " 
   assert.equal(refereed.writing_guide_review_pending, true);
   assert.ok(refereed.paper_blockers.some((reason) => /no independent referee review/.test(reason)), JSON.stringify(refereed.paper_blockers));
   assert.deepEqual(refereed.recommended_followup_actions.filter(({ preferred_role }) => preferred_role === "gatekeeper").map(({ type }) => type),
-    ["paper_referee_novelty_review", "paper_referee_experiments_review"]);
+    ["paper_referee_novelty_review", "paper_referee_experiments_review", "paper_concept_figure_review"]);
   assert.equal(refereed.recommended_followup_actions[0].referee_review_request.paper_tex_path, request.paper_tex_path);
   assert.equal(build().paper_path, first.paper_path);
   assert.equal(digest(first.paper_tex_path), evidence.tex_sha256, "nor can it overwrite the render its referees are reading");
@@ -978,7 +978,8 @@ require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " 
   const passed = review();
   assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
   assert.equal(passed.decision_reason,
-    "high-impact manuscript gate passed; referees: novelty and significance 7/10 accept; experiments and statistics 7/10 accept",
+    "high-impact manuscript gate passed; referees: novelty and significance 7/10 accept; experiments and statistics 7/10 accept;"
+      + " the concept figure lowest criterion 4/5",
     "a pass reports what the referees would decide");
   assert.equal(passed.referee_review.mean_score, 7);
   const advanced = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
@@ -1644,6 +1645,8 @@ test("the same paper can clear referee churn through its submitted reproducibili
   const novelty = "paper_referee_novelty_review";
   const experiments = "paper_referee_experiments_review";
   const meta = "paper_referee_meta_review";
+  const concept = "paper_concept_figure_review";
+  const conceptAtTheBar = { concept_figure: "Figure 1a", must: [], criteria: Object.fromEntries(["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"].map((name) => [name, 4])) };
   const guideAction = "writing_guide_review";
   const actionRequest = (state, action) => state.recommended_followup_actions.find(({ type }) => type === action)?.referee_review_request;
   const receipt = (n, action, minutes, request, data, archiveSha) => {
@@ -1677,6 +1680,8 @@ test("the same paper can clear referee churn through its submitted reproducibili
   receipt(2420, guideAction, -26, first, guideVerdict(first, [violation]), checkedArchive(first));
   const experimentRequest = actionRequest(initial, experiments);
   receipt(2422, experiments, -22, experimentRequest, { must: [], score: 7 }, checkedArchive(experimentRequest));
+  const conceptRequest = actionRequest(initial, concept);
+  receipt(2417, concept, -24, conceptRequest, conceptAtTheBar, checkedArchive(conceptRequest));
   const metaRequest = actionRequest(review(), meta);
   receipt(2423, meta, -6, metaRequest, { checks: [{ id: "N1", status: "confirmed" }] }, checkedArchive(metaRequest));
   const blocked = review();
@@ -1723,14 +1728,16 @@ test("the same paper can clear referee churn through its submitted reproducibili
   const bound = JSON.parse(fs.readFileSync(guideReceipt));
   bound.review_evidence.reproduction_archive_sha256 = checkedArchive(next);
   writeJson(guideReceipt, bound);
-  for (const [i, action] of [novelty, experiments].entries()) {
+  for (const [i, action] of [novelty, experiments, concept].entries()) {
     const request = actionRequest(pending, action);
-    assert.deepEqual(request.reproduction_archive, next.reproduction_archive);
+    // The concept-figure reviewer reads a picture and is not sent the archive.
+    assert.deepEqual(request.reproduction_archive, action === concept ? undefined : next.reproduction_archive);
     const prior_checks = (request.previous_musts || []).map(({ id }) => ({ id, status: "fixed" }));
-    receipt(2425 + i, action, 4 + i, request, { must: [], prior_checks, score: 7 }, checkedArchive(request));
+    receipt(2425 + i, action, 4 + i, request,
+      action === concept ? { ...conceptAtTheBar, prior_checks } : { must: [], prior_checks, score: 7 }, checkedArchive(request));
   }
   for (const [i, request] of pending.figure_verification_requests.entries()) {
-    const dir = finish(`followup-gatekeeper-${2427 + i}`, "figure_claim_verification", 6,
+    const dir = finish(`followup-gatekeeper-${2431 + i}`, "figure_claim_verification", 6,
       { figure_verification_request: request });
     writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{ figure_id: request.figure_id,
       verified: true, checked_against: source, checked_sources: request.source_tables, review_evidence: figureReviewEvidence(request) }] });
@@ -1803,6 +1810,8 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
   const novelty = "paper_referee_novelty_review";
   const experiments = "paper_referee_experiments_review";
   const meta = "paper_referee_meta_review";
+  const concept = "paper_concept_figure_review";
+  const conceptAtTheBar = { concept_figure: "Figure 1a", must: [], criteria: Object.fromEntries(["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"].map((name) => [name, 4])) };
   const guideAction = "writing_guide_review";
   const request = (review, type) => review.recommended_followup_actions.find((item) => item.type === type)?.referee_review_request;
   const receipt = (n, type, at, req, data, duration) => {
@@ -1863,6 +1872,7 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
   }
   receipt(2424, guideAction, -50, prior.writing_guide_review_request, guideVerdict(prior.writing_guide_review_request, findings));
   receipt(2425, novelty, -42, request(prior, novelty), { score: 5, must: [] });
+  receipt(2423, concept, -44, request(prior, concept), conceptAtTheBar);
   receipt(2426, experiments, -26, priorExperiments, { score: 5, must: [
     { owner: "author", where: "Abstract", issue: "The uncertainty lacks its seed model." },
   ] }, 34);
@@ -1879,6 +1889,7 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
     prior_checks: checked.map(({ id }) => ({ id, status: "unfixed", severity: "blocking" })),
   });
   receipt(2428, novelty, -12, request(next, novelty), { score: 5, must: [] });
+  receipt(2440, concept, -11, request(next, concept), conceptAtTheBar);
   receipt(2429, experiments, -8, request(next, experiments), { score: 5, must: [
     { owner: "author", where: "Abstract", issue: "The uncertainty lacks its seed model." },
   ] });
@@ -1919,9 +1930,10 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
       checked_against: source, checked_sources: item.source_tables, review_evidence: figureReviewEvidence(item) }] });
   }
   receipt(2434, guideAction, 6, revised, guideVerdict(revised, []));
-  for (const [i, type] of [novelty, experiments].entries()) {
+  for (const [i, type] of [novelty, experiments, concept].entries()) {
     const req = request(repaired, type);
-    receipt(2435 + i, type, 7, req, { score: 7, must: [], prior_checks: (req.previous_musts || []).map(({ id }) => ({ id, status: "fixed" })) });
+    const prior_checks = (req.previous_musts || []).map(({ id }) => ({ id, status: "fixed" }));
+    receipt(2435 + i, type, 7, req, type === concept ? { ...conceptAtTheBar, prior_checks } : { score: 7, must: [], prior_checks });
   }
   t.mock.timers.setTime(now + 8 * MINUTE);
   const passed = review();

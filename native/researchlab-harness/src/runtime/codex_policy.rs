@@ -477,9 +477,15 @@ fn env_seconds(name: &str, default: u64) -> u64 {
 /// The two whole-paper writing stages (src/reporting/document_reviews/writing_rounds.js).
 pub(crate) const FULL_DRAFT_ACTION: &str = "paper_full_draft";
 pub(crate) const FULL_FIGURE_SET_ACTION: &str = "paper_figure_full_set";
-/// The mock review of the paper's science (src/reporting/document_reviews/referee_review.js).
-pub(crate) const REFEREE_REVIEW_ACTIONS: [&str; 3] =
-    ["paper_referee_novelty_review", "paper_referee_experiments_review", "paper_referee_meta_review"];
+/// The mock review of the paper's science and the review of its concept
+/// figure (src/reporting/document_reviews/referee_review.js).
+pub(crate) const CONCEPT_FIGURE_REVIEW_ACTION: &str = "paper_concept_figure_review";
+pub(crate) const REFEREE_REVIEW_ACTIONS: [&str; 4] = [
+    "paper_referee_novelty_review",
+    "paper_referee_experiments_review",
+    "paper_referee_meta_review",
+    CONCEPT_FIGURE_REVIEW_ACTION,
+];
 
 pub(crate) fn codex_timeout_seconds(contract: &LaneContract, role_plan: Option<&Value>) -> u64 {
     // A field landscape verifies canonical and frontier works across every

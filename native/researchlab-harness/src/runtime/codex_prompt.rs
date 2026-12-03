@@ -855,9 +855,41 @@ Do not add findings of your own and do not review the paper again: the referees 
 
 Your response schema has no slot for this, so WRITE it to referee-meta-review.json in this lane directory, as {"paper_hash": the request's paper_hash, "review_evidence": {"tex_sha256": the observed TeX digest}, "meta_review": {"checks": [{"id": "N1", "status": "confirmed|partly|not_confirmed", "note": "what you opened and what it shows"}]}}, with one check for every id in musts, and say in your summary that you wrote it. A MUST you leave out stays open."#;
 
+/// The review of the paper's concept figure, by a reviewer who does nothing
+/// else (src/reporting/document_reviews/referee_review.js, the third angle;
+/// docs/presentation-standard.md section 4.3).
+///
+/// OWNER DECISION 2026-12-04: the figure that explains the paper's concept and
+/// novelty is reviewed separately.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03: presentation review 2441
+/// passed Figure 1 with F8 at 5 of 5. Panel 1a was a render of the task with
+/// three name labels beside two small arrow plots; the angle the paper is about
+/// and the cut that recodes it were drawn nowhere.
+pub(crate) const GATEKEEPER_CONCEPT_FIGURE_CLAUSE: &str = r#"
+
+CONCEPT FIGURE REVIEW (MANDATORY FOR THIS REVIEW; OWNER DECISION 2026-12-04). You review one thing: the picture that tells a reader, before any result, what this paper's idea is and what is new about it. It is usually the first panel of Figure 1, sometimes a whole figure. Other reviewers read the paper against the writing guide, score the presentation of every figure and referee the science. None of that is yours: do not review the prose, the statistics or the result panels. Your role plan's planner_metadata.referee_review_request names the rendered paper (paper_pdf_path when it was built, paper_tex_path, paper_json_path) and its figure files (figure_images). The bar is section 4.3 of {standard}: read that section, and sections 0 and 4, before you look at anything.
+
+HOW TO REVIEW, IN THIS ORDER. The order is the measurement.
+1. FIRST LOOK, BEFORE YOU READ ANY OF THE PAPER. Open the image file of Figure 1 and look at it at its printed size, without its caption, without the PDF and without the .tex. Write in first_look, in your own words: system (what system, task or object this is); idea (what the paper does or changes, and what follows from it); novelty (what is new about that, against what a reader would have expected or what was done before); unclear (every mark you could not interpret). Write "cannot tell" where the picture does not say. Do not change first_look after this step.
+2. Read the title, the abstract and the introduction. Write paper_idea (the idea as the paper claims it) and paper_novelty (what the paper says is new, against what the field assumed or the closest prior work did), each in one or two sentences. If the text itself never states one of them in a form that could be drawn, that is a finding for the author.
+3. Name the concept figure in concept_figure: the figure and panel or panels meant to carry the idea, for example "Figure 1a". Look at every figure before you write "none"; a paper with none is under the bar on every criterion.
+4. Compare first_look with paper_idea and paper_novelty. Then read the caption, and look again at 100% and at an enlarged crop of the concept figure. Score C1 to C8 of section 4.3 from 1 to 5, where 4 is the bar. Score what is drawn. An idea that reaches the reader only through the caption, a panel title or a printed sentence is not in the picture. A render or photograph of the system with name labels shows the system and is a 3 at most on C1 and a 2 at most on C2 and C3, however well it is made. Whoever drew a figure scores it kindly and so does a reviewer who has already read the paper: where first_look says "cannot tell", C1, C2 or C3 is under the bar.
+5. For every criterion under 4, write a MUST: criterion; where (figure and panel); issue (what a reader cannot see or cannot follow); evidence (what is drawn there now: the marks you saw); fix (what the picture has to make visible: the quantity drawn where it lives, the contrast with what was assumed, the missing link of the mechanism, the element that should carry the weight); owner. Say what must become visible and never how to draw it: no layout, palette, typeface or style, and no example to imitate. The illustrator designs it, and the standard supplies no look. The owner is the illustrator, or the author when the fix is a sentence the text lacks or a caption. A fix asks only for what the implementation and the data in hand can show, true to their geometry and values (C7), and never for a new experiment. Name at most six.
+6. SHOULD and COULD are improvements you would suggest and do not require; they go to the writers beside the findings, to make or to leave.
+
+CHECK THE PREVIOUS REVIEW FIRST. The request's previous_musts, when present, are the findings the last concept-figure review left open, each with an id. Do step 1 before you read them. Then check each against this render and return it in prior_checks as {"id": "P2", "status": "fixed|unfixed"}: fixed when the picture now shows it, however the illustrator did it; unfixed only when the same thing is still missing. Do not repeat a previous finding as a new MUST. A new MUST on a figure that was redrawn to the last review is something the redraw introduced, or a criterion still under the bar that no earlier finding named.
+
+A review that gives every criterion the bar without saying in first_look what the picture told a reader who had not read the paper is not a review.
+
+Use the request's snapshot paths: they are the bytes this review is bound to. Measure the SHA-256 of the .tex (and the PDF). If a digest differs from the request or a file is unreadable, say so in your summary and write no review file.
+
+Your response schema has no slot for this, so WRITE it to referee-review.json in this lane directory, as {"paper_hash": the request's paper_hash, "angle": "concept_figure", "review_evidence": {"tex_sha256": the observed TeX digest, "pdf_sha256": the observed PDF digest or null}, "referee_review": {"summary": "two or three sentences: what the concept figure shows a new reader and what it does not", "first_look": {"system": "...", "idea": "...", "novelty": "...", "unclear": ["..."]}, "paper_idea": "...", "paper_novelty": "...", "concept_figure": "Figure 1a|none", "criteria": {"C1": 3, "C2": 2, "C3": 3, "C4": 3, "C5": 4, "C6": 4, "C7": 5, "C8": 4}, "must": [{"criterion": "C2", "where": "Figure 1a", "issue": "what a reader cannot see", "evidence": "what is drawn there now", "fix": "what the picture has to make visible", "owner": "illustrator|author"}], "should": [{"text": "...", "owner": "illustrator|author"}], "could": [{"text": "...", "owner": "illustrator|author"}], "prior_checks": [{"id": "P1", "status": "fixed|unfixed"}]}}, and say in your summary that you wrote it. A review with no file clears nothing for anyone."#;
+
 /// The referee's task for its angle, selected by the action's target rubric.
 pub(crate) fn referee_review_clause(target_rubric: &str) -> Option<String> {
     match target_rubric {
+        "concept_figure" => Some(GATEKEEPER_CONCEPT_FIGURE_CLAUSE.replace("{standard}", PRESENTATION_STANDARD_PATH)),
         "referee_novelty" => Some(GATEKEEPER_REFEREE_CLAUSE.replace("{angle}", REFEREE_NOVELTY_ANGLE)),
         "referee_experiments" => Some(GATEKEEPER_REFEREE_CLAUSE.replace("{angle}", REFEREE_EXPERIMENTS_ANGLE)),
         "referee_meta" => Some(GATEKEEPER_REFEREE_META_CLAUSE.to_string()),
@@ -1995,6 +2027,26 @@ mod prompt_dedupe_tests {
         let guide = build_codex_prompt(&contract, Some(&plan("writing_guide_review", "writing_guide"))).unwrap();
         assert!(guide.contains("WRITING-GUIDE REVIEW") && !guide.contains("MOCK REFEREE REVIEW"));
         assert_eq!(referee_review_clause("novelty"), None);
+
+        // OWNER DECISION 2026-12-04: the concept figure has a reviewer of its
+        // own, who looks before reading and is none of the other reviewers.
+        let concept = build_codex_prompt(&contract, Some(&plan("paper_concept_figure_review", "concept_figure"))).unwrap();
+        for part in [
+            "CONCEPT FIGURE REVIEW (MANDATORY FOR THIS REVIEW; OWNER DECISION 2026-12-04)",
+            "The bar is section 4.3 of docs/presentation-standard.md",
+            "FIRST LOOK, BEFORE YOU READ ANY OF THE PAPER",
+            "Score C1 to C8 of section 4.3 from 1 to 5, where 4 is the bar",
+            "Say what must become visible and never how to draw it",
+            "\"angle\": \"concept_figure\"",
+            "\"criteria\": {\"C1\"",
+            "WRITE it to referee-review.json in this lane directory",
+        ] {
+            assert!(concept.contains(part), "{part}");
+        }
+        assert!(!concept.contains("{standard}"));
+        assert!(!concept.contains("MOCK REFEREE REVIEW") && !concept.contains("WRITING-GUIDE REVIEW"));
+        assert!(!concept.contains("reproduction_archive_sha256"), "a picture's review is not bound to the archive");
+        assert!(!novelty.contains("CONCEPT FIGURE REVIEW"));
 
         use crate::runtime::codex_timeout_seconds;
         for action in crate::runtime::codex_policy::REFEREE_REVIEW_ACTIONS {

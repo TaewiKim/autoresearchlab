@@ -3,9 +3,10 @@ const fs = require("fs");
 const path = require("path");
 const { ANGLES } = require("../../src/reporting/document_reviews/referee_review");
 
-// The paper's two referees (src/reporting/document_reviews/referee_review.js),
-// for a test about something else in the paper gate: both read the render the
-// writing-guide request names and require nothing, so no meta-review is needed.
+// The paper's two referees and its concept-figure reviewer
+// (src/reporting/document_reviews/referee_review.js), for a test about
+// something else in the paper gate: each reads the render the writing-guide
+// request names and requires nothing, so no meta-review is needed.
 // `request` is the paper review's writing_guide_review_request; lane numbers
 // start at `firstLane`, one per referee, and must be new for each render.
 function refereesAccept(root, cycleId, request, firstLane = 9700) {
@@ -28,7 +29,10 @@ function refereesAccept(root, cycleId, request, firstLane = 9700) {
     write("result.json", {});
     write("referee-review.json", {
       paper_hash: request.paper_hash, angle: angle.key, review_evidence: { tex_sha256: request.tex_sha256 },
-      referee_review: {
+      referee_review: angle.criteria ? {
+        summary: "The first panel shows the idea and what is new.", concept_figure: "Figure 1a",
+        criteria: Object.fromEntries(angle.criteria.map((name) => [name, angle.bar])), must: [], should: [], could: [],
+      } : {
         summary: "The claim is supported at the strength stated.", strengths: ["paired design"], weaknesses: [],
         must: [], should: [], could: [], score: 7, confidence: 4, recommendation: "accept",
       },

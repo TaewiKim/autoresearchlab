@@ -19,9 +19,13 @@ const { pastWritingStages } = require("./helpers/writing_stage");
 // and a meta-reviewer of their MUST findings; these tests are that review.
 const T0 = Date.parse("2026-12-03T10:00:00Z");
 const MIN = 60_000;
-const [NOVELTY, EXPERIMENTS] = ANGLES;
+const [NOVELTY, EXPERIMENTS, CONCEPT] = ANGLES;
+const AT_THE_BAR = Object.fromEntries(CONCEPT.criteria.map((name) => [name, 4]));
 
-function lab({ guide = true } = {}) {
+// `concept`: the concept-figure reviewer has already read every render these
+// tests assess and found it at the bar, so a test of the two referees of the
+// science reads as it did before that review existed.
+function lab({ guide = true, concept = true } = {}) {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "referee-review-"));
   const root = path.join(project, ".research-lab");
   fs.mkdirSync(path.join(root, "state"), { recursive: true });
@@ -62,7 +66,18 @@ function lab({ guide = true } = {}) {
     if (body) fs.writeFileSync(path.join(dir, meta ? "referee-meta-review.json" : "referee-review.json"), JSON.stringify(body));
     return dir;
   };
-  const assess = (hash, extra = {}) => refereeReviewAssessment({ root, cycleId: "cyc", paper, guideRequest: render(hash), ...extra });
+  const seen = new Set();
+  const assess = (hash, extra = {}) => {
+    if (concept && !seen.has(hash)) {
+      seen.add(hash);
+      lane(`followup-gatekeeper-${9000 + seen.size}`, {
+        action: CONCEPT.action, request: { request_id: "referee_review", angle: CONCEPT.key, ...render(hash) },
+        at: (extra.freshSinceMs || T0) - 30 * MIN + seen.size * MIN, minutes: 1,
+        review: { summary: "s", concept_figure: "Figure 1a", criteria: AT_THE_BAR, must: [] },
+      });
+    }
+    return refereeReviewAssessment({ root, cycleId: "cyc", paper, guideRequest: render(hash), ...extra });
+  };
   // Run the dispatcher's part: open a lane for an action the assessment asked for.
   const answer = (name, action, at, review, extra = {}) => lane(name, { action: action.type, request: action.referee_review_request, at, review, ...extra });
   return { project, root, paper, render, lane, assess, answer };
@@ -83,14 +98,15 @@ test("without the owner's guide, or a render published as a snapshot, there is n
   assert.equal(refereeReviewAssessment({ root: on.root, cycleId: "cyc", paper: on.paper, guideRequest: null }).active, false);
 });
 
-test("a render nobody has refereed asks for both referees and holds the gate", () => {
-  const { assess } = lab();
+test("a render nobody has refereed asks for both referees and the concept-figure review, and holds the gate", () => {
+  const { assess } = lab({ concept: false });
   const first = assess("h1");
   assert.deepEqual(first.actions.map((action) => [action.type, action.preferred_role, action.target_rubric, action.required_for_gate]), [
     ["paper_referee_novelty_review", "gatekeeper", "referee_novelty", true],
     ["paper_referee_experiments_review", "gatekeeper", "referee_experiments", true],
+    ["paper_concept_figure_review", "gatekeeper", "concept_figure", true],
   ]);
-  assert.match(first.pending_blocker, /no independent referee review \(novelty and significance; experiments and statistics\).*h1/);
+  assert.match(first.pending_blocker, /no independent referee review \(novelty and significance; experiments and statistics; the concept figure\).*h1/);
   assert.deepEqual(first.items, [], "pending scores nothing of its own");
   assert.equal(first.current_reviews, 0);
   const request = first.actions[1].referee_review_request;
@@ -108,7 +124,7 @@ test("the referees' MUST findings go to a meta-reviewer before they hold the pap
   answer("followup-gatekeeper-3001", asked[0], T0, review({ must: [must("the related work omits the closest paper")] }));
   const half = assess("h1");
   assert.deepEqual(half.actions.map((action) => action.type), ["paper_referee_experiments_review"], "only the missing referee is asked for");
-  assert.equal(half.current_reviews, 1);
+  assert.equal(half.current_reviews, 2, "the novelty referee's and the concept-figure reviewer's");
   assert.deepEqual(half.items.map((item) => item.reasons.length), [0, 0], "one referee's unchecked findings reach no writer");
 
   answer("followup-gatekeeper-3002", asked[1], T0 + 5 * MIN, review({
@@ -145,7 +161,7 @@ test("the referees' MUST findings go to a meta-reviewer before they hold the pap
   assert.deepEqual(done.review.meta_review, { lane_id: "followup-gatekeeper-3003", checked: 3, confirmed: 1, partly: 1, not_confirmed: 1, unchecked: 0 });
   // The referees' own verdicts are reported as given.
   assert.deepEqual(done.review.referees.map((referee) => [referee.angle, referee.score, referee.recommendation, referee.must_open]), [
-    ["novelty_significance", 6, "weak_accept", 0], ["experiments_statistics", 4, "weak_reject", 2],
+    ["novelty_significance", 6, "weak_accept", 0], ["experiments_statistics", 4, "weak_reject", 2], ["concept_figure", null, null, 0],
   ]);
   assert.equal(done.review.mean_score, 5);
   assert.equal(done.review.referees[1].recomputed_disagreeing, 1);
@@ -172,7 +188,8 @@ test("a MUST the meta-reviewer did not check stays open, and referees with no MU
   assert.deepEqual(passed.items.map((item) => [item.score, item.blocking]), [[100, false], [100, false]]);
   assert.equal(
     refereeStanding(passed.review),
-    "referees: novelty and significance 7/10 accept; experiments and statistics 5/10 weak_reject, 1 gap(s) only new data would settle",
+    "referees: novelty and significance 7/10 accept; experiments and statistics 5/10 weak_reject, 1 gap(s) only new data would settle;"
+      + " the concept figure lowest criterion 4/5",
     "a pass says no fixable MUST is left, and what the referees would decide is said beside it",
   );
 });
@@ -189,7 +206,7 @@ test("the next render's referee checks what the last one left open and adds only
   // The writers revised: a new render, not yet refereed.
   const next = assess("h2");
   assert.match(next.pending_blocker, /h2/);
-  assert.equal(next.current_reviews, 0);
+  assert.equal(next.current_reviews, 1, "the concept-figure review alone");
   assert.equal(next.items[0].reasons.length, 2, "the last review's open findings are carried to the writers meanwhile");
   assert.match(next.items[0].reasons[0], /^\[referee review of an earlier render, followup-gatekeeper-3002\] referee/);
   const [novelty, experiments] = next.actions.map((action) => action.referee_review_request);
@@ -215,7 +232,7 @@ test("the next render's referee checks what the last one left open and adds only
 });
 
 test("a review is bound to the render it was asked about, and the first review of a render stands", () => {
-  const { assess, answer, lane, render } = lab();
+  const { assess, answer, lane, render } = lab({ concept: false });
   const asked = assess("h1").actions;
   const request = asked[0].referee_review_request;
   // Not a review of this render: another hash in the file, another .tex read,
@@ -226,7 +243,7 @@ test("a review is bound to the render it was asked about, and the first review o
   lane("followup-gatekeeper-2993", { action: asked[0].type, request, at: T0, review: review(), status: "failed" });
   lane("followup-gatekeeper-2994", { action: asked[0].type, request: { ...request, ...render("h0") }, at: T0, review: review({ must: [must("of another render")] }) });
   const still = assess("h1", { freshSinceMs: T0 + MIN });
-  assert.equal(still.actions.length, 2, "none of them is a review of this render");
+  assert.equal(still.actions.length, 3, "none of them is a review of this render");
   assert.deepEqual(still.items, [], "and a referee who read the paper before it was rewritten is not carried over");
 
   answer("followup-gatekeeper-3001", asked[0], T0 + 10 * MIN, review({ score: 3 }));
@@ -237,7 +254,7 @@ test("a review is bound to the render it was asked about, and the first review o
 });
 
 test("a lane whose plan is not written yet is read once it is", () => {
-  const { assess, lane, root } = lab();
+  const { assess, lane, root } = lab({ concept: false });
   const asked = assess("h1").actions[0];
   const dir = lane("followup-gatekeeper-3001", { action: asked.type, request: asked.referee_review_request, at: T0, review: review(), plan: false });
   assert.equal(assess("h1").current_reviews, 0);
@@ -320,4 +337,62 @@ test("what a referee suggests without requiring it rides with the writer's round
   assert.deepEqual(round[0].suggested_revisions, done.suggestions.author, "each once");
   assert.equal(finding.suggested_revisions, undefined, "the review's own action is not changed");
   assert.deepEqual(pace([]).actions, [], "a suggestion opens no round");
+});
+
+// OWNER DECISION 2026-12-04: the figure that explains the paper's idea and its
+// novelty is reviewed by itself.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03: presentation review 2441
+// gave Figure 1 "yes" with F8 at 5 of 5 while panel 1a was a render of the task
+// with three name labels, and the owner judged it poor.
+test("the concept figure has a reviewer of its own, whose findings hold without a meta-review", () => {
+  const { assess, answer } = lab({ concept: false });
+  const asked = assess("h1").actions;
+  answer("followup-gatekeeper-3001", asked[0], T0, review());
+  answer("followup-gatekeeper-3002", asked[1], T0, review());
+  const waiting = assess("h1");
+  assert.deepEqual(waiting.actions.map((action) => action.type), ["paper_concept_figure_review"]);
+  assert.match(waiting.pending_blocker, /no independent referee review \(the concept figure\)/);
+  assert.equal(waiting.actions[0].referee_review_request.angle, "concept_figure");
+
+  answer("followup-gatekeeper-3003", waiting.actions[0], T0 + 10 * MIN, {
+    summary: "s", concept_figure: "Figure 1a",
+    first_look: { system: "a pusher and a T-shaped block", idea: "cannot tell", novelty: "cannot tell" },
+    criteria: { C1: 2, C2: 1, C3: 2, C4: 3, C5: 3, C6: 4, C7: 5, C8: 4 },
+    must: [
+      { criterion: "C1", where: "Figure 1a", issue: "the angle and the cut that recodes it are drawn nowhere", evidence: "a render with three name labels", fix: "show the heading and the cut on the object" },
+      { criterion: "C2", where: "Introduction", issue: "the text never says what was assumed before", evidence: "e", fix: "f", owner: "author" },
+      { where: "Figure 1a", issue: "C3 and C4: the path from the cut to the command is two plots to decode", evidence: "e", fix: "f" },
+    ],
+    should: ["quieten the floor gradient"],
+  });
+  const done = assess("h1");
+  assert.deepEqual([done.pending_blocker, done.actions.length], [null, 0], "a picture is judged on the picture: no meta-review");
+  assert.equal(done.review.meta_review, null);
+  const [text, figures] = done.items;
+  assert.deepEqual([text.blocking, text.reasons.length, figures.blocking, figures.reasons.length], [true, 1, true, 3]);
+  assert.match(figures.reasons[0], /^referee \(the concept figure\) MUST \(Figure 1a\) \[C1\]: the angle and the cut.*fix: show the heading/);
+  assert.match(figures.reasons[2], /MUST \(the concept figure\) \[C5\]: C5 scored 3 of 5; the bar is 4/, "a score under the bar with no finding still holds");
+  assert.match(text.reasons[0], /\[C2\]: the text never says/, "the author's when the reviewer says so");
+  assert.deepEqual(done.suggestions.illustrator, ["referee (the concept figure) SHOULD: quieten the floor gradient"]);
+  const said = done.review.referees[2];
+  assert.deepEqual([said.angle, said.concept_figure, said.criteria.C2, said.bar, said.score, said.must_open], ["concept_figure", "Figure 1a", 1, 4, null, 4]);
+  assert.match(said.first_look, /cannot tell/);
+  assert.equal(done.review.mean_score, 6, "the referees' ten-point scores alone");
+  assert.match(refereeStanding(done.review), /the concept figure lowest criterion 1\/5$/);
+
+  // The next render's concept reviewer checks those four first.
+  const next = assess("h2");
+  const again = next.actions.find((action) => action.type === CONCEPT.action);
+  assert.deepEqual(again.referee_review_request.previous_musts.map((item) => [item.id, item.owner]),
+    [["P1", "illustrator"], ["P2", "author"], ["P3", "illustrator"], ["P4", "illustrator"]]);
+  answer("followup-gatekeeper-3004", next.actions[0], T0 + 60 * MIN, review());
+  answer("followup-gatekeeper-3005", next.actions[1], T0 + 60 * MIN, review());
+  answer("followup-gatekeeper-3006", again, T0 + 60 * MIN, {
+    summary: "s", concept_figure: "Figure 1a", criteria: AT_THE_BAR, must: [],
+    prior_checks: [{ id: "P1", status: "unfixed" }, { id: "P2", status: "fixed" }, { id: "P3", status: "fixed" }, { id: "P4", status: "fixed" }],
+  });
+  const second = assess("h2");
+  assert.deepEqual(second.items.map((item) => item.reasons.length), [0, 1]);
+  assert.match(second.items[1].reasons[0], /^\[unfixed from the previous review\] referee \(the concept figure\) MUST \(Figure 1a\): the angle/);
 });

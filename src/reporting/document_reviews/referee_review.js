@@ -26,6 +26,18 @@
 // 2026-12-02: the claim is written at the strength in hand; runs are the
 // director's to decide): what only new data would settle is recorded with the
 // referee's score and recommendation, which the paper review reports as given.
+//
+// OWNER DECISION 2026-12-04: the figure that explains the paper's idea and its
+// novelty is reviewed by itself. The third angle below is that review: a
+// reviewer who looks at Figure 1 before reading the paper and scores the
+// concept figure against section 4.3 of docs/presentation-standard.md.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03: presentation review 2441
+// gave Figure 1 "yes" with F8 (schematics and illustrations) at 5 of 5. Panel
+// 1a was a render of the task labelled "Pusher", "T object" and "Goal centre"
+// beside two small arrow plots; the angle the paper is about and the cut that
+// recodes it were drawn nowhere. The owner: the figure that explains the
+// paper's concept and novelty is still poor.
 
 const fs = require("fs");
 const path = require("path");
@@ -39,6 +51,18 @@ const ANGLES = [
   {
     key: "experiments_statistics", label: "experiments and statistics",
     action: "paper_referee_experiments_review", rubric: "referee_experiments", prefix: "E",
+  },
+  {
+    key: "concept_figure", label: "the concept figure",
+    action: "paper_concept_figure_review", rubric: "concept_figure", prefix: "CF",
+    // What a picture shows is judged on the picture: its findings hold as the
+    // presentation reviewer's do, without the meta-review of source and data,
+    // and they are the illustrator's unless the reviewer names the author.
+    meta: false, owner: "illustrator",
+    // It reviews a picture: the reproduction archive is not sent to it, and its
+    // review is not bound to the archive's bytes.
+    archive: false,
+    criteria: ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"], bar: 4,
   },
 ];
 const META_ACTION = "paper_referee_meta_review";
@@ -178,24 +202,45 @@ function earlierReviewOf(lanes, action, render) {
   return reviewOf(lanes, action, newest.render);
 }
 
-function ownerOf(item) {
-  return String(item?.owner || "").toLowerCase() === "illustrator" ? "illustrator" : "author";
+function ownerOf(item, fallback = "author") {
+  const owner = String(item?.owner || "").toLowerCase();
+  return owner === "illustrator" || owner === "author" ? owner : fallback;
+}
+
+// The scores an angle with criteria gave, by criterion; null where none was given.
+function criteriaOf(lane, angle) {
+  if (!angle.criteria) return null;
+  const given = lane.review.criteria && typeof lane.review.criteria === "object" ? lane.review.criteria : {};
+  return Object.fromEntries(angle.criteria.map((name) => [name, finiteOrNull(given[name])]));
 }
 
 // One referee's new MUST findings, each with the id the meta-reviewer answers by.
 function mustsOf(lane, angle) {
-  return asArray(lane.review.must).slice(0, MAX_MUSTS).map((item, index) => {
+  const named = asArray(lane.review.must).slice(0, MAX_MUSTS).map((item, index) => {
     const must = typeof item === "object" && item ? item : { issue: item };
     return {
       id: `${angle.prefix}${index + 1}`,
       angle: angle.key,
-      owner: ownerOf(must),
+      owner: ownerOf(must, angle.owner),
       where: clip(must.where, 200),
       issue: clip(must.issue || must.weakness || must.text, 400),
       evidence: clip(must.evidence, 300),
       fix: clip(must.fix, 300),
+      ...(angle.criteria && { criterion: clip(must.criterion, 8) }),
     };
   }).filter((must) => must.issue);
+  // A criterion under the bar holds the figure whether or not the reviewer
+  // wrote a finding for it (guide_review.js does the same with a presentation
+  // score): a 2 with nothing said is not a pass.
+  const scores = criteriaOf(lane, angle) || {};
+  const unnamed = Object.entries(scores)
+    .filter(([name, score]) => score != null && score < angle.bar
+      && !named.some((must) => must.criterion === name || new RegExp(`\\b${name}\\b`).test(`${must.where} ${must.issue}`)))
+    .map(([name, score]) => ({
+      id: `${angle.prefix}-${name}`, angle: angle.key, owner: angle.owner || "author", where: angle.label,
+      issue: `${name} scored ${score} of 5; the bar is ${angle.bar}`, evidence: "", fix: "", criterion: name,
+    }));
+  return named.concat(unnamed);
 }
 
 // What one referee suggested without requiring it: SHOULD and COULD, each
@@ -214,7 +259,7 @@ function suggestionsOf(lane, angle) {
     for (const item of asArray(list)) {
       const said = typeof item === "object" && item ? item : { text: item };
       const text = clip(said.text || said.suggestion || said.issue || said.fix, 500);
-      if (text) out.push({ owner: ownerOf(said), text: `referee (${angle.label}) ${kind}: ${text}` });
+      if (text) out.push({ owner: ownerOf(said, angle.owner), text: `referee (${angle.label}) ${kind}: ${text}` });
     }
   }
   return out.slice(0, MAX_SUGGESTIONS);
@@ -250,7 +295,7 @@ function carriedMusts(lane) {
 
 function mustText(must, angle, prefix = "") {
   return `${prefix}${must.carried ? "[unfixed from the previous review] " : ""}referee (${angle.label}) MUST`
-    + `${must.where ? ` (${must.where})` : ""}: ${must.issue}`
+    + `${must.where ? ` (${must.where})` : ""}${must.criterion ? ` [${must.criterion}]` : ""}: ${must.issue}`
     + `${must.evidence ? ` -- evidence: ${must.evidence}` : ""}`
     + `${must.fix ? ` -- fix: ${must.fix}` : ""}`
     + `${must.partly ? ` -- the meta-reviewer confirmed this in part: ${must.partly}` : ""}`;
@@ -325,6 +370,14 @@ function refereeSummary(angle, lane, { earlier, open }) {
     experiment_gaps: lines(review.experiment_gaps, 6, 300),
     recomputed: asArray(review.recomputed).length,
     recomputed_disagreeing: asArray(review.recomputed).filter((item) => item && item.agrees === false).length,
+    // The concept-figure review: what the reviewer took the picture to be, what
+    // it said before reading the paper, and each criterion's score.
+    ...(angle.criteria && {
+      concept_figure: clip(review.concept_figure, 80) || null,
+      first_look: clip(typeof review.first_look === "object" && review.first_look ? JSON.stringify(review.first_look) : review.first_look, 900),
+      criteria: criteriaOf(lane, angle),
+      bar: angle.bar,
+    }),
   };
 }
 
@@ -389,7 +442,10 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
     return { angle, current, earlier };
   });
   const missing = states.filter((state) => !state.current);
-  const fresh = missing.length ? [] : states.flatMap((state) => mustsOf(state.current, state.angle));
+  // What the meta-reviewer checks: the MUST findings of the referees of the
+  // science. An angle with meta: false is not sent there.
+  const refereed = states.filter((state) => state.angle.meta !== false);
+  const fresh = missing.length ? [] : refereed.flatMap((state) => mustsOf(state.current, state.angle));
   const metaPending = fresh.length > 0 && !meta;
   const anchor = lanes.length ? Math.max(...lanes.map((lane) => lane.finished_ms)) : null;
 
@@ -426,6 +482,7 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
       + ` of this revision yet (rendered hash ${render}); no review is not a pass`;
     for (const { angle, earlier } of missing) {
       const request = { request_id: "referee_review", angle: angle.key, ...base };
+      if (angle.archive === false) delete request.reproduction_archive;
       // OWNER DECISION 2026-12-03 (writing-guide review, applied here from the
       // start): the reviewer checks the previous review's open findings one by
       // one, and only new findings are added.
@@ -434,7 +491,8 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
         const priorMeta = reviewOf(history, META_ACTION, previous.render);
         // Findings from a superseded round still need independent confirmation.
         // Only carry previously open findings when that round never got to meta-review.
-        const prior = earlier || priorMeta ? outstandingMusts(previous, angle, priorMeta) : carriedMusts(previous);
+        const prior = angle.meta === false || earlier || priorMeta
+          ? outstandingMusts(previous, angle, priorMeta) : carriedMusts(previous);
         request.previous_review_lane = previous.lane_id;
         request.previous_musts = prior
           .slice(0, MAX_PREVIOUS_MUSTS)
@@ -455,8 +513,8 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
         request_id: "referee_meta_review",
         ...base,
         musts: fresh,
-        review_lanes: states.map((state) => state.current.lane_id),
-        review_files: states.map((state) => path.join(lanesDir, state.current.lane_id, REVIEW_FILE)),
+        review_lanes: refereed.map((state) => state.current.lane_id),
+        review_files: refereed.map((state) => path.join(lanesDir, state.current.lane_id, REVIEW_FILE)),
       },
     }));
   }
@@ -506,6 +564,10 @@ function refereeStanding(review) {
   const parts = asArray(review?.referees).filter((referee) => !referee.earlier_render).map((referee) => {
     const label = ANGLES.find((angle) => angle.key === referee.angle)?.label || referee.angle;
     const gaps = referee.experiment_gaps.length;
+    if (referee.criteria) {
+      const scores = Object.values(referee.criteria).filter((score) => score != null);
+      return `${label} ${scores.length ? `lowest criterion ${Math.min(...scores)}/5` : "unscored"}`;
+    }
     return `${label} ${referee.score == null ? "unscored" : `${referee.score}/10`}`
       + `${referee.recommendation ? ` ${referee.recommendation}` : ""}`
       + `${gaps ? `, ${gaps} gap(s) only new data would settle` : ""}`;

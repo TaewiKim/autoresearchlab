@@ -169,6 +169,48 @@ overlaps, is clipped or is under the venue's minimum; inconsistent type sizes
 for the same role; a key that the reader must travel to; different styles in
 different figures.
 
+### 4.3 The concept figure
+
+One picture of the paper has a different job from every other: it tells a reader,
+before any result, **what the paper's idea is and what is new about it**. It is
+usually the first panel of Figure 1, sometimes a whole figure. An editor decides
+from the title and this picture whether to read on (G1), and it is the picture a
+reader redraws when they explain the paper to someone else. A paper whose first
+picture is its apparatus, its pipeline or its first plot has no concept figure,
+whatever else Figure 1 holds.
+
+It is designed first, before the result panels, from two sentences the author
+has already written: the idea (what is done or changed, and what follows) and
+the novelty (what the field assumed, or what the closest work did, against what
+this paper does or finds). If either sentence cannot be written, the paper is
+not ready for a concept figure and the illustrator asks the author for it.
+
+The concept figure is scored 1 to 5 on each criterion; **4 is the bar**.
+
+| | Criterion | At the bar | Signs it is under the bar |
+|---|---|---|---|
+| **C1** | The idea at a glance | With the caption covered, a reader of the venue can say what the paper does or changes and what follows from it, from the marks alone | A picture of the setup with name labels; the idea stated in the caption or in a sentence printed on the panel; small plots whose axes must be decoded first |
+| **C2** | The novelty is visible | The contrast that makes the work new is in the picture: what was assumed or done before beside what this paper does or finds, on the same instance, so that a reader can point at the element that is new | Only the new thing, with nothing to compare it with; novelty carried by an adjective in the caption; a contrast that the reader has to construct from two distant panels |
+| **C3** | The mechanism can be followed | The chain from cause to consequence is drawn as a path for the eye, each link a mark and in reading order: what is changed, what that changes inside the system, what is then observed | The cause and the outcome with the middle missing; links given as text; an order the reader has to guess |
+| **C4** | A real instance | The system, task or object is shown as itself, and the quantity the paper is about is drawn on it where it lives (an angle on the object, a boundary in the space, a path through the scene) with its real values | The quantity only named in a label or a panel title; a generic icon in place of the system; a rendering that shows the scene and nothing of what the paper studies |
+| **C5** | Focus | The new element takes the visual weight by position, area and the paper's strongest colour; context is quiet; nothing competes with the idea | Everything at one weight; the largest area given to background; the eye landing on an axis or a legend |
+| **C6** | Economy | Few words; no axis that must be read to get the idea; nothing a newcomer to the subfield has to already know. The concept is understood without the result panels, and it gives the reader what is needed to read them | A paragraph of annotation; notation defined only in the methods; a concept that only makes sense after the results |
+| **C7** | Truth | Geometry, values, symbols and colours are those of the implementation and of the result panels; every element could be checked against the code or the data; the picture claims nothing the work did not do | An idealised mechanism the method does not have; values that differ from the text; a colour that means something else two panels later |
+| **C8** | Craft | Drawn as a designed illustration at the level F8 asks for, in the paper's style sheet, and legible at the printed size | A screenshot; default rendering with no design; a second style inside one figure |
+
+The levels, for the concept figure as a whole: **5** a reader could give the
+paper's one-minute talk from this picture alone; **4** a reader gets the idea
+and the novelty from it and the caption confirms them; **3** a correct picture
+of the system in which the idea has to be read from the caption; **2** a setup
+picture or a plot standing where the concept should be; **1** misleading, or
+absent.
+
+The same method as every figure applies (section 4.1), with one addition: the
+candidate designs are different *ways of showing the idea* (a before-and-after
+on one instance, the quantity unrolled along an axis, the mechanism as a path,
+a pair of cases that differ in one thing), and the one chosen is tested on a
+reader who has not seen the paper before any result panel is drawn around it.
+
 ## 5. Review at the gate
 
 An independent reviewer with a fresh context, given this standard, the compiled
@@ -185,6 +227,13 @@ PDF and every figure file, and never the writers' reasoning:
    section 2 is passed and no dimension is under 4. Anything under 4 is a
    required change, owned by the author (text, captions) or the illustrator
    (figures), and goes back to them as written.
+
+The concept figure (section 4.3) has a reviewer of its own, who does nothing
+else. That reviewer looks at Figure 1 before reading a word of the paper and
+writes down what the picture says the idea and the novelty are; then reads the
+title, abstract and introduction; then scores C1 to C8 on what is drawn. A
+criterion under 4 is a required change, and it says what the picture has to
+make visible, never how to draw it.
 
 A reviewer who gives every figure the bar without naming what was looked at has
 not reviewed. Two reviewers of one render should name the same required changes;

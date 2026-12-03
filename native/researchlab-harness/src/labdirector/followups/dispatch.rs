@@ -1304,6 +1304,7 @@ pub fn dispatch_followup_lanes(
                             | "paper_referee_novelty_review"
                             | "paper_referee_experiments_review"
                             | "paper_referee_meta_review"
+                            | "paper_concept_figure_review"
                     )))
             && role_action_available
             && writing_released
