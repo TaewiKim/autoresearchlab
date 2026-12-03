@@ -268,6 +268,21 @@ fn fit_prompt_to_byte_limit(
 /// (src/reporting/document_reviews/writing_rounds.js REVIEW_ROUND_RUBRIC).
 pub(crate) const REVIEW_ROUND_RUBRIC: &str = "review_round";
 
+// MEASURED ON cycle-a-20260919, 2026-12-03: Referee 2418 accepted
+// Author 337's added comparisons. Guide review 2417 required removing them,
+// and Referee 2421 reopened the omissions after Author 338 removed them.
+const PAPER_REPRODUCIBILITY_CONVENTION: &str = r#"
+
+MANUSCRIPT AND REPRODUCIBILITY EVIDENCE. Apply the owner's writing guide, including R6, to the manuscript, figures, and narrative supplement. The submitted reproducibility archive is the audit record. A comparison that is needed to audit the scope, multiplicity, or interpretation of a claim can be disclosed in an indexed, cited archive with its estimates, uncertainty, denominators and methods, without being advanced as a result in the manuscript. A reader must be able to find it from the manuscript without access to lane files or the evidence catalog. Check the actual archive and its index before requiring placement in the main text. Missing or inaccessible evidence, a misleading claim, and venue requirements for reporting in the manuscript still warrant findings. A contrary result that undermines the stated claim remains a scientific objection even if it is in the archive."#;
+
+const AUTHOR_REPRODUCTION_HANDOFF: &str = r#"
+
+When submitting a reproduction ZIP, set top-level reproduction_archive to its path relative to your lane directory. Include an index that resolves every cited supplementary label to its archived file or section. Cite the archive by its submission name (reproduction.zip), without lane paths. Record the selected submission track's body page allowance as an integer in target_venue.format.body_page_limit, or null only when the venue sets no page limit."#;
+
+const REVIEW_REPRODUCTION_HANDOFF: &str = r#"
+
+If your review request includes reproduction_archive, open the ZIP at its snapshot path and inspect the index and files relevant to your findings or prior checks. Add the SHA-256 you measured from that ZIP as reproduction_archive_sha256 in review_evidence. Use the supplied snapshot, since a private lane archive or evidence catalog does not show what was submitted. A readable archive without the cited item is a finding. If you cannot bind your review to the assigned bytes, report the mismatch and leave the review pending."#;
+
 /// The whole-paper stage tasks (src/reporting/document_reviews/writing_rounds.js).
 /// `{lane_dir}` and `{cycle_id}` are filled in for the lane.
 pub(crate) const AUTHOR_FULL_DRAFT_CLAUSE: &str = "\n\nWRITE THE WHOLE PAPER (THIS LANE'S TASK; OWNER DECISION 2026-12-03). You are not repairing a manuscript. You are writing this cycle's paper from its evidence, from the first sentence to the last reference, and what you submit REPLACES the manuscript: a field you leave out is left out of the paper. Return the complete manuscript (title, abstract, every section, references, the figure plan) and every declaration the Output Contract requires. You have 90 minutes of wall clock for this lane; use them on the paper. The published paper (document_review_context.paper.paper_path) is material you may read, not a base to edit, and planner_metadata.blocker_reasons lists what reviewers found in it so the new paper does not repeat it.\n\nWork in this order.\n1. Read your part of the writing guide in full.\n2. Read the evidence catalog's catalog_md in full (planner_metadata.evidence_catalog), then open the result tables of the strong runs you will use. Build the claim-evidence ledger from the whole catalog (rules 5a and 5b): the central claim, and for each supporting claim the strong verified runs that measure it, set its scope, or exclude its nearest rival explanation. A paper that reports one contrast while the catalog holds other strong, agreeing runs that bear on the same claim - another architecture, coverage level or support distance, a control that excludes a rival explanation - has left its evidence out.\n3. Decide the venue (Stage 0) and read its length limit. Write the full paper that venue prints: the problem with a worked instance, the related work positioned against the admitted references, methods a reader could re-run, each result with its number, denominator and interval, the alternative explanations and the runs that exclude them, and the discussion. Length comes from evidence and argument, never from filler; a manuscript far under the venue's limit while strong verified runs go unreported is unfinished.\n4. Plan the figures as a storyboard in manuscript.figures (writing guide section 8). A conference paper carries three or four main figures and each one is a composite: it answers ONE question of the argument - what the problem is on a real instance and how large the headline effect is; whether the effect holds across conditions; why it arises; what excludes the rival explanation - in three or four lettered panels, each panel a quantity no other panel shows, each data panel a row of conditions rather than one point. Figure 1 draws the mechanism on one recorded instance and carries the headline number beside it. A result that would stand as a figure of one panel is a panel of the figure whose question it answers, and two figures that answer the same question are one figure; fewer than three figures is right when the evidence fills fewer. Give one entry per figure: the id the text cites (\"1\", \"2\", ... in the order the text cites them), question, the caption (a bold title phrase, then each panel by its letter), and panels, each with its letter, what it shows with the quantities it plots, and in source_tables the result table or tables it is drawn from. In the text, cite the panel a sentence rests on by its letter (\"Figure 2b\"). The illustrator composes and draws exactly this storyboard in the next lane and reads nothing else from you, so a panel you do not plan is not drawn.\n5. Write your reply JSON to draft.json in your lane directory ({lane_dir}) and render it: `node scripts/preview_paper.js --cycle {cycle_id} --draft {lane_dir}/draft.json --action paper_full_draft`. It prints the PDF path, the page count and the words per section. OPEN the PDF and read every page as the reviewer will (guide R14): a section that reads thin, a number without its denominator, a placeholder, a path, a term used before it is defined, a heading the template added. Fix draft.json and render again until the pages are the paper you mean. The figures in this preview are the previous set until the illustrator's lane has run; judge the text and where each figure is cited.\n6. Return the final JSON - the content of draft.json - with status \"submitted\". An experiment you would want is a request in additional_experiments_requested beside the complete paper written at the strength in hand (rule 1c), never a reason to return less than the paper. Return \"blocked\" only when the catalog holds no strong verified run for any claim, and say so.";
@@ -1121,6 +1136,13 @@ pub(crate) fn build_codex_prompt(
     } else {
         String::new()
     };
+    let paper_reproduction_clause = match (contract.role.as_str(), target_rubric) {
+        ("author", _) => format!("{PAPER_REPRODUCIBILITY_CONVENTION}{AUTHOR_REPRODUCTION_HANDOFF}"),
+        ("gatekeeper", "writing_guide" | "referee_novelty" | "referee_experiments" | "referee_meta") => {
+            format!("{PAPER_REPRODUCIBILITY_CONVENTION}{REVIEW_REPRODUCTION_HANDOFF}")
+        }
+        _ => String::new(),
+    };
     // An expert-selection stage answers in its stage's own shape, whatever its
     // role (labdirector::problem_selection).
     let expert_selection_contract = crate::labdirector::expert_selection_output_contract(role_plan);
@@ -1233,7 +1255,7 @@ pub(crate) fn build_codex_prompt(
             contract.mode,
             format!("{}{}", role_expertise_clause(&contract.role), python_clause),
             format!(
-                "{output_contract}{document_submission_clause}{}{}",
+                "{output_contract}{document_submission_clause}{}{paper_reproduction_clause}{}",
                 writing_guide_clause(&contract.role, &contract.cwd),
                 presentation_standard_clause(&contract.role, &contract.cwd)
             ),
@@ -1625,6 +1647,37 @@ fn drop_duplicated_planner_metadata(mut role_plan: Value) -> Value {
 mod prompt_dedupe_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn paper_writers_and_reviewers_share_the_reproducibility_convention() {
+        // MEASURED ON cycle-a-20260919, 2026-12-03: Reviewer 2417
+        // rejected the manuscript additions Reviewer 2418 needed to see.
+        let temp = tempfile::tempdir().unwrap();
+        let task_file = temp.path().join("task.md");
+        std::fs::write(&task_file, "paper review").unwrap();
+        let prompt = |role: &str, action: &str, rubric: &str| {
+            let contract: LaneContract = serde_json::from_value(json!({
+                "cycle_id": "cyc", "lane_id": format!("followup-{role}-1"), "role": role,
+                "runtime_class": "codex-agent", "mode": "read-write-scoped",
+                "cwd": temp.path(), "task_file": task_file,
+            })).unwrap();
+            let plan = json!({ "action_type": action, "planner_metadata": { "target_rubric": rubric } });
+            build_codex_prompt(&contract, Some(&plan)).unwrap()
+        };
+        let author = prompt("author", FULL_DRAFT_ACTION, "full_draft");
+        assert!(author.contains(PAPER_REPRODUCIBILITY_CONVENTION));
+        assert!(author.contains("set top-level reproduction_archive"));
+        for (action, rubric) in [
+            ("writing_guide_review", "writing_guide"),
+            ("paper_referee_novelty_review", "referee_novelty"),
+            ("paper_referee_experiments_review", "referee_experiments"),
+            ("paper_referee_meta_review", "referee_meta"),
+        ] {
+            let review = prompt("gatekeeper", action, rubric);
+            assert!(review.contains(PAPER_REPRODUCIBILITY_CONVENTION), "{action}");
+            assert!(review.contains("reproduction_archive_sha256 in review_evidence"), "{action}");
+        }
+    }
 
     // OWNER DECISION 2026-12-03: the paper is written whole before it is repaired.
     #[test]

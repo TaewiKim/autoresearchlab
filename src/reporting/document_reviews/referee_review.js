@@ -29,7 +29,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { guideAvailable } = require("./guide_review");
+const { guideAvailable, observedArchiveMatches } = require("./guide_review");
 
 const ANGLES = [
   {
@@ -146,6 +146,7 @@ function refereeLanes({ root, cycleId, launchedAfterMs = null }) {
     if (!review || typeof review !== "object" || file.paper_hash !== request.paper_hash) continue;
     const observed = file.review_evidence?.tex_sha256;
     if (observed && request.tex_sha256 && observed !== request.tex_sha256) continue;
+    if (!observedArchiveMatches(request, file.review_evidence)) continue;
     out.push({
       lane_id: name,
       action_type: type,
@@ -253,6 +254,7 @@ function baseRequest({ root, cycleId, paper, guideRequest }) {
     paper_tex_path: guideRequest.paper_tex_path,
     paper_pdf_path: guideRequest.paper_pdf_path,
     figure_images: guideRequest.figure_images,
+    ...(guideRequest.reproduction_archive && { reproduction_archive: guideRequest.reproduction_archive }),
     venue: {
       name: paper?.target_venue?.name || null,
       guidelines_url: paper?.target_venue?.guidelines_url || null,

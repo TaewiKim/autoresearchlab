@@ -21,6 +21,7 @@
 const fs = require("fs");
 const path = require("path");
 const { figureSourceTables } = require("../figure_sources");
+const { fileSha256 } = require("../document_reviews/guide_review");
 const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, writerLanes } = require("../document_reviews/writing_rounds");
 
 function asArray(value) {
@@ -144,12 +145,24 @@ function entryActionType(entry) {
   return plan?.action_type || plan?.requested_action_type || null;
 }
 
+function laneArchivePath(resultPath, name) {
+  if (typeof name !== "string" || !/\.zip$/i.test(name) || path.isAbsolute(name)) return null;
+  try {
+    const dir = fs.realpathSync(path.dirname(resultPath));
+    const file = fs.realpathSync(path.resolve(dir, name));
+    return file.startsWith(dir + path.sep) && fs.statSync(file).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
+
 function foldAuthoredResults(entries, drawnFigures = []) {
   let folded = {};
   let manuscript = {};
   let availabilitySection = null;
   let publishedBy = null;
   let experimentRequests = null;
+  let archivePath = null;
   const drawnById = new Map(drawnFigures.map((figure) => [figure.id, figure]));
   const figureCaptions = new Map();
   for (const entry of entries) {
@@ -173,7 +186,17 @@ function foldAuthoredResults(entries, drawnFigures = []) {
       folded = folded.target_venue ? { target_venue: folded.target_venue } : {};
       manuscript = {};
       availabilitySection = null;
+      archivePath = null;
       figureCaptions.clear();
+    }
+    // MEASURED ON cycle-a-20260919, 2026-12-03: Authors 337 and
+    // 338 submitted a reproduction ZIP, but the published paper dropped it.
+    // Reviewers need the actual submitted evidence alongside the rendered prose.
+    const archive = authored.reproduction_archive ?? authored.lane_records?.reproduction_bundle
+      ?? authored.scope_records?.reproduction_archive;
+    if (authored.status === "submitted" && archive != null) {
+      archivePath = laneArchivePath(entry.path, archive);
+      published ||= Boolean(archivePath);
     }
     // MEASURED ON cycle-a-20260919, 2026-12-03: Guide review 2411
     // assigned the Figure 1 caption correction to the author, but the builder
@@ -193,7 +216,8 @@ function foldAuthoredResults(entries, drawnFigures = []) {
       }
     }
     for (const [key, value] of Object.entries(authored)) {
-      if (["manuscript", "status", "additional_experiments_requested", "data_code_availability", "figure_caption_revisions"].includes(key)) continue;
+      if (["manuscript", "status", "additional_experiments_requested", "data_code_availability", "figure_caption_revisions",
+        "reproduction_archive"].includes(key)) continue;
       if (key === "figures" && Array.isArray(value)) {
         const plan = readJsonIfExists(path.join(path.dirname(entry.path), "role-plan.json"));
         const metadata = plan?.planner_metadata;
@@ -291,7 +315,7 @@ function foldAuthoredResults(entries, drawnFigures = []) {
     manuscript.sections = body;
   }
   if (Object.keys(manuscript).length) folded.manuscript = manuscript;
-  return { folded, publishedBy, experimentRequests, figureCaptions };
+  return { folded, publishedBy, experimentRequests, figureCaptions, archivePath };
 }
 
 function latestLaneResult({ root, cycleId, role }) {
@@ -468,7 +492,8 @@ function collectAuthoredDocument({ root, cycleId, preview = null }) {
     .filter((entry) => !legacyIllustratorCitationAssignment(entry.path)), "illustrator");
   const { folded: drawn, publishedBy: illustratorSource } = foldAuthoredResults(illustratorLanes);
   const drawnFigures = asArray(drawn.figures);
-  const { folded: authored, publishedBy: authorSource, experimentRequests, figureCaptions } = foldAuthoredResults(authorLanes, drawnFigures);
+  const { folded: authored, publishedBy: authorSource, experimentRequests, figureCaptions, archivePath } = foldAuthoredResults(authorLanes, drawnFigures);
+  const archiveDigest = archivePath && fileSha256(archivePath);
   const manuscript = authored?.manuscript || null;
 
   const experimentHandoff = {
@@ -509,6 +534,7 @@ function collectAuthoredDocument({ root, cycleId, preview = null }) {
     figure_panels: figurePanelsFromFigures(figures),
     numbers_manifest: asArray(authored?.numbers_manifest),
     supplementary_material: asArray(authored?.supplementary_material),
+    ...(archiveDigest && { reproduction_archive: { path: archivePath, sha256: archiveDigest } }),
     sensitivity_analyses: asArray(authored?.sensitivity_analyses),
     ...experimentHandoff,
     // What the manuscript claims, and what it admits about its own controls.
@@ -683,6 +709,7 @@ function applyAuthoredDocument(paper, authored) {
   if (authored.target_venue) {
     paper.target_venue = authored.target_venue;
   }
+  if (authored.reproduction_archive) paper.reproduction_archive = authored.reproduction_archive;
   if (authored.ai_use_disclosure) {
     paper.ai_use_disclosure = authored.ai_use_disclosure;
   }

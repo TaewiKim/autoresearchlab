@@ -65,10 +65,17 @@ function figureImages(paper) {
   });
 }
 
-// What the reviewer reads: the rendered .tex and every figure image. Hashing
-// those, not the JSON, is what binds a verdict to the paper a reader would see.
+// Bind verdicts to the printed paper and its submitted review inputs.
 function renderedPaperHash(paper, paperPath) {
-  if (paper?.render_manifest) return renderManifestHash(paper.render_manifest);
+  if (paper?.render_manifest) {
+    const archiveDigest = paper.reproduction_archive?.sha256;
+    const pageLimit = paper.target_venue?.format?.body_page_limit;
+    // An archive or venue declaration can change without changing the PDF.
+    const inputs = archiveDigest || pageLimit !== undefined
+      ? { manifest: paper.render_manifest, reproduction_archive_sha256: archiveDigest, body_page_limit: pageLimit }
+      : paper.render_manifest;
+    return sha256(JSON.stringify(inputs));
+  }
   const hash = crypto.createHash("sha256");
   const texPath = String(paperPath || "").replace(/\.json$/i, ".tex");
   try {
@@ -102,13 +109,13 @@ function fileSha256(filePath) {
   }
 }
 
-function renderManifestHash(manifest) {
-  return sha256(JSON.stringify(manifest));
-}
-
 function renderAssetPath(paperPath, reference) {
   return typeof reference === "string" && /^figure-assets\/[a-f0-9]{64}(?:\.[a-z0-9]+)?$/.test(reference)
     ? path.join(path.dirname(paperPath), reference) : null;
+}
+
+function reviewBundlePath(root, cycleId, paperHash) {
+  return path.join(root, "papers", "guide-reviews", cycleId, paperHash);
 }
 
 function renderMatchesFiles(paper, paperPath) {
@@ -168,11 +175,13 @@ function pageImages(bundle) {
 function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
   const manifest = paper.render_manifest;
   if (!renderMatchesFiles(paper, paperPath)) return null;
-  const paperHash = renderManifestHash(manifest);
-  const parent = path.join(root, "papers", "guide-reviews", cycleId);
-  const bundle = path.join(parent, paperHash);
+  const archive = paper.reproduction_archive;
+  const paperHash = renderedPaperHash(paper, paperPath);
+  const bundle = reviewBundlePath(root, cycleId, paperHash);
+  const parent = path.dirname(bundle);
   const files = [["paper.tex", paperPath.replace(/\.json$/i, ".tex"), manifest.tex_sha256]];
   if (manifest.pdf_sha256) files.push(["paper.pdf", paper.paper_pdf_path, manifest.pdf_sha256]);
+  if (archive) files.push(["reproduction.zip", archive.path, archive.sha256]);
   const figureImages = manifest.figure_images.map(({ id, path: image, sha256, tex_reference: reference, tex_vector: vector, vector_sha256: vectorSha }, index) => {
     const name = reference || `figure-${index + 1}${path.extname(image)}`;
     files.push([name, reference ? renderAssetPath(paperPath, reference) : image, sha256]);
@@ -224,6 +233,7 @@ function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
     paper_pdf_path: manifest.pdf_sha256 ? path.join(bundle, "paper.pdf") : null,
     target_venue: paper?.target_venue?.name || null,
     figure_images: figureImages,
+    ...(archive && { reproduction_archive: { path: path.join(bundle, "reproduction.zip"), sha256: archive.sha256 } }),
     ...(pages.length && { page_images: pages }),
   };
 }
@@ -294,6 +304,7 @@ function readGuideReview({
           || observed?.pdf_sha256 !== request.pdf_sha256
           || !Array.isArray(request.figure_images)
           || JSON.stringify(observed?.figure_sha256) !== JSON.stringify(request.figure_images.map((image) => image.sha256))) continue;
+      if (!observedArchiveMatches(request, observed)) continue;
     } else if (bundleVersion && !anyRevision) continue;
     const review = request?.bundle_version === 1 ? laneFile?.guide_review
       : result?.extracted_json?.guide_review || result?.guide_review
@@ -305,7 +316,7 @@ function readGuideReview({
     const boundByRequest = Boolean(request) && request.paper_hash === paperHash;
     const boundByFile = laneFile?.paper_hash === paperHash
       || (Boolean(texSha) && String(laneFile?.review_evidence?.tex_sha256 || "") === texSha);
-    if (!anyRevision && !boundByRequest && !boundByFile) continue;
+    if (!anyRevision && !boundByRequest && (request?.bundle_version === 1 || !boundByFile)) continue;
     let mtime = 0;
     try {
       mtime = fs.statSync(path.join(dir, "result.json")).mtimeMs;
@@ -322,6 +333,11 @@ function readGuideReview({
   // then 40), and the paper's blockers changed without the paper changing.
   const sameRender = reviews.filter((item) => item.render === reviews[0].render);
   return sameRender[sameRender.length - 1];
+}
+
+function observedArchiveMatches(request, observed) {
+  const archive = request?.reproduction_archive;
+  return !archive || (Boolean(archive.sha256) && observed?.reproduction_archive_sha256 === archive.sha256);
 }
 
 function violationText(item) {
@@ -392,7 +408,7 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs =
   }
   if (!request) return {
     ...base, items: [], actions: [], request: null, review: null,
-    pending_blocker: "R14: the published TeX, PDF or embedded figures differ from the render manifest",
+    pending_blocker: "R14: the published TeX, PDF, embedded figures or reproduction archive differ from the review inputs",
   };
   const found = readGuideReview({
     root, cycleId, paperHash: request.paper_hash, texSha: request.tex_sha256, bundleVersion: request.bundle_version,
@@ -571,6 +587,7 @@ function itemsFromReview(found, { earlier = false } = {}) {
 
 module.exports = {
   guideAvailable, guideReviewAssessment, guideReviewRequest, readGuideReview, renderedPaperHash,
-  fileSha256, sha256, renderAssetPath, renderManifestHash, renderMatchesFiles, REVIEW_ACTION, GUIDE_PATH,
+  fileSha256, sha256, renderAssetPath, reviewBundlePath, renderMatchesFiles, REVIEW_ACTION, GUIDE_PATH,
+  observedArchiveMatches,
   PRESENTATION_STANDARD_PATH, PRESENTATION_BAR, presentationStandardAvailable, presentationScores,
 };

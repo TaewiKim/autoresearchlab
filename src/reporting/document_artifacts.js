@@ -32,7 +32,7 @@ const {
 const { venueLatexTemplate } = require("./document_artifacts/venue_tex");
 const { buildEvidenceCatalog } = require("./evidence_catalog");
 const {
-  guideAvailable, fileSha256, sha256, renderManifestHash, renderMatchesFiles,
+  guideAvailable, fileSha256, sha256, renderedPaperHash, renderMatchesFiles,
 } = require("./document_reviews/guide_review");
 const { kitVector } = require("./document_reviews/figure_build");
 
@@ -811,7 +811,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
       if (review?.writing_guide_review_pending && request?.bundle_version === 1
           && review.paper_path === reusePaths.paper_path && previous?.content_hash === contentHash
           && reviewGuide && renderMatchesFiles(previous, reusePaths.paper_path)
-          && request.paper_hash === renderManifestHash(previous.render_manifest)) {
+          && request.paper_hash === renderedPaperHash(previous, reusePaths.paper_path)) {
         return {
           built: false,
           reused: true,

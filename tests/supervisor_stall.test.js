@@ -1548,6 +1548,201 @@ test("an author can resolve a caption finding after the full figure set has been
   assert.equal(churn(advanced), undefined);
 });
 
+test("the same paper can clear referee churn through its submitted reproducibility archive", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-03: five novelty referee
+  // lanes completed at document_review. Referee 2418 accepted Author 337's
+  // additional results, Guide 2417 asked to remove them, then Referee 2421
+  // asked for them again. Author 338's ZIP never reached the review request.
+  const cwd = buildCycle("conclusion");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  const reached = Date.parse("2026-12-02T23:05:00Z");
+  const now = Date.parse("2026-12-03T14:23:29Z");
+  t.mock.timers.enable({ apis: ["Date"], now: reached });
+  const ts = new Date(reached).toISOString();
+  const paperPath = path.join(root, "papers", `${CYCLE}-paper-v0215.json`);
+  const reportPath = path.join(root, "reports", `${CYCLE}-research-report-v0215.json`);
+  const pair = { content_hash: "current-claim", generated_at: ts };
+  writeJson(paperPath, pair);
+  writeJson(reportPath, pair);
+  writeState(cwd, "gate-review", { ts, gate_passed: true });
+  writeState(cwd, "report-review", { ts, report_path: reportPath, report_gate_passed: true });
+  writeState(cwd, "paper-review", { ts, paper_path: paperPath, paper_gate_passed: false });
+  recordProgress({ cwd, cycleId: CYCLE, now: reached });
+  t.mock.timers.setTime(now);
+  const guide = path.join(cwd, "docs/writing-guide/how_to_write_a_paper_v15.md");
+  fs.mkdirSync(path.dirname(guide), { recursive: true });
+  fs.writeFileSync(guide, "# Writing guide");
+
+  const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const source = path.join(root, "paired.csv");
+  fs.writeFileSync(source, "pair,contrast\n1,0.25\n2,0.50\n3,0.75\n");
+  const generator = path.join(root, "draw.py");
+  fs.writeFileSync(generator, "# fixture");
+  const prose = "The comparison held each physical start fixed while varying the observation cut and measured paired policy outcomes across the recorded panel.";
+  const figures = ["1", "2", "3", "4"].map((id) => {
+    const image = path.join(root, `${id}.png`);
+    fs.writeFileSync(image, Buffer.alloc(8192, Number(id)));
+    writeFigureManifest(image);
+    return { id, path: image, source_tables: [source], generator, caption: contractCaption("Paired outcomes."),
+      claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
+  });
+  const finish = (laneId, actionType, minutes, plan, result = {}) => {
+    const finishedMs = now + minutes * MINUTE;
+    const dir = addFinishedLane(cwd, { laneId, actionType, finishedMs });
+    writeJson(path.join(dir, "role-plan.json"), {
+      role: laneId.split("-")[1], action_type: actionType, source_brief_id: "paper-review", planner_metadata: plan,
+    });
+    for (const [name, data] of [["lane-contract.json", {}], ["result.json", { extracted_json: result }]]) {
+      const file = path.join(dir, name);
+      writeJson(file, data);
+      fs.utimesSync(file, new Date(finishedMs), new Date(finishedMs));
+    }
+    return dir;
+  };
+  const key = fullDraftKey({ root, cycleId: CYCLE });
+  const stage = (draft_key) => ({ review_action: { writing_stage: { draft_key } } });
+  const venue = { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines", checked_on: "2026-12-03",
+    format: { figure_submission: "direct_image_files", length_limit: "Eight body pages" },
+    standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-03", acceptance_rate: 0.85,
+      evaluation_norm: { described: "Matched policy comparisons" }, accepts_contribution_types: ["method"] } };
+  const draft = finish("followup-author-338", FULL_DRAFT_ACTION, -65, stage(key), {
+    status: "submitted", target_venue: venue, contribution_type: "method", controls_that_reproduce_the_result: [],
+    manuscript: { title: "Paired observation cuts change the policy gap",
+      abstract: { background: prose, methods: prose, results: `The 95% interval was 0.25 to 0.75. ${prose}`, interpretation: prose },
+      sections: [{ heading: "Results", body: [citesPanels(figures.length), ...Array(12).fill(prose)].join("\n\n") }],
+      references: Array.from({ length: 5 }, (_, i) => ({ type: "article", title: `Indexed study ${i}`, pmid: String(i + 1), cited_by_count: 300 })) },
+    numbers_manifest: ["0.50", "0.25", "0.75"].map((value) => ({ value, source_artifact: source })),
+    supplementary_material: [{ id: "S1", title: "Paired contrasts and sensitivity", what_it_contains: "Counts and uncertainty for each contrast.", source_artifact: source }],
+    scope_records: { reproduction_archive: "reproduction.zip" },
+  });
+  finish("followup-illustrator-218", FULL_FIGURE_SET_ACTION, -64, stage(figureSetKey(key)), { status: "submitted", figures, ...DRAWN_SET });
+  // Stored ZIP fixtures each carry README.md and the same paired.csv. The
+  // corrected README replaces its generic description with "S1: paired.csv".
+  const zip = (dir, indexed) => {
+    const file = path.join(dir, "reproduction.zip");
+    const bytes = indexed
+      ? "UEsDBBQAAAAAAAAAIQBYhD2iDgAAAA4AAAAJAAAAUkVBRE1FLm1kUzE6IHBhaXJlZC5jc3ZQSwMEFAAAAAAAAAAhABc0fFM9AAAAPQAAAAoAAABwYWlyZWQuY3N2Y29udHJhc3QsZXN0aW1hdGUsbG93ZXIsdXBwZXIsbgpzZWNvbmRhcnksMC4wMywtMC4yMSwwLjI4LDQ2ClBLAQIUAxQAAAAAAAAAIQBYhD2iDgAAAA4AAAAJAAAAAAAAAAAAAACAAQAAAABSRUFETUUubWRQSwECFAMUAAAAAAAAACEAFzR8Uz0AAAA9AAAACgAAAAAAAAAAAAAAgAE1AAAAcGFpcmVkLmNzdlBLBQYAAAAAAgACAG8AAACaAAAAAAA="
+      : "UEsDBBQAAAAAAAAAIQDsAW7OEQAAABEAAAAJAAAAUkVBRE1FLm1kUmVwcm9kdWN0aW9uIGRhdGFQSwMEFAAAAAAAAAAhABc0fFM9AAAAPQAAAAoAAABwYWlyZWQuY3N2Y29udHJhc3QsZXN0aW1hdGUsbG93ZXIsdXBwZXIsbgpzZWNvbmRhcnksMC4wMywtMC4yMSwwLjI4LDQ2ClBLAQIUAxQAAAAAAAAAIQDsAW7OEQAAABEAAAAJAAAAAAAAAAAAAACAAQAAAABSRUFETUUubWRQSwECFAMUAAAAAAAAACEAFzR8Uz0AAAA9AAAACgAAAAAAAAAAAAAAgAE4AAAAcGFpcmVkLmNzdlBLBQYAAAAAAgACAG8AAACdAAAAAAA=";
+    fs.writeFileSync(file, Buffer.from(bytes, "base64"));
+    return file;
+  };
+  zip(draft, false);
+  const { renderPaperTex } = require("../src/reporting/document_artifacts/renderers");
+  const publish = () => {
+    const paper = applyAuthoredDocument({ ...pair, evaluation_scale: { matches_venue_norm: true },
+      data_code_availability: ["The archive reproduction.zip contains the input tables and analysis scripts. Its README maps the supplementary labels to their files. Run the analysis from the archive directory to recompute the paired contrasts and intervals from the included outcomes."],
+      category_normalized_tests: [], validation_panels: [],
+      paper_pdf_build: { passed: true, body_pages: 5 },
+    }, collectAuthoredDocument({ root, cycleId: CYCLE }));
+    const images = [];
+    const tex = renderPaperTex(paper, (id, file) => images.push({ id, path: file, sha256: digest(fs.readFileSync(file)) }));
+    fs.writeFileSync(paperPath.replace(/\.json$/, ".tex"), tex);
+    writeJson(paperPath, { ...paper, render_manifest: { tex_sha256: digest(tex), pdf_sha256: null, figure_images: images } });
+  };
+  const review = () => buildPaperReview({ cwd, cycleId: CYCLE, documentArtifacts: { paper_path: paperPath } }).review;
+  const novelty = "paper_referee_novelty_review";
+  const experiments = "paper_referee_experiments_review";
+  const meta = "paper_referee_meta_review";
+  const guideAction = "writing_guide_review";
+  const actionRequest = (state, action) => state.recommended_followup_actions.find(({ type }) => type === action)?.referee_review_request;
+  const receipt = (n, action, minutes, request, data, archiveSha) => {
+    const kind = action === guideAction ? "guide_review" : action === meta ? "meta_review" : "referee_review";
+    const file = action === meta ? "referee-meta-review.json" : kind.replace("_", "-") + ".json";
+    const dir = finish(`followup-gatekeeper-${n}`, action, minutes, {
+      [action === guideAction ? "guide_review_request" : "referee_review_request"]: request,
+    });
+    writeJson(path.join(dir, file), { paper_hash: request.paper_hash,
+      review_evidence: { tex_sha256: request.tex_sha256, pdf_sha256: null,
+        figure_sha256: request.figure_images.map(({ sha256 }) => sha256), reproduction_archive_sha256: archiveSha },
+      [kind]: data });
+    return path.join(dir, file);
+  };
+  const checkedArchive = (request) => request.reproduction_archive && digest(fs.readFileSync(request.reproduction_archive.path));
+  publish();
+  const initial = review();
+  const first = initial.writing_guide_review_request;
+  const must = { owner: "author", where: "Results", issue: "The secondary contrast and continuous endpoints are unavailable to the reader.",
+    evidence: "The paired tables contain both comparisons.", fix: "Report the other comparisons with their denominators and intervals." };
+  const violation = { rule: "§9.2", owner: "author", where: "Methods", quote: "The supplementary label has no archive index.", fix: "Map S1 to the paired contrasts." };
+  const guideVerdict = (request, violations) => ({
+    verdict: violations.length ? "fail" : "pass", violations,
+    figures: request.figure_images.map(({ id }) => ({ figure_id: id, verdict: "yes" })),
+  });
+  for (const [i, n] of [2399, 2402, 2412, 2418, 2421].entries()) {
+    const request = actionRequest(initial, novelty);
+    const assigned = n === 2421 ? request : { ...request, paper_hash: `previous-${n}` };
+    receipt(n, novelty, -28 + i, assigned, { must: [must], score: 5 }, checkedArchive(request));
+  }
+  receipt(2420, guideAction, -26, first, guideVerdict(first, [violation]), checkedArchive(first));
+  const experimentRequest = actionRequest(initial, experiments);
+  receipt(2422, experiments, -22, experimentRequest, { must: [], score: 7 }, checkedArchive(experimentRequest));
+  const metaRequest = actionRequest(review(), meta);
+  receipt(2423, meta, -6, metaRequest, { checks: [{ id: "N1", status: "confirmed" }] }, checkedArchive(metaRequest));
+  const blocked = review();
+  const churn = (progress) => stallFindings({ progress, config: supervisorConfig({}), now })
+    .find(({ signature }) => signature === `lane_churn:document_review:${novelty}`);
+  const stuck = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
+  assert.equal(stuck.current_milestone, "document_review");
+  assert.equal(stuck.lanes_since_milestone.by_action_type[novelty].completed, 5);
+  assert.ok(churn(stuck));
+  assert.match(stuck.waiting_on[0], /body_page_limit/);
+  assert.ok(blocked.paper_blockers.some((reason) => reason.includes(must.issue)));
+  assert.ok(blocked.recommended_followup_actions.some(({ preferred_role, blocker_reasons }) =>
+    preferred_role === "author" && blocker_reasons.some((reason) => reason.includes(must.issue))));
+  assert.ok(first.reproduction_archive, "the submitted ZIP must reach writing-guide review");
+  assert.deepEqual(metaRequest.reproduction_archive, first.reproduction_archive);
+
+  const repair = finish("followup-author-339", "paper_high_impact_followup", 1, {}, {
+    status: "submitted", reproduction_archive: "reproduction.zip",
+    target_venue: { ...venue, format: { ...venue.format, body_page_limit: 8 } },
+  });
+  const archive = zip(repair, true);
+  t.mock.timers.setTime(now + 2 * MINUTE);
+  publish();
+  const pending = review();
+  const next = pending.writing_guide_review_request;
+  assert.equal(next.tex_sha256, first.tex_sha256);
+  assert.notEqual(next.paper_hash, first.paper_hash);
+  const { renderedPaperHash } = require("../src/reporting/document_reviews/guide_review");
+  const published = JSON.parse(fs.readFileSync(paperPath));
+  assert.notEqual(next.paper_hash, renderedPaperHash({ ...published, reproduction_archive: first.reproduction_archive }, paperPath));
+  assert.equal(pending.paper_gate_passed, false);
+  assert.equal(pending.writing_guide_review.earlier_render, true);
+  fs.writeFileSync(archive, "Replaced the lane copy after the request");
+  assert.equal(checkedArchive(next), next.reproduction_archive.sha256, "reviewers get a pinned copy");
+  assert.ok(fs.readFileSync(next.reproduction_archive.path).includes("S1: paired.csv"));
+  const packaged = buildSubmissionPackage({ root, cycleId: CYCLE, paperPath }).parts.supplementary;
+  assert.ok(packaged.some(({ bundle_name, present, path: file }) =>
+    bundle_name === "reproduction.zip" && present && file === next.reproduction_archive.path));
+
+  const guidePass = guideVerdict(next, []);
+  guidePass.prior_checks = next.previous_violations.map(({ id }) => ({ id, status: "fixed" }));
+  const guideReceipt = receipt(2424, guideAction, 3, next, guidePass, first.reproduction_archive.sha256);
+  assert.equal(review().writing_guide_review.earlier_render, true, "a receipt for other archive bytes cannot clear the writing guide");
+  const bound = JSON.parse(fs.readFileSync(guideReceipt));
+  bound.review_evidence.reproduction_archive_sha256 = checkedArchive(next);
+  writeJson(guideReceipt, bound);
+  for (const [i, action] of [novelty, experiments].entries()) {
+    const request = actionRequest(pending, action);
+    assert.deepEqual(request.reproduction_archive, next.reproduction_archive);
+    const prior_checks = (request.previous_musts || []).map(({ id }) => ({ id, status: "fixed" }));
+    receipt(2425 + i, action, 4 + i, request, { must: [], prior_checks, score: 7 }, checkedArchive(request));
+  }
+  for (const [i, request] of pending.figure_verification_requests.entries()) {
+    const dir = finish(`followup-gatekeeper-${2427 + i}`, "figure_claim_verification", 6,
+      { figure_verification_request: request });
+    writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{ figure_id: request.figure_id,
+      verified: true, checked_against: source, checked_sources: request.source_tables, review_evidence: figureReviewEvidence(request) }] });
+  }
+  t.mock.timers.setTime(now + 7 * MINUTE);
+  const passed = review();
+  assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
+  const advanced = recordProgress({ cwd, cycleId: CYCLE, now: now + 7 * MINUTE }).progress;
+  assert.equal(advanced.current_milestone, "document_complete");
+  assert.equal(churn(advanced), undefined);
+});
+
 test("paper review consumes the Director's decision through its existing handoff", (t) => {
   // MEASURED ON cycle-a-20260919, 2026-12-01: Authors 12 and 14
   // were asked to clear a pending experiment decision. The ledger accepted

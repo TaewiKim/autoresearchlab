@@ -31,7 +31,7 @@ const fs = require("fs");
 const path = require("path");
 const { ensureDir, writeJson } = require("../shared/json");
 const { figureSourceTables } = require("./figure_sources");
-const { fileSha256, renderAssetPath } = require("./document_reviews/guide_review");
+const { fileSha256, renderAssetPath, renderedPaperHash, reviewBundlePath } = require("./document_reviews/guide_review");
 const { KIT_PATH, figureBuild } = require("./document_reviews/figure_build");
 
 // The figure kit ships with the harness (drivers/figures/figure_kit.py).
@@ -245,6 +245,14 @@ function buildSubmissionPackage({ root, cycleId, paperPath }) {
     // part of the manuscript's own supplementary section.
     present: Boolean(text(item.what_it_contains)),
   }));
+  if (paper.reproduction_archive) {
+    const archive = paper.reproduction_archive;
+    const snapshot = path.join(reviewBundlePath(root, cycleId, renderedPaperHash(paper, paperPath)), "reproduction.zip");
+    const archivePath = fileSha256(snapshot) === archive.sha256 ? snapshot : archive.path;
+    const entry = fileEntry(archivePath, "reproduction_archive");
+    supplementary.push({ ...entry, bundle_name: "reproduction.zip",
+      present: entry.present && Boolean(archive.sha256) && fileSha256(archivePath) === archive.sha256 });
+  }
   const artifacts = citedArtifacts(paper);
   const demo = asArray(paper.figures)
     .filter((figure) => text(figure?.kind).toLowerCase() === "video")
