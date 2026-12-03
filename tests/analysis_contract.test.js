@@ -281,6 +281,60 @@ test("a measured contract routes the analyst to interpretation instead of anothe
   assert.doesNotMatch(plan.followup_description,/Prepare the executable validation|writing the final handoff/);
 });
 
+test("a lane rebound to the interpretation keeps what it was dispatched for",()=>{
+  // MEASURED ON cycle-a-20260919, 2026-12-03: the binding replaced
+  // task.md, the dispatcher's record of what it had sent, and 163 analyst
+  // lanes were opened for 10 actions to interpret Runner 869's measurement.
+  const { bindLane, currentMeasuredBinding } = require("../src/policy/analysis_contract");
+  const f=fixture(), c=currentAnalysisContract(f.root,"c");
+  const lane=(id,plan,task)=>{
+    const dir=path.join(f.root,"lanes","c",id);
+    f.write(path.join(dir,"role-plan.json"),{role:"analyst",planner_metadata:{},...plan});
+    fs.writeFileSync(path.join(dir,"task.md"),task);
+    return dir;
+  };
+  const dispatched="# Autonomous Follow-up Task for analyst\n\n- task: record the waiver [attempt 3]\n";
+  f.write(path.join(f.root,"state","c-cycle-run-state.json"),{lane_statuses:[]});
+
+  // Unmeasured: the dispatched task is kept, and nothing is held back.
+  const early=lane("followup-analyst-1",{},dispatched);
+  assert.equal(currentMeasuredBinding({cwd:f.cwd,cycleId:"c"}),null);
+  bindLane({cwd:f.cwd,cycleId:"c",laneId:"followup-analyst-1"});
+  assert.equal(fs.readFileSync(path.join(early,"dispatch-task.md"),"utf8"),dispatched);
+  assert.match(fs.readFileSync(path.join(early,"task.md"),"utf8"),/^# Canonical analysis assignment/);
+  assert.equal(fs.existsSync(path.join(early,"dispatch-binding.json")),false);
+
+  const runner=path.join(f.root,"lanes","c","followup-runner-9"), table=path.join(runner,"primary_contrasts.csv");
+  f.write(path.join(runner,"analysis-contract-preflight.json"),{contract_id:c.contract_id,status:"ready",evidence_role:"primary"});
+  fs.writeFileSync(table,"contrast_id,estimate,simultaneous_lower,simultaneous_upper\np1,0.5,0.1,0.9\n");
+  f.write(path.join(runner,"result.json"),{analysis_contract_validation:{contract_id:c.contract_id,status:"verified",evidence_role:"primary",problems:[]},
+    blueprint_executions:[{tables:[{name:"primary_contrasts.csv",path:table}]}]});
+  f.write(path.join(f.root,"state","c-cycle-run-state.json"),{lane_statuses:[{lane_id:"followup-runner-9",status:"completed"}]});
+  const current={contract_id:c.contract_id,measured_by:["followup-runner-9"]};
+  assert.deepEqual(currentMeasuredBinding({cwd:f.cwd,cycleId:"c"}),current);
+
+  // Measured: the lane becomes the interpretation and says of which measurement.
+  const rebound=lane("followup-analyst-2",{},dispatched);
+  bindLane({cwd:f.cwd,cycleId:"c",laneId:"followup-analyst-2"});
+  assert.equal(JSON.parse(fs.readFileSync(path.join(rebound,"role-plan.json"),"utf8")).action_type,"runner_result_interpretation_followup");
+  assert.equal(fs.readFileSync(path.join(rebound,"dispatch-task.md"),"utf8"),dispatched);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(rebound,"dispatch-binding.json"),"utf8")),current);
+  // Binding again keeps the task as dispatched, not the canonical one.
+  bindLane({cwd:f.cwd,cycleId:"c",laneId:"followup-analyst-2"});
+  assert.equal(fs.readFileSync(path.join(rebound,"dispatch-task.md"),"utf8"),dispatched);
+  // The lane queued before the measurement is rebound to it as well.
+  bindLane({cwd:f.cwd,cycleId:"c",laneId:"followup-analyst-1"});
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(early,"dispatch-binding.json"),"utf8")),current);
+
+  // Assignments that count their own attempts are not held back by this record.
+  const order=lane("followup-analyst-3",{planner_metadata:{review_action:{work_order_id:"wo-1",description:"Audit the seed schedule."}}},dispatched);
+  bindLane({cwd:f.cwd,cycleId:"c",laneId:"followup-analyst-3"});
+  assert.equal(fs.existsSync(path.join(order,"dispatch-binding.json")),false);
+  const request=lane("followup-analyst-4",{planner_metadata:{review_action:{type:"author_requested_experiment",description:"design the experiment the author requested"}}},dispatched);
+  bindLane({cwd:f.cwd,cycleId:"c",laneId:"followup-analyst-4"});
+  assert.equal(fs.existsSync(path.join(request,"dispatch-binding.json")),false);
+});
+
 test("a director's standing order to an analyst is carried out as written on a measured contract",()=>{
   // MEASURED ON cycle-a-20260919, 2026-11-23: 31 analysts opened for
   // 15 director orders after runner 862 were each told to interpret runner 862.

@@ -27,6 +27,30 @@ pub(crate) fn current_analysis_contract_id(paths: &AppPaths, cycle_id: &str) -> 
         .map(str::to_string)
 }
 
+/// The current contract and the lanes that measured it, as the binding of an
+/// analyst lane records them ({contract_id, measured_by}); None while the
+/// contract is unmeasured or contracts are not in use.
+pub(crate) fn current_measured_binding(paths: &AppPaths, cycle_id: &str) -> Option<Value> {
+    let script = paths.project_root.join("src/policy/analysis_contract.js");
+    if !script.is_file() {
+        return None;
+    }
+    let output = std::process::Command::new("node")
+        .arg(&script)
+        .arg(&paths.project_root)
+        .arg(cycle_id)
+        .arg("--binding")
+        .current_dir(&paths.project_root)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&output.stdout)
+        .ok()
+        .filter(|binding| binding.get("contract_id").and_then(Value::as_str).is_some())
+}
+
 /// (bound, current) when a primary handoff names an analysis contract other
 /// than the current one. Supporting-only handoffs do not validate that claim.
 pub(crate) fn handoff_contract_is_stale(

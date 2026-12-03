@@ -1849,6 +1849,7 @@ pub(crate) fn lane_priority_rank(contract: &LaneContract) -> (u8, u8, String) {
 
 pub fn existing_task_signatures(paths: &AppPaths, cycle_id: &str) -> Result<HashSet<String>> {
     let mut signatures = HashSet::new();
+    let mut rebound = Vec::new();
     for (_, lane_dir) in lane_dirs_from_contract_index(paths, cycle_id)? {
         let task_file = lane_dir.join("task.md");
         if task_file.exists() {
@@ -1859,8 +1860,73 @@ pub fn existing_task_signatures(paths: &AppPaths, cycle_id: &str) -> Result<Hash
                 signatures.insert(slugify(&normalized));
             }
         }
+        if lane_dir.join(REBOUND_DISPATCH_BINDING).exists() {
+            rebound.push(lane_dir);
+        }
+    }
+    if !rebound.is_empty() {
+        let current = current_measured_binding(paths, cycle_id);
+        signatures.extend(rebound_dispatch_signatures(&rebound, current.as_ref()));
     }
     Ok(signatures)
+}
+
+pub(crate) const REBOUND_DISPATCH_BINDING: &str = "dispatch-binding.json";
+pub(crate) const REBOUND_DISPATCH_TASK: &str = "dispatch-task.md";
+
+/// Signatures of the tasks that were dispatched to analyst lanes and then
+/// rebound to the interpretation of the current measurement.
+///
+/// The analysis contract (src/policy/analysis_contract.js) rewrites an analyst
+/// lane's task.md with the canonical assignment, and task.md is this
+/// dispatcher's only record of what it has sent: the action was new again on
+/// the pass after its lane ended.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03: 163 analyst lanes in two
+/// days interpreted Runner 869's measurement, 160 of them to completion and
+/// every one with gate_ready=true. They were opened for 10 distinct actions
+/// (the baseline-confounder waiver 38 times, the transportability decision 20,
+/// three Chronicle requests 18-19 each), a median 92 s each and 4.4 h in all on
+/// a queue that runs one lane at a time, ahead of the paper's revision lanes.
+///
+/// The binding keeps the dispatched task beside the lane and names the
+/// contract and measurements it bound the lane to. While those are still the
+/// current ones, an action whose lane delivered that interpretation is not
+/// dispatched again; a new contract or a new measurement opens it once more.
+/// A lane that failed or was aborted delivered nothing and holds nothing back.
+pub(crate) fn rebound_dispatch_signatures(
+    lane_dirs: &[PathBuf],
+    current: Option<&Value>,
+) -> HashSet<String> {
+    let mut signatures = HashSet::new();
+    let Some(current) = current.filter(|binding| {
+        binding.get("contract_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+    }) else {
+        return signatures;
+    };
+    for lane_dir in lane_dirs {
+        let Ok(binding) = read_json(&lane_dir.join(REBOUND_DISPATCH_BINDING)) else {
+            continue;
+        };
+        if binding.get("contract_id") != current.get("contract_id")
+            || binding.get("measured_by") != current.get("measured_by")
+        {
+            continue;
+        }
+        let ended = read_json(&lane_dir.join("final-status.json")).ok();
+        if ended
+            .as_ref()
+            .is_some_and(|status| status.get("status").and_then(Value::as_str) != Some("completed"))
+        {
+            continue;
+        }
+        let Ok(body) = fs::read_to_string(lane_dir.join(REBOUND_DISPATCH_TASK)) else {
+            continue;
+        };
+        signatures.insert(slugify(&body));
+        signatures.insert(slugify(&normalize_followup_attempt_markers(&body)));
+    }
+    signatures
 }
 
 pub(crate) fn normalize_followup_attempt_markers(body: &str) -> String {
@@ -2159,5 +2225,57 @@ mod simulation_data_gate_tests {
         .unwrap();
         write_json(&retry_dir.join("final-status.json"), &json!({"status": "completed"})).unwrap();
         assert_eq!(simulation_data_wait_reason(&paths, "cycle-sim").unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod rebound_dispatch_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    const DISPATCHED: &str =
+        "# Autonomous Follow-up Task for analyst\n\n- task: record the waiver [attempt 3]\n";
+
+    fn lane(root: &std::path::Path, name: &str, measured_by: &[&str], status: Option<&str>) -> PathBuf {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(REBOUND_DISPATCH_TASK), DISPATCHED).unwrap();
+        write_json(
+            &dir.join(REBOUND_DISPATCH_BINDING),
+            &json!({"contract_id": "analysis:a", "measured_by": measured_by}),
+        )
+        .unwrap();
+        if let Some(status) = status {
+            write_json(&dir.join("final-status.json"), &json!({"status": status})).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn an_action_rebound_to_the_current_measurements_interpretation_is_not_sent_again() {
+        // MEASURED ON cycle-a-20260919, 2026-12-03: one waiver action
+        // opened 38 analyst lanes, each rebound to interpret Runner 869.
+        let tmp = TempDir::new().unwrap();
+        let current = json!({"contract_id": "analysis:a", "measured_by": ["followup-runner-869"]});
+        let next_attempt = followup_task_signature(
+            "# Autonomous Follow-up Task for analyst\n\n- task: record the waiver [attempt 4]\n",
+        );
+
+        let delivered = lane(tmp.path(), "delivered", &["followup-runner-869"], Some("completed"));
+        let open = lane(tmp.path(), "open", &["followup-runner-869"], None);
+        for held in [&delivered, &open] {
+            let signatures = rebound_dispatch_signatures(&[held.clone()], Some(&current));
+            assert!(signatures.contains(&next_attempt), "{}", held.display());
+        }
+
+        // A lane that delivered nothing, a measurement since added, another
+        // contract, and an unmeasured contract hold nothing back.
+        let failed = lane(tmp.path(), "failed", &["followup-runner-869"], Some("failed"));
+        assert!(rebound_dispatch_signatures(&[failed], Some(&current)).is_empty());
+        let earlier = lane(tmp.path(), "earlier", &[], Some("completed"));
+        assert!(rebound_dispatch_signatures(&[earlier], Some(&current)).is_empty());
+        let other = json!({"contract_id": "analysis:b", "measured_by": ["followup-runner-869"]});
+        assert!(rebound_dispatch_signatures(&[delivered.clone()], Some(&other)).is_empty());
+        assert!(rebound_dispatch_signatures(&[delivered], None).is_empty());
     }
 }

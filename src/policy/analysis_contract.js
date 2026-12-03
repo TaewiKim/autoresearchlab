@@ -315,6 +315,53 @@ function bindAnalystPlan(plan, contract, recovery = null, measurements = []) {
   }
   return true;
 }
+// What a lane was dispatched for, kept when the binding rewrites its task.
+//
+// The dispatcher knows what it has already sent by the task.md of every lane
+// (existing_task_signatures, dependency_gates_01.rs), and bindLane replaces
+// that file with the canonical assignment. The action a rebound lane was
+// opened for was therefore new again as soon as the lane ended.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03: 163 analyst lanes in two
+// days were rebound to "interpret Runner 869", 160 completed, all reporting
+// gate_ready=true. They had been dispatched for 10 distinct actions.
+//
+// dispatch-task.md is the task as dispatched. dispatch-binding.json names the
+// contract and the measurements a lane was bound to interpret; the dispatcher
+// holds the same action back only while those are the current ones. A lane
+// that carries out its own assignment has no such record: a director's order
+// and an adopted experiment request count their own attempts
+// (work_orders.rs, reporting/experiment_requests.js).
+const CANONICAL_TASK_HEADING = "# Canonical analysis assignment";
+const measuredBinding = (contract, measurements) => ({
+  contract_id: contract.contract_id,
+  measured_by: measurements.map((item) => item.lane_id),
+});
+
+function keepDispatchRecord(dir, plan, contract, measurements) {
+  const dispatchedPath = path.join(dir, "dispatch-task.md");
+  if (!fs.existsSync(dispatchedPath)) {
+    let dispatched = "";
+    try { dispatched = fs.readFileSync(path.join(dir, "task.md"), "utf8"); } catch { dispatched = ""; }
+    if (dispatched && !dispatched.startsWith(CANONICAL_TASK_HEADING)) fs.writeFileSync(dispatchedPath, dispatched);
+  }
+  const bindingPath = path.join(dir, "dispatch-binding.json");
+  const interprets = plan.planner_metadata?.analysis_request?.source === "measured-contract-interpretation"
+    && plan.planner_metadata?.review_action?.type !== "author_requested_experiment";
+  if (interprets) writeJson(bindingPath, measuredBinding(contract, measurements));
+  else fs.rmSync(bindingPath, { force: true });
+}
+
+// {contract_id, measured_by} of the measured current contract, and null while
+// it is unmeasured: what dispatch-binding.json is compared with.
+function currentMeasuredBinding({ cwd, cycleId }) {
+  const root = path.join(cwd, ".research-lab");
+  const contract = currentAnalysisContract(root, cycleId);
+  if (!contract) return null;
+  const measurements = contractMeasurements(root, cycleId, contract);
+  return measurements.length >= CONTRACT_MEASUREMENTS_BEFORE_HOLD ? measuredBinding(contract, measurements) : null;
+}
+
 function bindLane({ cwd, cycleId, laneId, recovery = null }) {
   const root = path.join(cwd, ".research-lab");
   const contract = currentAnalysisContract(root, cycleId);
@@ -322,9 +369,11 @@ function bindLane({ cwd, cycleId, laneId, recovery = null }) {
   const dir = path.join(root, "lanes", cycleId, laneId);
   const plan = read(path.join(dir, "role-plan.json"));
   if (!plan || (plan.role && plan.role !== "analyst")) return { enabled: true, changed: false };
-  const changed = bindAnalystPlan(plan, contract, recovery, contractMeasurements(root, cycleId, contract));
+  const measurements = contractMeasurements(root, cycleId, contract);
+  const changed = bindAnalystPlan(plan, contract, recovery, measurements);
+  keepDispatchRecord(dir, plan, contract, measurements);
   writeJson(path.join(dir, "role-plan.json"), plan);
-  fs.writeFileSync(path.join(dir, "task.md"), `# Canonical analysis assignment\n\n${plan.objective || ""}\n\n## Current hypothesis\n${contract.statement}\n\n## Required validation contract\n${JSON.stringify(contract, null, 2)}\n\n${plan.followup_description}\n`);
+  fs.writeFileSync(path.join(dir, "task.md"), `${CANONICAL_TASK_HEADING}\n\n${plan.objective || ""}\n\n## Current hypothesis\n${contract.statement}\n\n## Required validation contract\n${JSON.stringify(contract, null, 2)}\n\n${plan.followup_description}\n`);
   writeJson(path.join(root, "state", `${cycleId}-analysis-contract.json`), contract);
   return { enabled: true, changed, contract_id: contract.contract_id };
 }
@@ -416,10 +465,11 @@ function registerSpec({ cwd, cycleId, laneId, specPath }) {
   bindLane({ cwd, cycleId, laneId });
   return currentAnalysisContract(root, cycleId);
 }
-module.exports = { CONTRACT_MEASUREMENTS_BEFORE_HOLD, currentAnalysisContract, bindAnalystPlan, bindLane, contractMeasurements, repairQueuedAnalystContracts, registerSpec };
+module.exports = { CONTRACT_MEASUREMENTS_BEFORE_HOLD, currentAnalysisContract, bindAnalystPlan, bindLane, contractMeasurements, currentMeasuredBinding, repairQueuedAnalystContracts, registerSpec };
 if (require.main === module) {
   const [, , cwd, cycleId, laneId, operation, specPath] = process.argv;
   process.stdout.write(JSON.stringify(operation === "--register-spec" ? registerSpec({ cwd, cycleId, laneId, specPath }) : laneId === "--current"
     ? currentAnalysisContract(path.join(cwd, ".research-lab"), cycleId)
+    : laneId === "--binding" ? currentMeasuredBinding({ cwd, cycleId })
     : bindLane({ cwd, cycleId, laneId })));
 }
