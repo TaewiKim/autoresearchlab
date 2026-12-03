@@ -1374,3 +1374,108 @@ fn a_queued_requery_the_scheduler_closed_for_good_is_retired_so_it_frees_the_req
         json!("supervisor_superseded_answered_pending_labdirector_requery")
     );
 }
+
+fn lane_holding_a_result(
+    tmp: &TempDir,
+    cycle: &str,
+    lane_id: &str,
+    role: &str,
+    runtime_class: &str,
+    driver: &str,
+    pid: Option<u32>,
+) -> (AppPaths, LaneContract, PathBuf) {
+    let paths = build_paths(tmp.path());
+    let lane_dir = lane_root(&paths, cycle, lane_id);
+    fs::create_dir_all(&lane_dir).unwrap();
+    let contract: LaneContract = serde_json::from_value(json!({
+        "cycle_id": cycle,
+        "lane_id": lane_id,
+        "role": role,
+        "runtime_class": runtime_class,
+        "mode": "run",
+        "cwd": tmp.path(),
+        "task_file": lane_dir.join("task.md"),
+        "allowed_inputs": [],
+        "allowed_outputs": [],
+        "output_artifact": null,
+        "fallback_strategy": null,
+    }))
+    .unwrap();
+    write_json(
+        &lane_dir.join("result.json"),
+        &json!({ "driver": driver, "status": "completed" }),
+    )
+    .unwrap();
+    if let Some(pid) = pid {
+        write_json(&lane_process_path(&paths, cycle, lane_id), &json!({ "pid": pid })).unwrap();
+    }
+    (paths, contract, lane_dir)
+}
+
+#[test]
+fn a_tools_result_does_not_close_the_agent_lane_that_ran_the_tool() {
+    // MEASURED ON cycle-a-20260919, 2026-12-03: gatekeeper 2427 ran
+    // the literature driver's finalize in its lane directory 2 min 17 s into a
+    // writing_guide_review and was recorded as completed two seconds later,
+    // five minutes before it wrote its verdict.
+    let cycle = "cycle-orphan-tool-result";
+    let alive = std::process::id();
+
+    // The agent is still working.
+    let tmp = TempDir::new().unwrap();
+    let (paths, contract, lane_dir) = lane_holding_a_result(
+        &tmp, cycle, "followup-gatekeeper-2427", "gatekeeper", "codex-agent",
+        "literature-search-driver", Some(alive),
+    );
+    assert!(supervisor_finalize_orphan_result(&paths, cycle, &contract, &lane_dir)
+        .unwrap()
+        .is_none());
+    assert!(!lane_dir.join("final-status.json").exists());
+
+    // A live lane is not an orphan whoever wrote the result: its runtime
+    // writes final-status.json itself.
+    let tmp = TempDir::new().unwrap();
+    let (paths, contract, lane_dir) = lane_holding_a_result(
+        &tmp, cycle, "followup-gatekeeper-2428", "gatekeeper", "codex-agent",
+        "codex-agent-executor", Some(alive),
+    );
+    assert!(supervisor_finalize_orphan_result(&paths, cycle, &contract, &lane_dir)
+        .unwrap()
+        .is_none());
+    assert!(!lane_dir.join("final-status.json").exists());
+
+    // The agent is gone and left only the search's result (gatekeeper 2024):
+    // the review was not done, so the lane is not closed as completed.
+    let tmp = TempDir::new().unwrap();
+    let (paths, contract, lane_dir) = lane_holding_a_result(
+        &tmp, cycle, "followup-gatekeeper-2024", "gatekeeper", "codex-agent",
+        "literature-search-driver", None,
+    );
+    assert!(supervisor_finalize_orphan_result(&paths, cycle, &contract, &lane_dir)
+        .unwrap()
+        .is_none());
+    assert!(!lane_dir.join("final-status.json").exists());
+}
+
+#[test]
+fn a_result_its_own_runtime_wrote_closes_a_lane_whose_process_is_gone() {
+    let cycle = "cycle-orphan-own-result";
+    for (lane_id, role, runtime_class, driver) in [
+        ("followup-gatekeeper-07", "gatekeeper", "codex-agent", "codex-agent-executor"),
+        ("followup-scout-03", "scout", "external-driver", "literature-search-driver"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let (paths, contract, lane_dir) =
+            lane_holding_a_result(&tmp, cycle, lane_id, role, runtime_class, driver, None);
+        let action = supervisor_finalize_orphan_result(&paths, cycle, &contract, &lane_dir)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{lane_id} holds its own completed result"));
+        assert_eq!(action["action"], json!("finalize_orphan_result"));
+        let status = read_json(&lane_dir.join("final-status.json")).unwrap();
+        assert_eq!(status["status"], json!("completed"));
+        assert_eq!(
+            status["supervisor_recovery_reason"],
+            json!("orphan_result_without_final_status")
+        );
+    }
+}

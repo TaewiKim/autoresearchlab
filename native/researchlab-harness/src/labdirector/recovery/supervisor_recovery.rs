@@ -50,6 +50,45 @@ pub(crate) fn result_status_is_recoverably_complete(result: &Value) -> bool {
     )
 }
 
+/// Whether `result` is the result this lane's own runtime wrote, and not the
+/// working file of a tool its agent ran in the lane directory.
+///
+/// An agent lane's result.json is the envelope its executor writes after the
+/// agent has returned. The drivers an agent runs as tools (the literature
+/// search, the statistics driver, the data scout) keep their own result.json
+/// in the directory they are pointed at, and the prompt points them at the
+/// lane directory: "the lane runtime writes its execution envelope to
+/// result.json" (codex_prompt.rs) is what later replaces it.
+pub(crate) fn result_is_the_lanes_own(contract: &LaneContract, result: &Value) -> bool {
+    if contract.runtime_class != "codex-agent" {
+        return true;
+    }
+    matches!(
+        result.get("driver").and_then(Value::as_str),
+        Some("codex-agent-executor" | "claude-agent-executor" | "codex-agent-fallback")
+    )
+}
+
+/// Close a lane whose runtime wrote its result and died before writing
+/// final-status.json.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03. followup-gatekeeper-2427
+/// (writing_guide_review of render b3c32c37) verified two references with the
+/// literature driver 2 min 17 s into its review. The driver's finalize wrote
+/// result.json {"driver": "literature-search-driver", "status": "completed"}
+/// into the lane directory, and two seconds later this function recorded the
+/// lane as completed while its agent was still reading the figures: the next
+/// review lane started beside it, and the paper had a "completed" review with
+/// no verdict. All 736 finalize_orphan_result actions of the cycle were agent
+/// lanes holding a tool's result (657 gatekeeper, 41 lab-director, 32 scout);
+/// none was a result its lane had written. Most were overwritten when the agent
+/// returned. Three gate reviews (565, 1993, 2024) were not: their agent ended
+/// without a verdict and the lane stayed "completed" on the search's result,
+/// 2024 two days after its agent's last output.
+///
+/// So a lane is an orphan only when its process is gone and the result is its
+/// own. A dead agent lane holding only a tool's result is left to the stale
+/// recovery below, which opens the review again.
 pub(crate) fn supervisor_finalize_orphan_result(
     paths: &AppPaths,
     cycle_id: &str,
@@ -64,8 +103,13 @@ pub(crate) fn supervisor_finalize_orphan_result(
     if !result_path.exists() {
         return Ok(None);
     }
+    if lane_process_is_alive(paths, cycle_id, &contract.lane_id) {
+        return Ok(None);
+    }
     let result = read_lane_result_json(&result_path)?;
-    if !result_status_is_recoverably_complete(&result) {
+    if !result_status_is_recoverably_complete(&result)
+        || !result_is_the_lanes_own(contract, &result)
+    {
         return Ok(None);
     }
     let status = result
