@@ -642,7 +642,9 @@ function paperRubric(paper) {
   const abstractHasNumber = /\d/.test(resultsText);
   const guide = guideChecks(paper);
   const uncited = uncitedFigures(paper);
-  const figureCount = Math.max(asArray(paper?.figure_panels).length, asArray(paper?.tables_and_figures).length);
+  const figureCount = venueUsesDirectFigureInsertion(paper)
+    ? asArray(paper?.figures).length
+    : Math.max(asArray(paper?.figure_panels).length, asArray(paper?.tables_and_figures).length);
   const figureProductionReasons = [
     ...missingIf(figureCount > 0, "Section 8: the paper carries no figure"),
     ...reproducibleFigures.reasons.map((reason) => `Section 8.8: ${reason}`),

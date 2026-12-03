@@ -624,8 +624,22 @@ function ownerDocumentAuthorization({ root, cycleId }) {
 
 function publishPaper({ paper, paperPath, markdownPath, texPath, previous }) {
   const figureImages = [];
-  const tex = renderPaperTex(paper, (id, image) => {
-    figureImages.push({ id, path: image, sha256: fileSha256(image) });
+  const tex = renderPaperTex(paper, (id, image, { portable = false } = {}) => {
+    if (!portable) {
+      figureImages.push({ id, path: image, sha256: fileSha256(image) });
+      return;
+    }
+    // MEASURED ON cycle-a-20260919, 2026-12-02: Gatekeeper 2344
+    // rejected the machine-local inputs emitted by the renderer. Publish
+    // the same bytes under a neutral name the review bundle can also use.
+    const bytes = fs.readFileSync(image);
+    const digest = sha256(bytes);
+    const extension = path.extname(image).toLowerCase().replace(/[^.a-z0-9]/g, "");
+    const texReference = `figure-assets/${digest}${extension}`;
+    const assetPath = path.join(path.dirname(texPath), texReference);
+    if (fileSha256(assetPath) !== digest) writeFileAtomic(assetPath, bytes);
+    figureImages.push({ id, path: image, sha256: digest, tex_reference: texReference });
+    return texReference;
   });
   const manifest = { tex_sha256: sha256(tex), figure_images: figureImages, target_venue: paper.target_venue?.name || null };
   const last = previous?.render_manifest;
@@ -793,7 +807,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
         root,
         cycleId,
         requests: authoredReuse?.additional_experiments_requested,
-        source: authoredReuse?.provenance?.author_lane_result || null,
+        source: authoredReuse?.experiment_request_source,
       });
       applyDirectorExperimentDecisions({ root, cycleId });
       // Keep reused document files synchronized when figure deck schema or panel IDs evolve.
@@ -848,7 +862,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
     root,
     cycleId,
     requests: authoredDocument?.additional_experiments_requested,
-    source: authoredDocument?.provenance?.author_lane_result || null,
+    source: authoredDocument?.experiment_request_source,
   });
   applyDirectorExperimentDecisions({ root, cycleId });
   paper.owner_document_authorization = ownerAuthorization.record;

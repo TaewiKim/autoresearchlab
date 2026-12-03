@@ -31,6 +31,7 @@ const fs = require("fs");
 const path = require("path");
 const { ensureDir, writeJson } = require("../shared/json");
 const { figureSourceTables } = require("./figure_sources");
+const { fileSha256, renderAssetPath } = require("./document_reviews/guide_review");
 
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -214,6 +215,16 @@ function buildSubmissionPackage({ root, cycleId, paperPath }) {
     fileEntry(`${base}.pdf`, "manuscript_pdf"),
     fileEntry(`${base}.tex`, "manuscript_source"),
   ];
+  const seenAssets = new Set();
+  for (const figure of asArray(paper.render_manifest?.figure_images)) {
+    const name = figure.tex_reference;
+    if (name === undefined || seenAssets.has(name)) continue;
+    seenAssets.add(name);
+    const file = renderAssetPath(paperPath, name);
+    const entry = fileEntry(file, "manuscript_figure");
+    manuscript.push({ ...entry, bundle_name: file ? name : null,
+      present: entry.present && Boolean(figure.sha256) && fileSha256(file) === figure.sha256 });
+  }
   const supplementary = asArray(paper.supplementary_material).map((item) => ({
     role: "supplementary",
     id: item.id || null,
@@ -241,6 +252,9 @@ function buildSubmissionPackage({ root, cycleId, paperPath }) {
   if (!manuscript.some((item) => item.role === "manuscript_pdf" && item.present)) {
     missingRequired.push("manuscript");
     blockers.push("manuscript PDF is missing: the venue receives a PDF, not a JSON record");
+  }
+  if (manuscript.some((item) => item.role === "manuscript_figure" && !item.present)) {
+    blockers.push("a manuscript figure input is missing or differs from the reviewed render");
   }
   if (!supplementary.length || !supplementary.every((item) => item.present)) {
     missingRequired.push("supplementary");

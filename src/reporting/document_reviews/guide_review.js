@@ -93,13 +93,20 @@ function renderManifestHash(manifest) {
   return sha256(JSON.stringify(manifest));
 }
 
+function renderAssetPath(paperPath, reference) {
+  return typeof reference === "string" && /^figure-assets\/[a-f0-9]{64}(?:\.[a-z0-9]+)?$/.test(reference)
+    ? path.join(path.dirname(paperPath), reference) : null;
+}
+
 function renderMatchesFiles(paper, paperPath) {
   const manifest = paper.render_manifest;
   return Boolean(manifest?.tex_sha256)
     && manifest.tex_sha256 === texSha256(paperPath)
     && (!manifest.pdf_sha256 || manifest.pdf_sha256 === fileSha256(paper.paper_pdf_path))
     && Array.isArray(manifest.figure_images)
-    && manifest.figure_images.every(({ path: image, sha256 }) => sha256 && sha256 === fileSha256(image));
+    && manifest.figure_images.every(({ path: image, sha256, tex_reference: reference }) => sha256
+      && sha256 === fileSha256(image)
+      && (reference === undefined || sha256 === fileSha256(renderAssetPath(paperPath, reference))));
 }
 
 // MEASURED ON cycle-a-20260919, 2026-12-02: Gatekeeper 2305 opened
@@ -114,10 +121,11 @@ function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
   const bundle = path.join(parent, paperHash);
   const files = [["paper.tex", paperPath.replace(/\.json$/i, ".tex"), manifest.tex_sha256]];
   if (manifest.pdf_sha256) files.push(["paper.pdf", paper.paper_pdf_path, manifest.pdf_sha256]);
-  const figureImages = manifest.figure_images.map(({ id, path: image, sha256 }, index) => {
-    const name = `figure-${index + 1}${path.extname(image)}`;
-    files.push([name, image, sha256]);
-    return { id, path: path.join(bundle, name), embedded_path: image, sha256 };
+  const figureImages = manifest.figure_images.map(({ id, path: image, sha256, tex_reference: reference }, index) => {
+    const name = reference || `figure-${index + 1}${path.extname(image)}`;
+    files.push([name, reference ? renderAssetPath(paperPath, reference) : image, sha256]);
+    return { id, path: path.join(bundle, name), embedded_path: image, sha256,
+      ...(reference && { tex_reference: reference }) };
   });
   if (!fs.existsSync(bundle)) {
     fs.mkdirSync(parent, { recursive: true });
@@ -126,7 +134,9 @@ function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
       for (const [name, source, digest] of files) {
         const bytes = fs.readFileSync(source);
         if (sha256(bytes) !== digest) return null;
-        fs.writeFileSync(path.join(staged, name), bytes);
+        const target = path.join(staged, name);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, bytes);
       }
       fs.writeFileSync(path.join(staged, "paper.json"), JSON.stringify(paper));
       try {
@@ -339,5 +349,5 @@ function itemsFromReview(found, { earlier = false } = {}) {
 
 module.exports = {
   guideAvailable, guideReviewAssessment, guideReviewRequest, readGuideReview, renderedPaperHash,
-  fileSha256, sha256, renderManifestHash, renderMatchesFiles, REVIEW_ACTION, GUIDE_PATH,
+  fileSha256, sha256, renderAssetPath, renderManifestHash, renderMatchesFiles, REVIEW_ACTION, GUIDE_PATH,
 };

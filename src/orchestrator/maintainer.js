@@ -376,6 +376,19 @@ function laneCompletedAtMs(laneDir, finalStatus) {
 // timeouts is not a harness failure -- the lesson self_healing_cycle.js records
 // three times over.
 function runtimeReportedErrorText(finalStatus, result) {
+  // MEASURED ON cycle-a-20260919, 2026-10-17: scouts 314, 461,
+  // and 514 all exited cleanly after recovering from an apply_patch tool
+  // rejection. Their retained diagnostic stderr was identical, so the
+  // maintainer grouped three different literature outcomes as one runtime
+  // failure even though returncode=0 and neither timeout flag was set.
+  const cleanExit = Number(result?.returncode) === 0
+    && result?.timed_out !== true
+    && result?.stalled_stream !== true;
+  // MEASURED ON cycle-a-20260919, 2026-12-02: four clean illustrator
+  // exits carried distinct agent blockers but the same lane-recovery message.
+  const agentBlockedOnly = cleanExit && result?.returncode === 0
+    && result.model_reported_blocked === true && result.model_reported_execution_error !== true;
+  const blockedRecoveryMessage = "agent reported status=blocked despite a successful process exit; lane reclassified as failed for recovery";
   const pick = (source) => {
     if (!source || typeof source !== "object") return [];
     return ["status", "failure_category", "error", "warning", "block_type", "returncode", "timed_out", "stalled_stream"]
@@ -385,16 +398,9 @@ function runtimeReportedErrorText(finalStatus, result) {
       // as the same runtime error and raised a repeated-failure maintainer run.
       .filter((key) => key !== "returncode" || Number(source[key]) !== 0)
       .filter((key) => !["timed_out", "stalled_stream"].includes(key) || source[key] === true)
+      .filter((key) => !(agentBlockedOnly && key === "error" && source[key] === blockedRecoveryMessage))
       .map((key) => `${key}=${textOf(source[key])}`);
   };
-  // MEASURED ON cycle-a-20260919, 2026-10-17: scouts 314, 461,
-  // and 514 all exited cleanly after recovering from an apply_patch tool
-  // rejection. Their retained diagnostic stderr was identical, so the
-  // maintainer grouped three different literature outcomes as one runtime
-  // failure even though returncode=0 and neither timeout flag was set.
-  const cleanExit = Number(result?.returncode) === 0
-    && result?.timed_out !== true
-    && result?.stalled_stream !== true;
   return [
     ...pick(finalStatus),
     ...pick(result),

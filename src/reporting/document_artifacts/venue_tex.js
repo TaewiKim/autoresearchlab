@@ -65,10 +65,10 @@ function venueLatexTemplate(paper) {
   };
 }
 
-function paragraphs(text) {
+function paragraphs(text, renderText = latexEscape) {
   return String(text || "")
     .split(/\n\s*\n/)
-    .map((item) => latexEscape(item.trim()))
+    .map((item) => renderText(item.trim()))
     .filter(Boolean)
     .join("\n\n");
 }
@@ -85,35 +85,76 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
       .map((key) => String(abstract[key] || "").trim())
       .filter(Boolean)
       .join(" ");
+  const figureEntries = asArray(paper?.figures).map((figure, index) => ({
+    figure,
+    number: index + 1,
+    label: `fig:${String(figure?.id || `figure-${index + 1}`).replace(/[^A-Za-z0-9:-]/g, "-")}`,
+  })).filter(({ figure }) => figure?.path && fs.existsSync(path.resolve(String(figure.path))));
+  const referenceEntries = asArray(paper?.references).map((item, index) => ({
+    item,
+    key: String(item?.key || `ref${index + 1}`).replace(/[^A-Za-z0-9:-]/g, "") || `ref${index + 1}`,
+  }));
+  const citationKeys = new Map(referenceEntries.map(({ item, key }) => [String(item?.key || key), key]));
+  const byFigureId = new Map(figureEntries.map(({ figure, label }) => [String(figure.id || ""), label]));
+  const byFigureNumber = new Map(figureEntries.map(({ number, label }) => [String(number), label]));
+  // MEASURED ON cycle-a-20260919, 2026-12-02: Gatekeeper 2344
+  // saw raw bibliography keys and literal figure numbers even
+  // though the author supplied the cited records and every panel had a label.
+  // Resolve known references before escaping prose. Unknown tokens stay text.
+  const renderText = (value) => String(value || "")
+    .split(/(\[[\w:-]+\]|\b(?:Figure|Fig\.)[ \t]+[\w-]+(?::[\w-]+)*)/g)
+    .map((token, index) => {
+      if (index % 2 === 0) return latexEscape(token);
+      if (token.startsWith("[")) {
+        const key = citationKeys.get(token.slice(1, -1));
+        return key ? `\\cite{${key}}` : latexEscape(token);
+      }
+      const [, prefix, target] = /^(Figure|Fig\.)[ \t]+(.+)$/.exec(token);
+      const label = byFigureId.get(target) || byFigureNumber.get(target);
+      return label ? `${prefix}~\\ref{${label}}` : latexEscape(token);
+    }).join("");
   const authored = asArray(paper?.authored_sections).length ? asArray(paper.authored_sections) : asArray(paper?.sections);
   const sections = authored.length
-    ? authored.map((section) => `\\section{${latexEscape(section.heading || "Section")}}\n${paragraphs(section.text || section.body || "")}`)
+    ? authored.map((section) => `\\section{${latexEscape(section.heading || "Section")}}\n${paragraphs(section.text || section.body || "", renderText)}`)
     : [
         ["Introduction", paper?.introduction],
         ["Methods", paper?.methods],
         ["Results", paper?.results],
         ["Discussion", paper?.discussion],
-      ].map(([heading, body]) => `\\section{${heading}}\n${asArray(body).map(paragraphs).join("\n\n")}`);
-  const figures = asArray(paper?.figures)
-    .filter((figure) => figure?.path && fs.existsSync(path.resolve(String(figure.path))))
-    .map((figure, index) => {
+      ].map(([heading, body]) => `\\section{${heading}}\n${asArray(body).map((text) => paragraphs(text, renderText)).join("\n\n")}`);
+  const disclosure = [paper?.ai_use_disclosure?.writing, paper?.ai_use_disclosure?.code]
+    .filter((value) => typeof value === "string" && value.trim());
+  if (disclosure.length && !authored.some(({ heading }) => /\bAI[- ]use\b/i.test(heading))) {
+    sections.push(`\\section{AI Use Disclosure}\n${disclosure.map(latexEscape).join("\n\n")}`);
+  }
+  const figures = figureEntries
+    .map(({ figure, number, label }) => {
       const image = path.resolve(String(figure.path)).split(path.sep).join("/");
-      recordFigure(figure.id || `figure-${index + 1}`, image);
+      const reference = recordFigure(figure.id || `figure-${number}`, image, { portable: true });
+      const texReference = typeof reference === "string" && reference ? reference : image;
+      const caption = String(figure.caption || "");
+      const boldOpening = /^\*\*([^*]+)\*\*([\s\S]*)$/.exec(caption);
       return [
         "\\begin{figure}[t]",
         "\\centering",
-        `\\includegraphics[width=\\linewidth]{${image}}`,
-        `\\caption{${latexEscape(figure.caption || "")}}`,
-        `\\label{fig:${String(figure.id || "figure").replace(/[^A-Za-z0-9:-]/g, "-")}}`,
+        `\\includegraphics[width=\\linewidth]{${texReference}}`,
+        `\\caption{${boldOpening
+          ? `\\textbf{${latexEscape(boldOpening[1])}}${latexEscape(boldOpening[2])}`
+          : latexEscape(caption)}}`,
+        `\\label{${label}}`,
         "\\end{figure}",
       ].join("\n");
     });
-  const references = asArray(paper?.references).map((item, index) => {
-    const key = String(item?.key || `ref${index + 1}`).replace(/[^A-Za-z0-9:-]/g, "") || `ref${index + 1}`;
+  const references = referenceEntries.map(({ item, key }) => {
+    const citation = String(item?.citation || "").trim();
+    const doi = item?.doi ? ` doi:${latexEscape(item.doi)}` : "";
+    if (!item?.authors && citation) {
+      const missingDoi = doi && !citation.toLowerCase().includes(String(item.doi).toLowerCase());
+      return `\\bibitem{${key}} ${latexEscape(citation)}${missingDoi ? doi : ""}`;
+    }
     const parts = [item?.authors, item?.title, item?.venue, item?.year]
       .map((part) => String(part || "").trim())
       .filter(Boolean);
-    const doi = item?.doi ? ` doi:${latexEscape(item.doi)}` : "";
     return `\\bibitem{${key}} ${latexEscape(parts.join(". "))}.${doi}`;
   });
   const extraPackages = ["graphicx", "url"]
@@ -129,10 +170,12 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
     "\\begin{document}",
     "\\maketitle",
     "\\begin{abstract}",
-    latexEscape(abstractText),
+    renderText(abstractText),
     "\\end{abstract}",
     ...sections,
     ...figures,
+    // Flush floats before the bibliography so their order matches the text.
+    ...(figures.length && references.length ? ["\\clearpage"] : []),
     references.length ? ["\\begin{thebibliography}{99}", ...references, "\\end{thebibliography}"].join("\n") : "",
     "\\end{document}",
     "",

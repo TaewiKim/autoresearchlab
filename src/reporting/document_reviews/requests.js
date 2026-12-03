@@ -7,6 +7,7 @@ const {
   figureVerificationFollowupActions,
 } = require("./figure_evidence");
 const { figureCitationChecks } = require("./guide_checks");
+const { venueUsesDirectFigureInsertion } = require("./venue_fit");
 const { calibratedPaperStandard } = require("./venue_standard");
 
 const { GATE_THRESHOLD: HIGH_IMPACT_THRESHOLD } = require("../../policy/research_gate");
@@ -161,6 +162,11 @@ function paperReferenceRequests(paper, reviewComments) {
 
 function paperFigureProductionRequests(paper, reviewComments) {
   if (!paper) return [];
+  // MEASURED ON cycle-a-20260919, 2026-12-02: Illustrator 97
+  // supplied three direct images that passed integration. The figure gate
+  // still required repairs to the builder's unrelated fallback PPT deck.
+  // Direct images are checked by the figure evidence and integration gates.
+  if (venueUsesDirectFigureInsertion(paper)) return [];
   const figureCommentIds = asArray(reviewComments)
     .filter((item) => item.section === "figures_tables")
     .map((item) => item.comment_id);

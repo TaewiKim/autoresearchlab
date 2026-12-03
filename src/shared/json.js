@@ -52,7 +52,7 @@ function writeFileAtomic(filePath, contents) {
     // zero bytes. Same as replace_file_via_temp in the native harness.
     const fd = fs.openSync(staged, "w");
     try {
-      fs.writeSync(fd, contents, null, "utf8");
+      fs.writeFileSync(fd, contents, "utf8");
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);

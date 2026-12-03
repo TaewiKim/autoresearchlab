@@ -62,6 +62,26 @@ function checkFor(result, figureId, name) {
   return result.checks.find((item) => item.figure_id === figureId && item.check === name);
 }
 
+test("a direct-image paper still needs a figure set to audit", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-02: the venue's direct
+  // images entered review alongside a fallback PPT deck from the builder.
+  const root = scratchRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paper = {
+    figure_panels: [{ figure_id: "fallback" }],
+    target_venue: {
+      name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines",
+      checked_on: "2026-12-02", format: { figure_submission: "direct_image_files" },
+    },
+  };
+  const result = figureEvidenceChecks({ root, cycleId: CYCLE, paper });
+  assert.deepEqual(result.blockers, ["manuscript carries no figures to audit"]);
+  assert.equal(checkFor(result, null, "figure_inventory").passed, false);
+  const { paperRubric } = require("../src/reporting/document_reviews");
+  const rubric = paperRubric(paper).find(({ name }) => name === "figures_cited_and_reproducible");
+  assert.deepEqual(rubric.illustration_reasons, ["Section 8: the paper carries no figure"]);
+});
+
 test("lane figure verdicts advance from a repair to verification of the revised inputs", (t) => {
   // MEASURED ON cycle-a-20260919, 2026-12-01: Gatekeeper 2280
   // recorded a rejected pixel audit in its writable lane. The paper review

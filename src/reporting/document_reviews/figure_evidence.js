@@ -34,6 +34,7 @@ const path = require("path");
 const { createHash } = require("crypto");
 const { figureSourceTables } = require("../figure_sources");
 const { figureCitationChecks } = require("./guide_checks");
+const { venueUsesDirectFigureInsertion } = require("./venue_fit");
 
 function asArray(value) {
   return Array.isArray(value) ? value : [];
@@ -131,8 +132,7 @@ function laneFigureVerdicts(root, cycleId) {
 // script produced the image and whether the drawing matches the artifact. The
 // template path builds figure_panels from a slide manifest, where "the generator
 // belongs to this lane" has no meaning, so the deck rubric keeps governing there
-// exactly as before. A lane-authored document with no figure set is a blocker;
-// a template document is left to the rubric that was already reviewing it.
+// exactly as before. Lane-authored and direct-image papers need figures here.
 function laneAuthored(paper) {
   return paper?.document_source === "lane-authored";
 }
@@ -148,7 +148,7 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
   const repairActions = [];
 
   if (!figures.length) {
-    if (!laneAuthored(paper)) {
+    if (!laneAuthored(paper) && !venueUsesDirectFigureInsertion(paper)) {
       return {
         checks: [],
         blockers: [],

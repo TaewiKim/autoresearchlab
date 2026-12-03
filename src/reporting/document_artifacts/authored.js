@@ -127,11 +127,21 @@ function supplied(key, value) {
 function foldAuthoredResults(entries) {
   const folded = {};
   const manuscript = {};
+  let availabilitySection = null;
+  let publishedBy = null;
+  let experimentRequests = null;
   for (const entry of entries) {
     const authored = entry?.result?.extracted_json;
     if (!authored || typeof authored !== "object") continue;
+    const requests = asArray(authored.additional_experiments_requested);
+    if (requests.length) experimentRequests = { requests, source: entry.path };
+    // MEASURED ON cycle-a-20260919, 2026-12-02: Illustrator 94
+    // finished with a partial one-image draft that displaced the integrated
+    // set. A completed execution can carry a draft or an experiment request.
+    if (["draft", "partial", "incomplete", "blocked", "declined_pending_experiment"].includes(authored.status)) continue;
+    let published = false;
     for (const [key, value] of Object.entries(authored)) {
-      if (key === "manuscript") continue;
+      if (["manuscript", "status", "additional_experiments_requested", "data_code_availability"].includes(key)) continue;
       if (key === "figures" && Array.isArray(value)) {
         const plan = readJsonIfExists(path.join(path.dirname(entry.path), "role-plan.json"));
         const metadata = plan?.planner_metadata;
@@ -150,22 +160,56 @@ function foldAuthoredResults(entries) {
               ? request.figure_id === figure.id && request.image_path === (figure.path || null)
               : asArray(metadata.blocker_reasons).some((reason) =>
                 typeof reason === "string" && reason.startsWith(`${figure.id}: `));
-            return (assigned && revisions.get(figure.id)) || figure;
+            const revised = assigned && revisions.get(figure.id);
+            if (revised) published = true;
+            return revised || figure;
           });
           continue;
         }
       }
-      if (supplied(key, value)) folded[key] = value;
+      if (supplied(key, value)) {
+        folded[key] = value;
+        published = true;
+      }
     }
     const revision = authored.manuscript;
     if (revision && typeof revision === "object") {
       for (const [key, value] of Object.entries(revision)) {
-        if (supplied(key, value)) manuscript[key] = value;
+        if (supplied(key, value)) {
+          manuscript[key] = value;
+          published = true;
+        }
       }
     }
+    // MEASURED ON cycle-a-20260919, 2026-12-02: Author 198's
+    // availability section vanished on the next body edit. Author 201's
+    // standalone repair never reached the paper. Fold either submitted form
+    // into the same section that the renderer and availability rubric read.
+    const sections = normalizeSections(revision);
+    const inline = sections.filter((section) => AVAILABILITY_PATTERN.test(section.heading));
+    const standalone = asArray(authored.data_code_availability)
+      .filter((value) => typeof value === "string" && value.trim());
+    if (inline.length) {
+      availabilitySection = {
+        heading: inline[0].heading,
+        text: inline.map((section) => section.text).filter(Boolean).join("\n\n"),
+      };
+    } else if (standalone.length) {
+      availabilitySection = { heading: availabilitySection?.heading || "Data and Code Availability",
+        text: standalone.join("\n\n") };
+      published = true;
+    }
+    if (published) publishedBy = entry.path;
+  }
+  if (availabilitySection) {
+    const sections = normalizeSections(manuscript);
+    const index = sections.findIndex((section) => AVAILABILITY_PATTERN.test(section.heading));
+    const body = sections.filter((section) => !AVAILABILITY_PATTERN.test(section.heading));
+    body.splice(index < 0 ? body.length : index, 0, availabilitySection);
+    manuscript.sections = body;
   }
   if (Object.keys(manuscript).length) folded.manuscript = manuscript;
-  return Object.keys(folded).length ? folded : null;
+  return { folded, publishedBy, experimentRequests };
 }
 
 function latestLaneResult({ root, cycleId, role }) {
@@ -294,20 +338,21 @@ function applyAuthoredSectionsToImrad(paper, sections) {
 }
 
 function collectAuthoredDocument({ root, cycleId }) {
-  // Fold every lane of the role, oldest first: a revision adds to what earlier
-  // lanes wrote instead of replacing it. `provenance` still names the newest,
-  // which is the lane whose decisions the current document mostly reflects.
+  // Fold submitted revisions oldest first. Keep experiment requests from drafts
+  // on the decision path even when their manuscript changes are unpublished.
   const sinceMs = currentLeadSelectedMs({ root, cycleId });
   const authorLanes = laneResultsOldestFirst({ root, cycleId, role: "author", sinceMs });
   const illustratorLanes = laneResultsOldestFirst({ root, cycleId, role: "illustrator", sinceMs })
     .filter((entry) => !legacyIllustratorCitationAssignment(entry.path));
-  const authorLane = authorLanes[authorLanes.length - 1] || null;
-  const illustratorLane = illustratorLanes[illustratorLanes.length - 1] || null;
-  const authored = foldAuthoredResults(authorLanes);
-  const drawn = foldAuthoredResults(illustratorLanes);
+  const { folded: authored, publishedBy: authorSource, experimentRequests } = foldAuthoredResults(authorLanes);
+  const { folded: drawn, publishedBy: illustratorSource } = foldAuthoredResults(illustratorLanes);
   const manuscript = authored?.manuscript || null;
 
-  if (!manuscript && !drawn) return null;
+  const experimentHandoff = {
+    additional_experiments_requested: experimentRequests?.requests || [],
+    experiment_request_source: experimentRequests?.source || null,
+  };
+  if (!manuscript && !illustratorSource) return experimentRequests ? experimentHandoff : null;
 
   const figures = asArray(drawn?.figures).map((figure) => {
     const sources = figureSourceTables(figure);
@@ -336,7 +381,7 @@ function collectAuthoredDocument({ root, cycleId }) {
     numbers_manifest: asArray(authored?.numbers_manifest),
     supplementary_material: asArray(authored?.supplementary_material),
     sensitivity_analyses: asArray(authored?.sensitivity_analyses),
-    additional_experiments_requested: asArray(authored?.additional_experiments_requested),
+    ...experimentHandoff,
     // What the manuscript claims, and what it admits about its own controls.
     // The gate reads all of these; without them here the author can answer a
     // blocker in its result and have the answer dropped on the way to the paper,
@@ -357,8 +402,8 @@ function collectAuthoredDocument({ root, cycleId }) {
     figure_coverage_check: asArray(drawn?.coverage_check),
     figure_only_read: drawn?.figure_only_read || null,
     provenance: {
-      author_lane_result: authorLane?.path || null,
-      illustrator_lane_result: illustratorLane?.path || null,
+      author_lane_result: authorSource,
+      illustrator_lane_result: illustratorSource,
     },
   };
 }
@@ -379,7 +424,7 @@ function collectAuthoredDocument({ root, cycleId }) {
 // fail with the gate saying what is missing -- inventing them here would be
 // writing the report rather than delivering it.
 function applyAuthoredReport(report, authored) {
-  if (!report || !authored) return report;
+  if (!report || !authored || (authored.experiment_request_source && !authored.provenance)) return report;
   const manuscript = authored.manuscript;
   const abstract = manuscript?.abstract;
   const summary = typeof abstract === "string" ? abstract : text(abstract?.summary);
@@ -432,7 +477,7 @@ function text(value) {
 }
 
 function applyAuthoredDocument(paper, authored) {
-  if (!paper || !authored) return paper;
+  if (!paper || !authored || (authored.experiment_request_source && !authored.provenance)) return paper;
   const manuscript = authored.manuscript;
   if (manuscript?.title) {
     paper.title = manuscript.title;
