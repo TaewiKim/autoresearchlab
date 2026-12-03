@@ -10,7 +10,9 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::process::{process_is_alive, terminate_process_group, write_process_metadata};
+use super::process::{
+    harness_executable, process_is_alive, terminate_process_group, write_process_metadata,
+};
 use super::queue::{
     rebuild_contract_index, update_sqlite_contract_queue_status, upsert_contract_index,
     upsert_contract_queue,
@@ -567,13 +569,14 @@ pub(crate) fn best_effort_refresh_after_analyst_report(
 
 pub fn launch_lane_background(paths: &AppPaths, contract_path: &Path) -> Result<Value> {
     let contract: LaneContract = serde_json::from_value(read_json(contract_path)?)?;
+    // Before anything is written for this launch: see harness_executable.
+    let current_exe = harness_executable()?;
     let lane_dir = lane_root(paths, &contract.cycle_id, &contract.lane_id);
     fs::create_dir_all(&lane_dir)?;
     let stdout_path = lane_dir.join("launcher.stdout.log");
     let stderr_path = lane_dir.join("launcher.stderr.log");
     let stdout_file = File::create(&stdout_path)?;
     let stderr_file = File::create(&stderr_path)?;
-    let current_exe = env::current_exe().context("failed to resolve current executable")?;
     let setsid_path = PathBuf::from("/usr/bin/setsid");
     let mut command = if setsid_path.exists() {
         let mut command = Command::new(&setsid_path);

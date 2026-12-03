@@ -1,5 +1,6 @@
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(not(windows))]
 use std::thread::sleep;
@@ -195,6 +196,41 @@ pub(crate) fn windows_system_command(relative_path: &str) -> Command {
     command
 }
 
+// The file to start another copy of this harness from.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03: a rebuild replaced the
+// binary under a resident run-plan. Linux then names the running image
+// "<path> (deleted)", `setsid` could not execute that name, and the run-plan
+// launched one analyst lane 44 times in three minutes, every launcher dead
+// before it wrote a run state. The rebuilt binary at the same path is the one
+// to start. With no binary there at all the launch fails here, so the run-plan
+// ends and the orchestrator starts it again, instead of recording launches
+// that never happened.
+pub(crate) fn harness_executable() -> Result<PathBuf> {
+    let reported = std::env::current_exe().context("failed to resolve current executable")?;
+    replaced_executable(&reported)
+}
+
+const REPLACED_IMAGE_SUFFIX: &str = " (deleted)";
+
+fn replaced_executable(reported: &Path) -> Result<PathBuf> {
+    if reported.is_file() {
+        return Ok(reported.to_path_buf());
+    }
+    let rebuilt = reported
+        .to_str()
+        .and_then(|path| path.strip_suffix(REPLACED_IMAGE_SUFFIX))
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    match rebuilt {
+        Some(path) => Ok(path),
+        None => bail!(
+            "the harness binary is gone from {}; no lane can be launched from this process",
+            reported.display()
+        ),
+    }
+}
+
 pub(crate) fn runtime_class_supports_background(runtime_class: &str) -> bool {
     matches!(runtime_class, "external-driver" | "codex-agent")
 }
@@ -329,6 +365,40 @@ mod windows_tests {
         }
         assert!(exited, "owned child must exit after tree termination");
         assert!(!process_is_alive(pid));
+    }
+}
+
+#[cfg(test)]
+mod harness_executable_tests {
+    use super::*;
+
+    #[test]
+    fn a_rebuilt_binary_is_found_where_the_running_one_was() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let binary = dir.path().join("researchlab-harness");
+        let reported = dir.path().join(format!("researchlab-harness{REPLACED_IMAGE_SUFFIX}"));
+
+        // Neither the running image nor a rebuilt one: the launch is refused.
+        let error = replaced_executable(&reported).expect_err("no binary to start");
+        assert!(error.to_string().contains("the harness binary is gone"), "{error}");
+        assert!(replaced_executable(&binary).is_err());
+
+        // The image this process runs from is still on disk: use it as it is.
+        std::fs::write(&binary, b"binary").expect("write binary");
+        assert_eq!(replaced_executable(&binary).expect("present"), binary);
+
+        // Replaced on disk: Linux reports the old image under a name that
+        // cannot be executed; the rebuilt file at the path is started.
+        assert_eq!(replaced_executable(&reported).expect("rebuilt"), binary);
+
+        // A directory at the path is not a binary.
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).expect("create dir");
+        let gone = dir.path().join(format!("folder{REPLACED_IMAGE_SUFFIX}"));
+        assert!(replaced_executable(&gone).is_err());
+
+        // This test process finds itself.
+        assert!(harness_executable().expect("own executable").is_file());
     }
 }
 
