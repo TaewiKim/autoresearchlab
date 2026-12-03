@@ -455,6 +455,23 @@ test("a figure is drawn with the paper's style sheet, and a set with one", () =>
     "Presentation standard, section 1: the figures were built with 2 different style sheets (1, 3 | 2);"
     + " one paper has one style sheet, and every figure is rebuilt with it",
   ]);
+
+  // MEASURED ON cycle-a-20260919, 2026-12-03 (followup-illustrator-222):
+  // the same sheet, copied into the revision's directory, had another digest,
+  // because the digest covered the path of the file.
+  const sheet = { declared: true, type_family: "Liberation Serif", sizes_pt: { tick: 7, axis_label: 8 } };
+  const kept = image("kept.png");
+  writeFigureManifest(kept, { style: { ...sheet, source: "/lanes/illustrator-221/style.json", sha256: "c".repeat(64) } });
+  const redrawn = image("redrawn.png");
+  writeFigureManifest(redrawn, {
+    style: { sizes_pt: { axis_label: 8, tick: 7 }, type_family: "Liberation Serif", declared: true,
+      source: "/lanes/illustrator-222/reproduction/figures/style.json", sha256: "d".repeat(64) },
+  });
+  assert.deepEqual(mixedStyleReasons({ figures: [{ id: "1", path: redrawn }, { id: "2", path: kept }] }), []);
+  const resized = image("resized.png");
+  writeFigureManifest(resized, { style: { ...sheet, sizes_pt: { tick: 6, axis_label: 8 }, sha256: "c".repeat(64) } });
+  assert.match(mixedStyleReasons({ figures: [{ id: "1", path: resized }, { id: "2", path: kept }] })[0],
+    /2 different style sheets \(1 \| 2\)/);
 });
 
 test("a plot panel shows more than a sentence carries, as the kit counted it on the render", () => {

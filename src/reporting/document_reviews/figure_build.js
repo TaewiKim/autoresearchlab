@@ -135,13 +135,33 @@ function kitVector(imagePath, imageDigest) {
   return sha256Of(vector) === manifest.pdf.sha256 ? { path: vector, sha256: manifest.pdf.sha256 } : null;
 }
 
+// What a style sheet says, apart from where its file lies. The kit's own
+// digest covered the path of the file, so that the same sheet read from two
+// directories was two sheets; manifests written then are still read here.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03 (followup-illustrator-222):
+// a revision redrew Figures 1 and 3 from a byte-identical copy of the paper's
+// style.json in its own directory and kept Figure 2. The review held the set
+// for "2 different style sheets (1, 3 | 2)" and asked for every figure again.
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+}
+
+function styleContent(style) {
+  if (!style?.sha256) return null;
+  const { source, sha256, ...said } = style;
+  return createHash("sha256").update(JSON.stringify(canonical(said))).digest("hex");
+}
+
 // One style sheet per paper (presentation standard, section 1 and F10): the
 // figures of a set whose builds record different style sheets.
 function mixedStyleReasons(paper) {
   const styles = new Map();
   asArray(paper?.figures).forEach((figure, index) => {
     if (!figure?.path) return;
-    const digest = figureBuild(figure).manifest?.style?.sha256;
+    const digest = styleContent(figureBuild(figure).manifest?.style);
     if (!digest) return;
     styles.set(digest, [...(styles.get(digest) || []), figure.id || `figure-${index + 1}`]);
   });
