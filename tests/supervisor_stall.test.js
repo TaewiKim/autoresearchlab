@@ -63,6 +63,9 @@ const COMPOSITE = {
   question: "What changes at the observation cut?",
   panels: [{ letter: "a", shows: "paired outcomes on matched starts" }, { letter: "b", shows: "the contrast per seed" }],
 };
+// The text cites every panel at the sentence it supports (guide_checks.js uncitedPanels).
+const citesPanels = (count) => Array.from({ length: count }, (_, index) =>
+  `Figure ${index + 1}a and b show the paired outcomes and the contrast per seed.`).join(" ");
 
 function tmpdir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -590,7 +593,7 @@ test("document review advances when figure verdicts read the pinned inputs", (t)
       title: "Paired observation cuts change the policy gap",
       abstract: { background: prose, methods: prose, results: `The 95% confidence interval was 0.06 to 0.56. ${prose}`, interpretation: prose },
       references: Array.from({ length: 5 }, (_, i) => ({ title: `Study ${i}`, type: "article", pmid: String(i + 1), cited_by_count: 300 })),
-      sections: [{ heading: "Results", body: [...figures.map(({ id }) => `Figure ${id} shows the results.`), ...Array(12).fill(prose)].join("\n\n") },
+      sections: [{ heading: "Results", body: [...figures.map(({ id }) => `Figure ${id} shows the results.`), citesPanels(figures.length), ...Array(12).fill(prose)].join("\n\n") },
         { heading: "Data and Code Availability", body: `The supplement contains the outcome tables and scripts needed to reproduce this study. ${prose} Run the plotting script against the two archived tables to regenerate the estimates and intervals.` }],
     },
     numbers_manifest: ["0.31", "0.06", "0.56"].map((value) => ({ value, source_artifact: primary })),
@@ -1062,7 +1065,7 @@ test("completed document drafts leave submitted work available for the paper gat
       abstract: { background: prose, methods: prose, results: `The 95% confidence interval was 0.06 to 0.56. ${prose}`, interpretation: prose },
       references,
       sections: [
-        { heading: "Results", body: [...figures.map(({ id }) => `Figure ${id} shows the comparison.`), ...Array(12).fill(prose)].join("\n\n") },
+        { heading: "Results", body: [...figures.map(({ id }) => `Figure ${id} shows the comparison.`), citesPanels(figures.length), ...Array(12).fill(prose)].join("\n\n") },
         { heading: "Data and Code Availability", body: `The supplementary repository contains the input tables and scripts that regenerate the reported statistics. ${prose} Run the plotting script against the archived table to reproduce the distribution and intervals.` },
       ],
     },
@@ -1243,7 +1246,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
     });
   };
   const results = [
-    "Figure 1 shows the paired rate. Figure distribution shows the contrasts. Figure schematic shows the setup.",
+    `Figure 1 shows the paired rate. Figure distribution shows the contrasts. Figure schematic shows the setup. ${citesPanels(3)}`,
     ...Array(12).fill(prose),
   ].join("\n\n");
   lane("followup-illustrator-97", "paper_integration_followup", now - 65 * MINUTE, { figures });
@@ -1399,7 +1402,7 @@ test("an author can resolve a caption finding after the full figure set has been
   };
   const oldResults = "Both recipes succeeded on all six starts. The main contrast was 50 points.";
   const sections = (results) => [
-    { heading: "Results", body: [results, ...figures.map(({ id }) => `Figure ${id} shows the comparison.`), ...Array(12).fill(prose)].join("\n\n") },
+    { heading: "Results", body: [results, ...figures.map(({ id }) => `Figure ${id} shows the comparison.`), citesPanels(figures.length), ...Array(12).fill(prose)].join("\n\n") },
   ];
   lane("followup-author-332", FULL_DRAFT_ACTION, 100, {
     status: "submitted", contribution_type: "method", controls_that_reproduce_the_result: [],

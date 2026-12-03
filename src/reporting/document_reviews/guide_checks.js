@@ -7,7 +7,7 @@
 // the guide forbids (§7, R6, R11, R28). Only the checks the guide itself states
 // as greppable or countable are made here; each reason names its rule.
 
-const { builtPanelCount } = require("./figure_build");
+const { builtPanelCount, figureBuild } = require("./figure_build");
 
 function asArray(value) {
   return Array.isArray(value) ? value : value == null ? [] : [value];
@@ -297,6 +297,61 @@ function uncitedFigures(paper) {
   return figureCitationChecks(paper).filter((row) => !row.passed).map((row) => row.figure_number);
 }
 
+// The panels the text cites, by the figure reference as written: "Figure 2b",
+// "Fig. 2(b)", "Figure 2a and c", "Figure 2a-c", "Figures 1a and 2b".
+function citedPanels(prose) {
+  const cited = new Map();
+  const add = (reference, letter) => {
+    if (!cited.has(reference)) cited.set(reference, new Set());
+    cited.get(reference).add(letter);
+  };
+  const opening = /\b(?:Figures?|Figs?\.?)\s+/g;
+  // [separator] [figure reference ending in a digit or capital] letter
+  const item = /^(\s*(?:,\s*and|,|and|;|to|[\u2013\u2014-])\s*)?([\w-]*[0-9A-Z])?(?:\s?\(([a-z])\)|([a-z]))(?![\w(])/;
+  let found;
+  while ((found = opening.exec(String(prose || "")))) {
+    let rest = prose.slice(found.index + found[0].length, found.index + found[0].length + 160);
+    let reference = null;
+    let previous = null;
+    for (let first = true; ; first = false) {
+      const part = item.exec(rest);
+      if (!part || first === Boolean(part[1])) break;
+      const sameFigure = !part[2] || part[2] === reference;
+      if (part[2]) reference = part[2];
+      if (!reference) break;
+      const letter = part[3] || part[4];
+      if (previous && sameFigure && /to|[\u2013\u2014-]/.test(part[1] || "")) {
+        for (let code = previous.charCodeAt(0) + 1; code < letter.charCodeAt(0); code += 1) add(reference, String.fromCharCode(code));
+      }
+      add(reference, letter);
+      previous = letter;
+      rest = rest.slice(part[0].length);
+    }
+  }
+  return cited;
+}
+
+// Section 8.8 and the author's part of the guide: every panel is cited in the
+// body at the sentence it supports. Counted on the panels the figure kit laid
+// out (figure_build.js), or those the illustrator declares.
+function uncitedPanels(paper) {
+  const cited = citedPanels(figureCitationText(paper));
+  return asArray(paper?.figures)
+    .map((figure, index) => {
+      const number = index + 1;
+      if (!figure?.path) return null;
+      const built = figureBuild(figure).manifest;
+      const letters = asArray(built ? built.panels : figure.panels)
+        .map((panel) => String(panel?.letter || "").trim().toLowerCase())
+        .filter((letter) => /^[a-z]$/.test(letter));
+      if (letters.length < 2) return null;
+      const seen = new Set([...(cited.get(String(figure.id || "")) || []), ...(cited.get(String(number)) || [])]);
+      const missing = letters.filter((letter) => !seen.has(letter));
+      return missing.length ? { figure_number: number, figure_id: String(figure.id || number), panels: missing } : null;
+    })
+    .filter(Boolean);
+}
+
 module.exports = {
-  guideChecks, manuscriptText, proseStatistics, figureCitationChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, RESEARCH_PROCESS,
+  guideChecks, manuscriptText, proseStatistics, figureCitationChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, uncitedPanels, RESEARCH_PROCESS,
 };

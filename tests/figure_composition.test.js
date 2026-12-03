@@ -7,7 +7,7 @@ const fs = require("fs");
 
 const { collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { renderVenuePaperTex } = require("../src/reporting/document_artifacts/venue_tex");
-const { figureCitationChecks, figureCompositionReasons } = require("../src/reporting/document_reviews/guide_checks");
+const { figureCitationChecks, figureCompositionReasons, uncitedPanels } = require("../src/reporting/document_reviews/guide_checks");
 const { paperFigureRubricFollowupActions } = require("../src/reporting/document_reviews/requests");
 
 // OWNER DECISION 2026-12-03: a main figure is a composite at the full text
@@ -268,4 +268,36 @@ test("every check of the figure kit fires on a figure that breaks it", (t) => {
   const run = spawnSync(python, [kit, "self-test"], { cwd: path.dirname(kit), encoding: "utf8", timeout: 240000 });
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
   assert.match(run.stdout, /"failures": 0\}/);
+});
+
+test("every panel of a composite is cited in the text at the sentence it supports", () => {
+  // Writing guide section 8.8 and the author's part: "The author cites every
+  // panel at the sentence it supports."
+  const { image } = texLab();
+  const panels = (letters) => [...letters].map((letter) => panel(letter, `quantity ${letter}`));
+  const paper = (text) => ({
+    target_venue: VENUE,
+    sections: [{ heading: "Results", text }],
+    figures: [
+      { id: "1", path: image("one.png"), panels: panels("abcd") },
+      { id: "2", path: image("two.png"), panels: panels("abc") },
+      { id: "yaw-case", path: image("three.png"), panels: panels("ab") },
+      { id: "planned", panels: panels("ab") },
+    ],
+  });
+  const missing = (text) => uncitedPanels(paper(text)).map((row) => `${row.figure_number}:${row.panels.join("")}`);
+  assert.deepEqual(missing("Nothing is cited."), ["1:abcd", "2:abc", "3:ab"]);
+  assert.deepEqual(missing("Figure 1a shows the instance and Fig. 1(b) the rates. Figure 2 shows the control."), ["1:cd", "2:abc", "3:ab"]);
+  // Lists, ranges and a second figure in the same citation.
+  assert.deepEqual(missing("Figure 1a–c and 1d agree, as do Figures 2a, b and 3b. Figure 2c and the table differ."), ["3:a"]);
+  assert.deepEqual(missing("Figure 1a-d, Figure 2a to c and Figure 3a and b are cited."), []);
+  // Another word after the number is not a panel letter, and neither is a letter of another figure.
+  assert.deepEqual(missing("Figure 1 a comparison. Figure 2a–c. Figure 3ab. Figure 4a and b."), ["1:abcd", "3:ab"]);
+
+  const { paperRubric } = require("../src/reporting/document_reviews");
+  const item = paperRubric(paper("Figure 1a-d, Figure 2a and Figure 3a and b are cited."))
+    .find(({ name }) => name === "figures_cited_and_reproducible");
+  assert.ok(item.reasons.includes('Section 8.8: Figure 2 panels b, c are not cited in the text; every panel is cited at the sentence it supports ("Figure 2b")'));
+  // The illustrator is not asked to redraw for a citation the author owes.
+  assert.ok(!item.illustration_reasons.some((reason) => reason.startsWith("Section 8.8: Figure 2")));
 });

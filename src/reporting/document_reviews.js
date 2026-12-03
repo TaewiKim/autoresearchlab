@@ -1,7 +1,9 @@
 "use strict";
 
 const fs = require("fs");
-const { guideChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures } = require("./document_reviews/guide_checks");
+const {
+  guideChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, uncitedPanels,
+} = require("./document_reviews/guide_checks");
 const { figureBuildReasons, unbuiltFigures } = require("./document_reviews/figure_build");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
 const { paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
@@ -645,6 +647,8 @@ function paperRubric(paper) {
   const abstractHasNumber = /\d/.test(resultsText);
   const guide = guideChecks(paper);
   const uncited = uncitedFigures(paper);
+  // A deck venue's panels are slides, cited as figures.
+  const uncitedPanelRows = venueUsesDirectFigureInsertion(paper) ? uncitedPanels(paper) : [];
   const figureCount = venueUsesDirectFigureInsertion(paper)
     ? asArray(paper?.figures).length
     : Math.max(asArray(paper?.figure_panels).length, asArray(paper?.tables_and_figures).length);
@@ -684,9 +688,16 @@ function paperRubric(paper) {
         Math.max(0, 100
           - (figureCount === 0 ? 40 : 0)
           - uncited.length * 10
+          - uncitedPanelRows.length * 10
           - reproducibleFigures.reasons.length * 12),
         [
           ...uncited.map((number) => `R27 (g): Figure ${number} is not the subject of any sentence`),
+          // One reason names every figure (as figureCompositionReasons does).
+          ...(uncitedPanelRows.length ? [`Section 8.8: ${uncitedPanelRows.map(({ figure_number: number, panels }) =>
+            `Figure ${number} ${panels.length === 1 ? "panel" : "panels"} ${panels.join(", ")}`).join("; ")}`
+            + ` ${uncitedPanelRows.length === 1 && uncitedPanelRows[0].panels.length === 1 ? "is" : "are"} not cited in the text;`
+            + " every panel is cited at the sentence it supports"
+            + ` ("Figure ${uncitedPanelRows[0].figure_number}${uncitedPanelRows[0].panels[0]}")`] : []),
           ...figureProductionReasons,
         ],
       ),
