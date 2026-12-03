@@ -4,8 +4,9 @@
 The writing guide's figure protocol (section 8) as code, so that a figure
 script holds only what is particular to its figure: the data and the marks.
 
-    from figure_kit import Figure, PALETTE, venue_canvas_from_paper
+    from figure_kit import Figure, PALETTE, use_style, venue_canvas_from_paper
 
+    use_style("/path/to/style.json")                          # the paper's style sheet, once
     canvas = venue_canvas_from_paper("/path/to/paper.json")   # the venue's printed widths
     fig = Figure("2", "Does the gap open at the cut?", canvas=canvas, span="text", key_rows=1)
     a = fig.panel("a", rows=(0, 2), cols=(0, 2), shows="success against the cut, every recipe")
@@ -18,6 +19,15 @@ script holds only what is particular to its figure: the data and the marks.
 
 What the kit does (guide section, rule):
 
+  style      the kit has no look of its own. use_style() takes the paper's
+             style sheet - the type family, the size of each text role, the
+             stroke weights, the palette with the meaning of each colour and
+             the panel-label format, as the venue and the field fix them -
+             and every figure of the paper is drawn with it. It registers
+             the installed fonts, refuses the plotting library's default
+             typeface and colour cycle, and measures the palette under
+             colour-vision deficiency and in greyscale (8.5).
+             `python figure_kit.py fonts` lists the installed families.
   canvas     drawn at the printed width and saved without rescaling, so a font
              size in the script is the printed size (8.7 P1).
   grid       every panel spans cells of one 3 x 3 grid; a panel spans at most
@@ -32,19 +42,28 @@ What the kit does (guide section, rule):
   checks     run after layout and before any file is written; a violation
              raises FigureCheckError and the rejected render goes to
              <name>.rejected.png (8.7).
-  manifest   <name>.manifest.json: canvas, grid, panels, check counts and the
-             SHA-256 of the image, the generator and every source (8.8).
+  proof      proof() writes the render at 100% and in greyscale without
+             failing, so that it can be looked at and critiqued before it is
+             finished.
+  output     finish() writes the PNG that was checked and the vector PDF the
+             paper includes (live text, the same canvas).
+  manifest   <name>.manifest.json: style, canvas, grid, panels, check counts
+             and the SHA-256 of the image, the PDF, the generator and every
+             source (8.8).
 
 Checks: text past the figure edge; text in another panel; text on text (a key
 is one block); panel on panel; figure-level text other than the letters and
 the common key; a title on a panel; text under the minimum size; a hyphen for
 a minus sign; a label or key on a data mark; text outside its box; the common
-key past the edge, over a panel or over two rows; axes the kit did not make;
-fewer than two panels.
+key past the edge, over a panel or over two rows; axes the kit did not make
+(an inset is made with inset(), a colour bar with colorbar()); a mark in the
+plotting library's default colours; fewer than two panels.
 
 `python figure_kit.py self-test` builds a clean figure and one violating
 figure per check and asserts that each check fires.
 `python figure_kit.py canvas --paper PAPER.json` prints the venue's widths.
+`python figure_kit.py fonts` lists the type families a style sheet can name.
+`python figure_kit.py style STYLE.json` checks a style sheet and prints what it resolves to.
 """
 from __future__ import annotations
 
@@ -53,6 +72,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -60,6 +80,9 @@ from pathlib import Path
 
 import matplotlib
 import numpy as np
+from cycler import cycler
+from matplotlib import colors as mcolors
+from matplotlib import font_manager
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection, PathCollection, PolyCollection
 from matplotlib.figure import Figure as MplFigure
@@ -67,7 +90,7 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Rectangle
 from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
 
-KIT_VERSION = 2
+KIT_VERSION = 3
 GRID = 3
 # The smallest grid row or column, as a share of the largest (L1, L2).
 MIN_GRID_RATIO = 0.5
@@ -78,6 +101,10 @@ TEX_POINTS_PER_INCH = 72.27
 # the method; comparisons take the quieter hues, never grey; grey and ink are
 # for axes, text, references and "not run". Marker and hue travel together so
 # colour is never the only code.
+#
+# These values are the kit's fallback, for its own tests. A paper's figures
+# take the palette of the paper's style sheet: use_style() rewrites this
+# dictionary in place, so a script reads PALETTE["accent"] either way.
 PALETTE = {
     "ink": "#1a1a1a",
     "muted": "#5f6b6d",
@@ -93,8 +120,279 @@ CHECKS = (
     "text_past_figure_edge", "text_in_another_panel", "text_on_text", "panel_on_panel",
     "figure_level_text", "panel_title", "text_under_minimum", "hyphen_for_minus",
     "label_on_data", "text_outside_box", "key_placement", "key_rows", "unregistered_axes",
-    "panel_count",
+    "library_default_colour", "panel_count",
 )
+
+# ---------------------------------------------------------------- the paper's style sheet
+#
+# OWNER DECISION 2026-12-03: venues and fields differ, so the kit fixes no
+# look. MEASURED ON cycle-a-20260919, 2026-12-03
+# (followup-illustrator-218, kit version 2): every figure came out in the
+# plotting library's own typeface and in the kit's one palette, whatever the
+# venue; the owner judged the set far under a selective venue's level.
+
+LIBRARY_DEFAULT_FAMILIES = ("DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono", "Bitstream Vera Sans")
+LIBRARY_DEFAULT_COLOURS = ("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2",
+                           "#7f7f7f", "#bcbd22", "#17becf")
+PANEL_LABEL_FORMATS = {"a": "{l}", "A": "{u}", "(a)": "({l})", "(A)": "({u})", "a)": "{l})", "A)": "{u})",
+                       "a.": "{l}.", "A.": "{u}."}
+SIZE_ROLES = ("panel_label", "axis_label", "tick", "annotation")
+STROKE_ROLES = ("axis", "data", "reference")
+PALETTE_ROLES = ("accent", "comparison", "ink", "muted", "reference")
+# The accent must stay apart from every comparison for a reader with a
+# colour-vision deficiency: a CIE76 difference under this is one hue to them.
+MIN_CVD_DELTA_E = 12.0
+
+_FALLBACK_PALETTE = json.loads(json.dumps(PALETTE))
+_FALLBACK_STYLE = {
+    "declared": False, "type_family": "DejaVu Sans", "font_file": None,
+    "sizes_pt": {"panel_label": 8.0, "axis_label": 6.5, "tick": 6.0, "annotation": 6.5, "key": 6.0},
+    "strokes_pt": {"axis": 0.6, "data": 1.1, "reference": 0.7},
+    "marker_pt": 3.6, "panel_label_format": "a", "panel_label_weight": "bold",
+    "palette": None, "derived_from": None, "colour_vision": None, "sha256": None,
+}
+_STYLE = dict(_FALLBACK_STYLE)
+_FONT_DIRS = ("/usr/share/texmf/fonts/opentype", "/usr/share/texmf/fonts/truetype",
+              "/usr/share/texlive/texmf-dist/fonts/opentype", "/usr/share/texlive/texmf-dist/fonts/truetype",
+              "/usr/local/share/fonts")
+_fonts_registered = set()
+
+
+def _register_fonts(directories=None):
+    """Make installed fonts known to matplotlib, whatever its font cache holds."""
+    key = tuple(directories) if directories else None
+    if key in _fonts_registered:
+        return
+    _fonts_registered.add(key)
+    known = {os.path.normcase(font.fname) for font in font_manager.fontManager.ttflist}
+    paths = [path for path in (directories or []) if os.path.isdir(path)]
+    if directories and not paths:
+        return
+    for path in font_manager.findSystemFonts(fontpaths=paths or None):
+        if os.path.normcase(path) in known:
+            continue
+        try:
+            font_manager.fontManager.addfont(path)
+        except Exception:  # an unreadable or unsupported font file is not a family a figure can use
+            continue
+
+
+def available_fonts():
+    """The type families a style sheet can name on this machine, the library's defaults left out."""
+    _register_fonts()
+    _register_fonts(_FONT_DIRS)
+    names = {font.name for font in font_manager.fontManager.ttflist}
+    # Families, not their weights, scripts or symbol sets.
+    weights = (r"\b(ExtLt|Light|Medm|Medium|SmBld|SemiBold|Semibold|Text|Thin|Black|ExtraBold|Extrabold|ExtraLight|"
+               r"Heavy|Hairline|Retina|Arabic|Devanagari|Hebrew|Thai|Looped|Var|Display|Initials|Keyboard)\b")
+    symbols = r"(cm|STIXSize|STIXNonUni|STIXGeneral$|STIXIntegrals|STIXVariants|Sparks|Last Resort|LM |Wingdings|Webdings|Symbol$)"
+    return sorted(name for name in names if name not in LIBRARY_DEFAULT_FAMILIES
+                  and not re.match(symbols, name) and not re.search(weights, name))
+
+
+def _font_file(family):
+    for directories in (None, _FONT_DIRS):
+        _register_fonts(directories)
+        try:
+            return font_manager.findfont(font_manager.FontProperties(family=family), fallback_to_default=False)
+        except ValueError:
+            continue
+    return None
+
+
+def _linear(colour):
+    rgb = np.asarray(mcolors.to_rgb(colour), dtype=float)
+    return np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+
+
+def _lab(linear_rgb):
+    xyz = np.array([[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750],
+                    [0.0193339, 0.1191920, 0.9503041]]) @ np.clip(linear_rgb, 0.0, 1.0)
+    ratio = xyz / np.array([0.95047, 1.0, 1.08883])
+    f = np.where(ratio > 216 / 24389, np.cbrt(ratio), (24389 / 27 * ratio + 16) / 116)
+    return np.array([116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])])
+
+
+# Machado, Oliveira and Fernandes (2009), severity 1.0, applied to linear RGB.
+_CVD = {
+    "protanopia": np.array([[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]]),
+    "deuteranopia": np.array([[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]]),
+    "tritanopia": np.array([[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]]),
+}
+
+
+def colour_vision(accent, comparisons):
+    """How far the accent stays from each comparison: under each colour-vision deficiency, and in greyscale."""
+    report = {"accent": accent, "comparisons": list(comparisons)}
+    for name, matrix in _CVD.items():
+        seen = _lab(matrix @ _linear(accent))
+        report[name] = [round(float(np.linalg.norm(seen - _lab(matrix @ _linear(other)))), 1) for other in comparisons]
+    lightness = _lab(_linear(accent))[0]
+    report["greyscale_lightness_difference"] = [round(abs(float(lightness - _lab(_linear(other))[0])), 1) for other in comparisons]
+    return report
+
+
+def _pale(colour, share=0.62):
+    rgb = np.asarray(mcolors.to_rgb(colour))
+    return mcolors.to_hex(rgb + (1.0 - rgb) * share)
+
+
+def use_style(style):
+    """Set the paper's style sheet for every figure this process draws. Returns what it resolved to.
+
+    `style` is the style sheet itself or the path of its JSON file:
+
+        {"type_family": "the venue's family, or a list in order of preference",
+         "sizes_pt": {"panel_label": 8, "axis_label": 7, "tick": 6.5, "annotation": 6.5},
+         "strokes_pt": {"axis": 0.5, "data": 1.0, "reference": 0.5},
+         "palette": [{"role": "accent", "colour": "#rrggbb", "means": "the proposed method", "marker": "o"},
+                     {"role": "comparison", "colour": "#rrggbb", "means": "...", "marker": "s"},
+                     {"role": "ink", "colour": "#rrggbb"}, {"role": "muted", ...}, {"role": "reference", ...}],
+         "panel_label_format": "a",            # one of a, A, (a), (A), a), A), a., A.
+         "panel_label_weight": "bold",
+         "derived_from": "which venue instruction or field convention fixed each choice"}
+
+    use_style(None) returns to the kit's fallback, which no paper figure may use.
+    """
+    if style is None:
+        PALETTE.clear()
+        PALETTE.update(json.loads(json.dumps(_FALLBACK_PALETTE)))
+        _STYLE.clear()
+        _STYLE.update(_FALLBACK_STYLE)
+        return dict(_STYLE)
+    source = None
+    if not isinstance(style, dict):
+        source = str(Path(style).resolve())
+        style = json.loads(Path(style).read_text(encoding="utf-8"))
+    problems = []
+    families = style.get("type_family")
+    families = [families] if isinstance(families, str) else list(families or [])
+    families = [str(family).strip() for family in families if str(family).strip()]
+    family = font_file = None
+    if not families:
+        problems.append("type_family: name the venue's type family, or the nearest installed one")
+    else:
+        for candidate in families:
+            if candidate in LIBRARY_DEFAULT_FAMILIES:
+                continue
+            font_file = _font_file(candidate)
+            if font_file:
+                family = candidate
+                break
+        if family is None:
+            defaults = [name for name in families if name in LIBRARY_DEFAULT_FAMILIES]
+            problems.append(
+                (f"type_family {defaults}: the plotting library's default typeface is not a choice. " if defaults else
+                 f"type_family {families}: not installed. ")
+                + f"Installed families (python figure_kit.py fonts): {', '.join(available_fonts()[:80]) or 'none but the library defaults'}")
+    sizes = style.get("sizes_pt") or {}
+    for role in SIZE_ROLES:
+        if not isinstance(sizes.get(role), (int, float)) or not 4.0 <= float(sizes[role]) <= 14.0:
+            problems.append(f"sizes_pt.{role}: the printed size of this text role in points")
+    strokes = style.get("strokes_pt") or {}
+    for role in STROKE_ROLES:
+        if not isinstance(strokes.get(role), (int, float)) or not 0.2 <= float(strokes[role]) <= 3.0:
+            problems.append(f"strokes_pt.{role}: the stroke weight in points")
+    if not problems and float(strokes["data"]) < float(strokes["axis"]):
+        problems.append("strokes_pt: the data are drawn heavier than the axes")
+    label_format = str(style.get("panel_label_format") or "").strip()
+    if label_format not in PANEL_LABEL_FORMATS:
+        problems.append(f"panel_label_format: one of {', '.join(PANEL_LABEL_FORMATS)}, as the venue sets its panel labels")
+    weight = str(style.get("panel_label_weight") or "bold").strip()
+    if weight not in ("bold", "normal"):
+        problems.append("panel_label_weight: bold or normal")
+    if not str(style.get("derived_from") or "").strip():
+        problems.append("derived_from: say which venue instruction or field convention fixed each choice")
+    entries, by_role = [], {role: [] for role in PALETTE_ROLES}
+    for index, entry in enumerate(style.get("palette") or []):
+        role = str((entry or {}).get("role") or "").strip()
+        colour = str((entry or {}).get("colour") or (entry or {}).get("color") or "").strip()
+        if role not in PALETTE_ROLES or not mcolors.is_color_like(colour) or not colour.startswith("#"):
+            problems.append(f"palette[{index}]: a role ({', '.join(PALETTE_ROLES)}) and a colour as #rrggbb")
+            continue
+        colour = mcolors.to_hex(colour)
+        if colour in LIBRARY_DEFAULT_COLOURS:
+            problems.append(f"palette[{index}] {colour}: a colour of the plotting library's default cycle")
+        if role in ("accent", "comparison") and not str(entry.get("means") or "").strip():
+            problems.append(f"palette[{index}]: means - the one thing this colour stands for in every figure")
+        record = {"role": role, "colour": colour, "means": str(entry.get("means") or "").strip() or None,
+                  "marker": str(entry.get("marker") or "").strip() or None}
+        entries.append(record)
+        by_role[role].append(record)
+    if len(by_role["accent"]) != 1:
+        problems.append("palette: exactly one accent, the strongest colour, for what matters most")
+    if len({entry["colour"] for entry in entries}) != len(entries):
+        problems.append("palette: one meaning per colour - a colour is listed twice")
+    vision = None
+    if len(by_role["accent"]) == 1:
+        accent = by_role["accent"][0]["colour"]
+        comparisons = [entry["colour"] for entry in by_role["comparison"]]
+        vision = colour_vision(accent, comparisons)
+        for name in _CVD:
+            for other, distance in zip(comparisons, vision[name]):
+                if distance < MIN_CVD_DELTA_E:
+                    problems.append(f"palette: under {name} the accent {accent} and the comparison {other} are "
+                                    f"{distance} apart (CIE76); at least {MIN_CVD_DELTA_E:g}, so pick another hue or lightness")
+    if problems:
+        raise ValueError("the style sheet is not usable:\n  " + "\n  ".join(problems))
+
+    ink = (by_role["ink"] or [{"colour": "#1a1a1a"}])[0]["colour"]
+    muted = (by_role["muted"] or [{"colour": "#5f6b6d"}])[0]["colour"]
+    reference = (by_role["reference"] or [{"colour": "#9aa3a5"}])[0]["colour"]
+    comparisons = [entry["colour"] for entry in by_role["comparison"]]
+    spare = [marker for marker in ("o", "s", "^", "D", "v", "P", "X", "<", ">") ]
+    markers = []
+    for entry in [by_role["accent"][0], *by_role["comparison"]]:
+        marker = entry["marker"] or next(mark for mark in spare if mark not in markers)
+        entry["marker"] = marker
+        markers.append(marker)
+    PALETTE.clear()
+    PALETTE.update({
+        "ink": ink, "muted": muted, "reference": reference,
+        "accent": by_role["accent"][0]["colour"], "accent_pale": _pale(by_role["accent"][0]["colour"]),
+        "baselines": comparisons, "baselines_pale": [_pale(colour) for colour in comparisons],
+        "comparisons": comparisons, "comparisons_pale": [_pale(colour) for colour in comparisons],
+        "markers": markers,
+        "meaning": {entry["colour"]: entry["means"] for entry in entries if entry["means"]},
+    })
+    resolved = {
+        "declared": True, "source": source, "type_family": family, "type_families_asked": families,
+        "font_file": os.path.basename(font_file),
+        "sizes_pt": {**{role: float(sizes[role]) for role in SIZE_ROLES},
+                     "key": float(sizes.get("key", sizes["tick"]))},
+        "strokes_pt": {role: float(strokes[role]) for role in STROKE_ROLES},
+        "marker_pt": float(style.get("marker_pt") or 3.4 * float(strokes["data"])),
+        "panel_label_format": label_format, "panel_label_weight": weight,
+        "palette": entries, "derived_from": str(style["derived_from"]).strip(), "colour_vision": vision,
+    }
+    resolved["sha256"] = hashlib.sha256(json.dumps(resolved, sort_keys=True).encode("utf-8")).hexdigest()
+    _STYLE.clear()
+    _STYLE.update(resolved)
+    return dict(_STYLE)
+
+
+def _style_rc(dpi):
+    sizes, strokes = _STYLE["sizes_pt"], _STYLE["strokes_pt"]
+    family = _STYLE["type_family"]
+    return {
+        "font.family": family, "font.size": sizes["annotation"], "axes.labelsize": sizes["axis_label"],
+        "axes.titlesize": sizes["axis_label"], "xtick.labelsize": sizes["tick"], "ytick.labelsize": sizes["tick"],
+        "legend.fontsize": sizes["key"],
+        "mathtext.fontset": "custom", "mathtext.rm": family, "mathtext.it": f"{family}:italic",
+        "mathtext.bf": f"{family}:bold", "mathtext.fallback": "stixsans",
+        "axes.linewidth": strokes["axis"], "xtick.major.width": strokes["axis"], "ytick.major.width": strokes["axis"],
+        "xtick.minor.width": 0.8 * strokes["axis"], "ytick.minor.width": 0.8 * strokes["axis"],
+        "xtick.major.size": 2.5, "ytick.major.size": 2.5, "xtick.minor.size": 1.5, "ytick.minor.size": 1.5,
+        "lines.linewidth": strokes["data"], "lines.markersize": _STYLE["marker_pt"],
+        "patch.linewidth": strokes["axis"], "hatch.linewidth": 0.8 * strokes["axis"],
+        "grid.linewidth": 0.8 * strokes["axis"], "grid.color": PALETTE["reference"],
+        "axes.prop_cycle": cycler(color=[PALETTE["accent"], *PALETTE["baselines"]] or [PALETTE["ink"]]),
+        "axes.unicode_minus": True, "axes.spines.top": False, "axes.spines.right": False,
+        "axes.edgecolor": PALETTE["ink"], "axes.labelcolor": PALETTE["ink"], "text.color": PALETTE["ink"],
+        "xtick.color": PALETTE["ink"], "ytick.color": PALETTE["ink"],
+        "legend.frameon": False, "pdf.fonttype": 42, "ps.fonttype": 42, "savefig.dpi": dpi,
+        "image.interpolation": "nearest",
+    }
 
 # Tags (matplotlib gid) a script may put on an artist.
 LEADER = "leader"      # a leader line or bracket: not a data mark (8.7)
@@ -120,6 +418,33 @@ def _sha256(path):
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _reembed_fonts(pdf_path):
+    """Write the PDF again with its OpenType (CFF) fonts embedded as the font types PDF checkers accept.
+
+    MEASURED 2026-12-03 (matplotlib 3.11.2, TeX Gyre Heros): the PDF backend
+    embeds an OpenType-CFF font under a font type that does not match the
+    embedded file, which a venue's PDF check can refuse. poppler's pdftocairo
+    writes the same page with the fonts embedded as Type 1C; the text stays
+    live. Without the tool the file is left as it is.
+    """
+    tool = shutil.which("pdftocairo")
+    if not tool:
+        return False
+    pdf_path = Path(pdf_path)
+    rewritten = pdf_path.with_name(f"{pdf_path.stem}.reembedded.pdf")
+    try:
+        done = subprocess.run([tool, "-pdf", str(pdf_path), str(rewritten)], capture_output=True, timeout=120)
+        if done.returncode == 0 and rewritten.is_file() and rewritten.stat().st_size > 0:
+            os.replace(rewritten, pdf_path)
+            return True
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        if rewritten.exists():
+            rewritten.unlink()
+    return False
 
 
 # ---------------------------------------------------------------- the venue's widths
@@ -240,8 +565,8 @@ class Figure:
 
     def __init__(self, figure_id, question, *, canvas=None, span="text", width_in=None, height_in=None,
                  key_rows=0, margins_in=None, gaps_in=None, row_ratios=(1, 1, 1), emphasis=None,
-                 col_ratios=(1, 1, 1), col_reason=None, min_font_pt=6.0, letter_style="a",
-                 letter_weight="bold", letter_pt=8.0, dpi=400, supplementary=False, status="measured"):
+                 col_ratios=(1, 1, 1), col_reason=None, min_font_pt=6.0, letter_style=None,
+                 letter_weight=None, letter_pt=None, dpi=400, supplementary=False, status="measured"):
         if not str(question or "").strip():
             raise ValueError("a figure answers one question: pass it (guide 8.1)")
         if span not in ("text", "column"):
@@ -253,17 +578,17 @@ class Figure:
         self.figure_id, self.question, self.span = str(figure_id), str(question).strip(), span
         self.canvas_source = dict(canvas) if canvas else None
         self.width_in = float(width_in)
-        # A composite at the text width prints at the top of a page with the
-        # text that reads it underneath (8.8: a figure and its caption fit on
-        # one page), so it is wider than tall; a column figure may be taller.
-        limit = (0.62 if span == "text" else 1.25) * self.width_in
+        # A figure and its caption fit on one page (8.8). The height is the
+        # figure's own: what its panels need, no more. The bound leaves room
+        # for the caption on the venue's page.
+        limit = (1.05 if span == "text" else 2.4) * self.width_in
         if canvas and canvas.get("text_height_in"):
-            limit = min(limit, (0.5 if span == "text" else 0.6) * float(canvas["text_height_in"]))
+            limit = min(limit, 0.75 * float(canvas["text_height_in"]))
         self.max_height_in = limit
         self.height_in = float(height_in) if height_in else min(limit, (0.58 if span == "text" else 0.9) * self.width_in)
         if self.height_in > limit + 1e-6:
             raise ValueError(f"canvas {self.height_in:.2f} in tall; at most {limit:.2f} in for a {span}-width figure "
-                             "(it must print at the top of a page with its caption and text below)")
+                             "(a figure and its caption fit on one page)")
         if key_rows not in (0, 1, 2):
             raise ValueError("the common key takes at most two rows (R18): key_rows is 0, 1 or 2")
         for ratios, reason, name in ((row_ratios, emphasis, "row_ratios needs emphasis="), (col_ratios, col_reason, "col_ratios needs col_reason=")):
@@ -280,22 +605,18 @@ class Figure:
         self.key_rows, self.min_font_pt, self.dpi = key_rows, float(min_font_pt), int(dpi)
         self.row_ratios, self.col_ratios = tuple(row_ratios), tuple(col_ratios)
         self.emphasis, self.col_reason = emphasis, col_reason
-        self.letter_style, self.letter_weight, self.letter_pt = letter_style, letter_weight, float(letter_pt)
+        self.style = json.loads(json.dumps(_STYLE))
+        self.letter_style = letter_style or self.style["panel_label_format"]
+        self.letter_weight = letter_weight or self.style["panel_label_weight"]
+        self.letter_pt = float(letter_pt or self.style["sizes_pt"]["panel_label"])
+        if self.letter_style not in PANEL_LABEL_FORMATS:
+            raise ValueError(f"letter_style is one of {', '.join(PANEL_LABEL_FORMATS)}")
         self.supplementary, self.status = bool(supplementary), status
         self.margins_in = {"left": 0.52, "right": 0.10, "top": 0.22, "bottom": 0.38, **(margins_in or {})}
         self.gaps_in = {"row": 0.55, "col": 0.58, "key_row": 0.19, **(gaps_in or {})}
         self.key_band_in = (self.key_rows * self.gaps_in["key_row"] + 0.10) if self.key_rows else 0.0
 
-        matplotlib.rcParams.update({
-            "font.family": "DejaVu Sans", "font.size": 6.5, "axes.labelsize": 6.5, "axes.titlesize": 6.5,
-            "xtick.labelsize": 6.0, "ytick.labelsize": 6.0, "legend.fontsize": 6.0,
-            "axes.linewidth": 0.6, "xtick.major.width": 0.6, "ytick.major.width": 0.6,
-            "xtick.major.size": 2.5, "ytick.major.size": 2.5, "lines.linewidth": 1.1, "lines.markersize": 3.6,
-            "axes.unicode_minus": True, "axes.spines.top": False, "axes.spines.right": False,
-            "axes.edgecolor": PALETTE["ink"], "axes.labelcolor": PALETTE["ink"], "text.color": PALETTE["ink"],
-            "xtick.color": PALETTE["ink"], "ytick.color": PALETTE["ink"],
-            "legend.frameon": False, "pdf.fonttype": 42, "ps.fonttype": 42, "savefig.dpi": self.dpi,
-        })
+        matplotlib.rcParams.update(_style_rc(self.dpi))
         self.fig = MplFigure(figsize=(self.width_in, self.height_in), dpi=self.dpi)
         self.canvas = FigureCanvasAgg(self.fig)
         self.panels = []
@@ -402,15 +723,53 @@ class Figure:
                 panel.axes.append(ax)
         return grid
 
+    def _panel_of(self, ax):
+        for panel in self.panels:
+            if any(ax is own for own in panel.axes):
+                return panel
+        raise ValueError("this Axes is not a panel of the figure")
+
+    def inset(self, ax, bounds):
+        """An inset inside a panel: `bounds` is (x, y, width, height) as fractions of the panel's Axes.
+
+        It belongs to its panel, so its text is checked like the panel's own.
+        """
+        panel = self._panel_of(ax)
+        x, y, width, height = (float(value) for value in bounds)
+        if not (0 <= x and 0 <= y and width > 0 and height > 0 and x + width <= 1 + 1e-9 and y + height <= 1 + 1e-9):
+            raise ValueError("an inset lies inside its panel: bounds are fractions of the panel's Axes")
+        box = ax.get_position()
+        child = self.fig.add_axes([box.x0 + x * box.width, box.y0 + y * box.height, width * box.width, height * box.height])
+        panel.axes.append(child)
+        return child
+
+    def colorbar(self, mappable, ax, *, label="", width_in=0.07, pad_in=0.05, labels_in=0.34):
+        """A colour bar at the right of a panel, inside the panel's cells. Returns the Colorbar."""
+        panel = self._panel_of(ax)
+        box = ax.get_position()
+        width, pad, labels = (value / self.width_in for value in (width_in, pad_in, labels_in))
+        if box.width - width - pad - labels <= 0.3 * box.width:
+            raise ValueError("the panel is too narrow for a colour bar; give it more cells")
+        ax.set_position([box.x0, box.y0, box.width - width - pad - labels, box.height])
+        bar_axes = self.fig.add_axes([box.x1 - labels - width, box.y0, width, box.height])
+        panel.axes.append(bar_axes)
+        bar = self.fig.colorbar(mappable, cax=bar_axes)
+        bar.outline.set_linewidth(self.style["strokes_pt"]["axis"])
+        if label:
+            bar.set_label(label)
+        return bar
+
     # ------------------------------------------------------------ schematic parts
 
-    def box(self, ax, x, y, width, height, text, *, face="#ffffff", edge=None, text_pt=6.5, weight="normal", color=None):
+    def box(self, ax, x, y, width, height, text, *, face="#ffffff", edge=None, text_pt=None, weight="normal", color=None):
         """A box with its text; the build fails when the text does not fit the box (8.6 S4)."""
         patch = FancyBboxPatch((x, y), width, height, boxstyle="round,pad=0,rounding_size=0.03",
-                               facecolor=face, edgecolor=edge or PALETTE["ink"], linewidth=0.7)
+                               facecolor=face, edgecolor=edge or PALETTE["ink"],
+                               linewidth=self.style["strokes_pt"]["axis"])
         patch.set_gid(_BOX)
         ax.add_patch(patch)
-        label = ax.text(x + width / 2, y + height / 2, text, ha="center", va="center", fontsize=text_pt,
+        label = ax.text(x + width / 2, y + height / 2, text, ha="center", va="center",
+                        fontsize=text_pt or self.style["sizes_pt"]["annotation"],
                         fontweight=weight, color=color or PALETTE["ink"], linespacing=1.15)
         label.set_gid(_BOX)
         self._boxes.append((patch, label))
@@ -424,7 +783,8 @@ class Figure:
             raise ValueError("the arrow is shorter than its gaps")
         unit = (end - start) / length
         patch = FancyArrowPatch(tuple(start + unit * gap_in), tuple(end - unit * gap_in), arrowstyle=style,
-                                mutation_scale=6, linewidth=0.8, linestyle=linestyle, color=color or PALETTE["ink"],
+                                mutation_scale=6, linewidth=self.style["strokes_pt"]["reference"],
+                                linestyle=linestyle, color=color or PALETTE["ink"],
                                 shrinkA=0, shrinkB=0)
         patch.set_gid(LEADER)
         ax.add_patch(patch)
@@ -443,7 +803,8 @@ class Figure:
         ncol = ncol or int(math.ceil(len(handles) / self.key_rows))
         band_centre = (self.margins_in["bottom"] * 0.0 + self.key_band_in / 2 + 0.03) / self.height_in
         self._key = self.fig.legend(handles, labels, loc="center", bbox_to_anchor=(0.5, band_centre), ncol=ncol,
-                                    frameon=False, fontsize=max(6.0, self.min_font_pt), handlelength=1.6,
+                                    frameon=False, fontsize=max(self.style["sizes_pt"]["key"], self.min_font_pt),
+                                    handlelength=1.6,
                                     columnspacing=1.4, handletextpad=0.5, borderaxespad=0.0, borderpad=0.0)
         self._key_ncol, self._key_count = ncol, len(handles)
         return self._key
@@ -451,7 +812,7 @@ class Figure:
     # ------------------------------------------------------------ layout: letters
 
     def _letter_text(self, letter):
-        return {"a": letter, "A": letter.upper(), "(a)": f"({letter})", "(A)": f"({letter.upper()})"}.get(self.letter_style, letter)
+        return PANEL_LABEL_FORMATS[self.letter_style].format(l=letter, u=letter.upper())
 
     def _place_letters(self, renderer):
         for text in self._letters:
@@ -664,12 +1025,72 @@ class Figure:
                                          "at most two, and remove marks rather than lengthen it (R18)")
         elif self.key_rows:
             found["key_rows"].append("rows were reserved for a common key and none was drawn; call key() or set key_rows=0")
+        for panel in self.panels:
+            used = sorted(self._library_colours(panel))
+            if used:
+                found["library_default_colour"].append(
+                    f"panel {panel.letter} draws in {', '.join(used)}, the plotting library's default colour cycle; "
+                    "every mark takes a colour of the paper's style sheet, one meaning per colour (8.5)")
         if len(self.panels) < 2 and not self.supplementary:
             found["panel_count"].append("a main figure is a composite: one question answered by several lettered panels "
                                         "(8, 8.3 L1); a result that would stand alone is a panel of the figure whose question it answers")
         return {name: messages for name, messages in found.items() if messages}
 
+    def _library_colours(self, panel):
+        """Colours of the plotting library's default cycle on the marks of a panel."""
+        allowed = set(self.style_colours())
+        seen = set()
+
+        def note(values):
+            try:
+                rgba = mcolors.to_rgba_array(values)
+            except (ValueError, TypeError):
+                return
+            for row in rgba[:64]:
+                if row[3] > 0:
+                    seen.add(mcolors.to_hex(row[:3]))
+
+        for ax in panel.axes:
+            for line in ax.lines:
+                if line.get_visible():
+                    note(line.get_color())
+                    if line.get_marker() not in (None, "None", "", " ", "none"):
+                        note(line.get_markerfacecolor())
+            for collection in ax.collections:
+                if collection.get_visible() and collection.get_array() is None:
+                    note(collection.get_facecolor())
+                    note(collection.get_edgecolor())
+            for patch in ax.patches:
+                if patch.get_visible():
+                    note(patch.get_facecolor())
+                    note(patch.get_edgecolor())
+        return {colour for colour in seen if colour in LIBRARY_DEFAULT_COLOURS and colour not in allowed}
+
+    def style_colours(self):
+        """Every colour of the paper's palette, pale forms included."""
+        values = [PALETTE["ink"], PALETTE["muted"], PALETTE["reference"], PALETTE["accent"], PALETTE["accent_pale"],
+                  *PALETTE["baselines"], *PALETTE["baselines_pale"]]
+        return [mcolors.to_hex(value) for value in values]
+
     # ------------------------------------------------------------ build
+
+    def proof(self, path):
+        """Write the render as it stands, at 100% and in greyscale, and return the violations.
+
+        A proof is for looking at: it is written whether or not a check
+        fires, and it is not a figure of the paper. `path` is the PNG;
+        <name>.grey.png is written beside it.
+        """
+        from PIL import Image
+
+        path = Path(path)
+        violations = self.check()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pixels = np.asarray(self.canvas.buffer_rgba())[..., :3]
+        Image.fromarray(pixels).save(path, dpi=(self.dpi, self.dpi))
+        grey = (pixels.astype(float) @ np.array([0.2126, 0.7152, 0.0722])).round().astype(np.uint8)
+        Image.fromarray(grey).save(path.with_name(f"{path.stem}.grey.png"), dpi=(self.dpi, self.dpi))
+        return violations
 
     def check(self):
         """Lay out, letter and check without writing. Returns {check: [violations]}."""
@@ -707,7 +1128,9 @@ class Figure:
         if rejected.exists():
             rejected.unlink()
         self.fig.savefig(path, dpi=self.dpi)
-        self.fig.savefig(path.with_suffix(".pdf"))
+        # The paper includes the vector file: live text and strokes at any zoom.
+        self.fig.savefig(path.with_suffix(".pdf"), dpi=600)
+        normalised = _reembed_fonts(path.with_suffix(".pdf")) if str(self.style.get("font_file") or "").lower().endswith(".otf") else False
         sizes = [text.get_fontsize() for text in self.fig.findobj(Text) if _shown(text)]
         panels = []
         for panel in self.panels:
@@ -728,6 +1151,7 @@ class Figure:
             "kit": "figure_kit", "kit_version": KIT_VERSION,
             "figure_id": self.figure_id, "question": self.question, "claim": claim, "status": self.status,
             "span": self.span, "supplementary": self.supplementary,
+            "style": self.style,
             "canvas": {"width_in": round(self.width_in, 4), "height_in": round(self.height_in, 4), "dpi": self.dpi,
                        "venue": self.canvas_source},
             "grid": {"rows": GRID, "cols": GRID, "margins_in": self.margins_in, "gaps_in": self.gaps_in,
@@ -739,7 +1163,8 @@ class Figure:
             "min_font_pt": round(min(sizes), 2) if sizes else None,
             "min_font_required_pt": self.min_font_pt,
             "image": {"path": str(path.resolve()), "sha256": _sha256(path)},
-            "pdf": {"path": str(path.with_suffix(".pdf").resolve())},
+            "pdf": {"path": str(path.with_suffix(".pdf").resolve()), "sha256": _sha256(path.with_suffix(".pdf")),
+                    "fonts_reembedded": normalised},
             "generator": {"path": str(Path(generator).resolve()), "sha256": _sha256(generator)},
             "sources": [{"path": str(source.resolve()), "sha256": _sha256(source)} for source in sources],
         }
@@ -799,8 +1224,25 @@ def _clean_figure(tmp, **overrides):
     return fig, {"a": a, "b": b, "c": c, "d": d, "e": e}
 
 
+def _test_style(**overrides):
+    return {
+        "type_family": ["Liberation Sans", "Arial", "Helvetica", "TeX Gyre Heros", "Inter", "Open Sans", "Roboto"],
+        "sizes_pt": {"panel_label": 9, "axis_label": 7, "tick": 6.5, "annotation": 6.5},
+        "strokes_pt": {"axis": 0.5, "data": 1.0, "reference": 0.5},
+        "palette": [
+            {"role": "accent", "colour": "#d1495b", "means": "the method", "marker": "o"},
+            {"role": "comparison", "colour": "#00798c", "means": "the first comparison", "marker": "s"},
+            {"role": "comparison", "colour": "#edae49", "means": "the second comparison"},
+            {"role": "ink", "colour": "#222222"},
+        ],
+        "panel_label_format": "A", "panel_label_weight": "bold",
+        "derived_from": "the kit's own test",
+        **overrides,
+    }
+
+
 def self_test():
-    import shutil
+    use_style(None)
     tmp = Path(tempfile.mkdtemp(prefix="figure-kit-self-test-"))
     generator = Path(__file__)
     source = tmp / "table.csv"
@@ -923,7 +1365,8 @@ def self_test():
         raises("letter order", lambda: fig.panel("c", rows=(2, 3), cols=(0, 1), shows="x"), "next panel is 'b'")
         raises("cell reuse", lambda: fig.panel("b", rows=(1, 2), cols=(1, 3), shows="x"), "already hold a panel")
         raises("shows", lambda: fig.panel("b", rows=(2, 3), cols=(0, 1), shows=" "), "say what it shows")
-        raises("tall canvas", lambda: Figure("h", "Too tall?", width_in=7.0, height_in=6.0), "at most")
+        raises("tall canvas", lambda: Figure("h", "Too tall?", width_in=7.0, height_in=7.6), "at most")
+        Figure("h", "A tall composite?", width_in=7.0, height_in=6.0)
         raises("emphasis", lambda: Figure("h", "Rows?", width_in=7.0, row_ratios=(2, 1, 1)), "emphasis=")
         raises("thin row", lambda: Figure("h", "Rows?", width_in=7.0, row_ratios=(1.1, 0.9, 0.1), emphasis="two rows"), "under half the largest")
         raises("thin column", lambda: Figure("h", "Columns?", width_in=7.0, col_ratios=(0.8, 0.8, 2.2), col_reason="wide frame"), "under half the largest")
@@ -933,7 +1376,70 @@ def self_test():
         fig = Figure("h", "From the venue?", canvas={"text_width_in": 7.16, "column_width_in": 3.5, "text_height_in": 9.6}, span="column")
         if abs(fig.width_in - 3.5) > 1e-9:
             failures.append("the column span does not take the venue's column width")
+
+        # A registered inset and colour bar pass; the fallback style is recorded as undeclared.
+        if manifest["style"]["declared"] is not False or not manifest["pdf"]["sha256"]:
+            failures.append("the manifest does not record the fallback style or the PDF")
+        fig, axes = _clean_figure(tmp)
+        inset = fig.inset(axes["a"], (0.62, 0.08, 0.34, 0.3))
+        inset.plot([0, 1], [0, 1], color=PALETTE["accent"])
+        inset.tick_params(labelbottom=False, labelleft=False)
+        if fig.check():
+            failures.append(f"a registered inset fails: {fig.check()}")
+        fig = Figure("c", "Does a colour bar fit?", width_in=7.0)
+        ax = fig.panel("a", rows=(0, 2), cols=(0, 2), shows="a field")
+        image = ax.imshow(np.arange(12.0).reshape(3, 4), cmap="viridis", aspect="auto")
+        fig.colorbar(image, ax, label="value (unit)")
+        fig.panel("b", rows=(0, 2), cols=(2, 3), shows="a line").plot([0, 1], [0, 1])
+        if fig.check():
+            failures.append(f"a registered colour bar fails: {fig.check()}")
+        expect("library_default_colour", lambda fig, ax: ax["a"].plot([0, 5], [0.5, 0.6], color="tab:blue"))
+        expect("library_default_colour", lambda fig, ax: ax["c"].barh(["four"], [1], color="tab:orange"))
+
+        # The paper's style sheet: its type, sizes, strokes, palette and label format reach the figure.
+        if not available_fonts():
+            failures.append("no type family but the plotting library's defaults is installed; a paper figure cannot be drawn")
+        else:
+            style = use_style(_test_style())
+            fig, axes = _clean_figure(tmp)
+            if fig.check():
+                failures.append(f"the styled clean figure fails: {fig.check()}")
+            fig.finish(tmp / "styled.png", generator=generator, sources=[source])
+            styled = json.loads((tmp / "styled.manifest.json").read_text(encoding="utf-8"))["style"]
+            line = axes["a"].lines[0]
+            label = axes["a"].xaxis.label
+            if not (styled["declared"] and styled["type_family"] == style["type_family"] and styled["sha256"] == style["sha256"]):
+                failures.append("the manifest does not carry the declared style")
+            if label.get_fontname() != style["type_family"] or abs(label.get_fontsize() - 7.0) > 1e-9:
+                failures.append(f"axis labels are not in the style's type: {label.get_fontname()} {label.get_fontsize()}")
+            if mcolors.to_hex(line.get_color()) != "#d1495b" or abs(line.get_linewidth() - 1.0) > 1e-9:
+                failures.append("the accent or the data stroke of the style did not reach the figure")
+            if [text.get_text() for text in fig._letters] != list("ABCDE") or abs(fig._letters[0].get_fontsize() - 9.0) > 1e-9:
+                failures.append("panel labels do not follow the style's format and size")
+            if PALETTE["markers"][:3] != ["o", "s", "^"] or PALETTE["meaning"]["#00798c"] != "the first comparison":
+                failures.append(f"the palette's markers and meanings are not the style's: {PALETTE['markers']}")
+            fig, _ = _clean_figure(tmp)
+            fig.proof(tmp / "proof.png")
+            if not ((tmp / "proof.png").is_file() and (tmp / "proof.grey.png").is_file()):
+                failures.append("proof() did not write the render and its greyscale")
+            raises("default typeface", lambda: use_style(_test_style(type_family="DejaVu Sans")), "default typeface is not a choice")
+            raises("missing typeface", lambda: use_style(_test_style(type_family="No Such Family 9")), "not installed")
+            raises("default colour", lambda: use_style(_test_style(palette=[
+                {"role": "accent", "colour": "#1f77b4", "means": "the method"}])), "default cycle")
+            raises("two accents", lambda: use_style(_test_style(palette=[
+                {"role": "accent", "colour": "#d1495b", "means": "x"}, {"role": "accent", "colour": "#00798c", "means": "y"}])), "exactly one accent")
+            raises("colour vision", lambda: use_style(_test_style(palette=[
+                {"role": "accent", "colour": "#e07b39", "means": "the method"},
+                {"role": "comparison", "colour": "#8cae3c", "means": "a comparison"}])), "apart (CIE76)")
+            raises("meaning", lambda: use_style(_test_style(palette=[{"role": "accent", "colour": "#d1495b"}])), "means")
+            raises("sizes", lambda: use_style(_test_style(sizes_pt={"panel_label": 8})), "sizes_pt.axis_label")
+            raises("strokes", lambda: use_style(_test_style(strokes_pt={"axis": 1.0, "data": 0.5, "reference": 0.5})), "heavier than the axes")
+            raises("label format", lambda: use_style(_test_style(panel_label_format="Fig. a")), "panel_label_format")
+            raises("derivation", lambda: use_style(_test_style(derived_from="")), "derived_from")
+            if not _STYLE["declared"]:
+                failures.append("a refused style sheet replaced the one in use")
     finally:
+        use_style(None)
         shutil.rmtree(tmp, ignore_errors=True)
     return failures
 
@@ -947,6 +1453,16 @@ def main(argv):
         return 1 if failures else 0
     if argv[:1] == ["canvas"] and len(argv) == 3 and argv[1] == "--paper":
         print(json.dumps(venue_canvas_from_paper(argv[2]), indent=2))
+        return 0
+    if argv == ["fonts"]:
+        print(json.dumps({"families": available_fonts(), "not_a_choice": list(LIBRARY_DEFAULT_FAMILIES)}, indent=2))
+        return 0
+    if argv[:1] == ["style"] and len(argv) == 2:
+        try:
+            print(json.dumps(use_style(argv[1]), indent=2))
+        except ValueError as error:
+            print(error)
+            return 1
         return 0
     print(__doc__)
     return 2

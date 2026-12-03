@@ -425,3 +425,175 @@ test("the body of the compiled paper ends within the venue's page limit", (t) =>
     [4, 3, 0],
   );
 });
+
+// OWNER DECISION 2026-12-03: the figures are held to the level of a selective
+// venue, and no reference look is supplied, because venues and fields differ.
+// The harness defines the bar and the method (docs/presentation-standard.md);
+// each paper derives its own style sheet from its venue and field.
+test("a figure is drawn with the paper's style sheet, and a set with one", () => {
+  const { figureBuild, mixedStyleReasons, figureBuildReasons } = require("../src/reporting/document_reviews/figure_build");
+  const { image } = texLab();
+  const styled = image("styled.png");
+  writeFigureManifest(styled);
+  assert.equal(figureBuild({ path: styled }).problem, undefined);
+  // followup-illustrator-218: the plotting library's typeface and the kit's one palette.
+  const fallback = image("fallback.png");
+  writeFigureManifest(fallback, { style: { declared: false, type_family: "DejaVu Sans" } });
+  assert.equal(figureBuild({ path: fallback }).problem, "drawn without the paper's style sheet");
+  const earlierKit = image("earlier.png");
+  writeFigureManifest(earlierKit, { style: null });
+  assert.equal(figureBuild({ path: earlierKit }).problem, "drawn without the paper's style sheet");
+  assert.match(figureBuildReasons({ figures: [{ id: "2", path: fallback }] })[0],
+    /^Section 8\.7: figure 2 \(drawn without the paper's style sheet\) is not a checked build of the figure kit; draw each with drivers\/figures\/figure_kit\.py after use_style\(\) has set the paper's style sheet/);
+
+  const other = image("other.png");
+  writeFigureManifest(other, { style: { declared: true, type_family: "Inter", sha256: "b".repeat(64) } });
+  const third = image("third.png");
+  writeFigureManifest(third);
+  assert.deepEqual(mixedStyleReasons({ figures: [{ id: "1", path: styled }, { id: "3", path: third }] }), []);
+  assert.deepEqual(mixedStyleReasons({ figures: [{ id: "1", path: styled }, { id: "2", path: other }, { id: "3", path: third }] }), [
+    "Presentation standard, section 1: the figures were built with 2 different style sheets (1, 3 | 2);"
+    + " one paper has one style sheet, and every figure is rebuilt with it",
+  ]);
+});
+
+test("each figure is designed against alternatives and critiqued on its render before it is finished", () => {
+  const { figureDesignReasons } = require("../src/reporting/document_reviews/figure_design");
+  const { DESIGNED_SET, DESIGNED_FIGURE } = require("./helpers/figure_manifest");
+  const { image } = texLab();
+  const built = (name) => {
+    const file = image(name);
+    writeFigureManifest(file);
+    return file;
+  };
+  const figure = (id, extra = {}) => ({ id, path: built(`${id}.png`), panels: [panel("a", "x"), panel("b", "y")], ...DESIGNED_FIGURE, ...extra });
+  const designed = { target_venue: VENUE, ...DESIGNED_SET, figures: [figure("1"), figure("2")] };
+  assert.deepEqual(figureDesignReasons(designed), []);
+  // A figure with no image is not in the paper yet, and a paper without figures has nothing to design.
+  assert.deepEqual(figureDesignReasons({ ...designed, figures: [figure("1"), { id: "planned" }] }), []);
+  assert.deepEqual(figureDesignReasons({ target_venue: VENUE, figures: [] }), []);
+
+  // followup-illustrator-218 returned figures and nothing of how they were arrived at.
+  const { design_brief: brief, critique_rounds: rounds } = DESIGNED_FIGURE;
+  const undesigned = {
+    target_venue: VENUE,
+    figures: [
+      figure("1", { design_brief: null, critique_rounds: [] }),
+      figure("2", { design_brief: { ...brief, candidates: brief.candidates.slice(0, 1) }, critique_rounds: rounds.slice(0, 1) }),
+      // Its own last look left two dimensions under the bar and said nothing of why.
+      figure("3", { critique_rounds: [rounds[0], { ...rounds[1], scores: { ...rounds[1].scores, F4: 2, F8: 3 } }] }),
+      figure("4", { critique_rounds: [rounds[0], { ...rounds[1], scores: { ...rounds[1].scores, F8: 3 } }],
+        below_bar: "F8: the cycle holds no render of the robot, only its joint traces" }),
+    ],
+  };
+  assert.deepEqual(figureDesignReasons(undesigned), [
+    "Presentation standard, section 1: the figure set has no venue figure profile (the venue's author and artwork instructions: widths, type, panel labels, colour)"
+    + " and no paper style sheet (type family, sizes, strokes, palette with the meaning of each colour, panel-label format);"
+    + " calibrate to the venue and the field first, fix one style sheet for the paper and return both (venue_figure_profile, style_sheet)",
+    "Presentation standard, section 4.1: figures 1 (no message; 0 candidate designs; no chosen design; 0 critique rounds),"
+    + " 2 (1 candidate design; 1 critique round), 3 (F4, F8 left under 4 with no reason) were not designed and critiqued;"
+    + " each figure has a design brief (its message, the evidence, the reader's questions, at least 3 candidate designs and the one chosen)"
+    + " written before it is plotted, and at least 2 critique rounds on its render at printed size, each scored F1 to F9",
+  ]);
+  // The venue was read and the field could not be reached: said, it is not a gap.
+  const unreached = { ...designed, venue_figure_profile: { instructions_read: ["author kit"], not_reached: "no recent paper of the venue could be opened; relied on its author kit" } };
+  assert.deepEqual(figureDesignReasons(unreached), []);
+  assert.match(figureDesignReasons({ ...designed, venue_figure_profile: { instructions_read: ["author kit"] } })[0], /has no field idiom \(what a reader of the venue expects/);
+
+  const { paperRubric } = require("../src/reporting/document_reviews");
+  const item = paperRubric(undesigned).find(({ name }) => name === "figure_design_process");
+  assert.deepEqual([item.blocking, item.score, item.illustration_reasons.length], [true, 50, 2]);
+  assert.deepEqual(
+    paperFigureRubricFollowupActions([item]).map((action) => [action.preferred_role, action.target_rubric, action.blocker_reasons.length]),
+    [["illustrator", "figure_design_process", 2]],
+  );
+  const clear = paperRubric(designed).find(({ name }) => name === "figure_design_process");
+  assert.deepEqual([clear.blocking, clear.score, clear.reasons], [false, 100, []]);
+  const deck = { ...undesigned, target_venue: { ...VENUE, format: { figure_submission: "figure_deck" } } };
+  assert.equal(paperRubric(deck).find(({ name }) => name === "figure_design_process").blocking, false);
+});
+
+test("the paper includes the vector file of each figure, and the reviewer gets its pages as images", (t) => {
+  const { publishPaper } = require("../src/reporting/document_artifacts");
+  const { renderMatchesFiles, guideReviewAssessment, fileSha256 } = require("../src/reporting/document_reviews/guide_review");
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), "figure-vector-"));
+  const root = path.join(project, ".research-lab");
+  fs.mkdirSync(path.join(root, "papers"), { recursive: true });
+  fs.mkdirSync(path.join(project, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(project, "docs", "presentation-standard.md"), "# standard");
+  const lane = path.join(root, "lanes", "c", "followup-illustrator-1");
+  fs.mkdirSync(lane, { recursive: true });
+  // A real one-page PDF and PNG, so that pdflatex can include them where it is installed.
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  const withVector = path.join(lane, "figure-1.png");
+  fs.writeFileSync(withVector, png);
+  const vectorBytes = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+    + "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+  writeFigureManifest(withVector, { vector: vectorBytes });
+  const rasterOnly = path.join(lane, "figure-2.png");
+  fs.writeFileSync(rasterOnly, Buffer.concat([png, Buffer.from("x")]));
+  writeFigureManifest(rasterOnly);
+  // A PDF beside the image that is not the one the kit wrote with it is not included.
+  const stale = path.join(lane, "figure-3.png");
+  fs.writeFileSync(stale, Buffer.concat([png, Buffer.from("y")]));
+  writeFigureManifest(stale, { vector: vectorBytes });
+  fs.writeFileSync(path.join(lane, "figure-3.pdf"), "another file");
+
+  const paperPath = path.join(root, "papers", "c-paper-v0001.json");
+  const paper = {
+    target_venue: VENUE, document_source: "lane-authored",
+    title: "T", abstract: { summary: "A." },
+    // The fields the Markdown rendering of a paper lists.
+    introduction: [], methods: [], results: [], discussion: [], limitations: [], data_code_availability: [], tables_and_figures: [],
+    sections: [{ heading: "Results", text: "Figure 1 shows the rate, Figure 2 the gap and Figure 3 the control." }],
+    figures: [
+      { id: "1", path: withVector, caption: "Rates.", span: "text" },
+      { id: "2", path: rasterOnly, caption: "Gap." },
+      { id: "3", path: stale, caption: "Control." },
+    ],
+    references: [],
+  };
+  publishPaper({ paper, paperPath, markdownPath: paperPath.replace(/\.json$/, ".md"), texPath: paperPath.replace(/\.json$/, ".tex") });
+  const tex = fs.readFileSync(paperPath.replace(/\.json$/, ".tex"), "utf8");
+  const [first, second, third] = paper.render_manifest.figure_images;
+  assert.equal(first.tex_vector, `figure-assets/${first.sha256}.pdf`);
+  assert.equal(first.vector_sha256, fileSha256(path.join(lane, "figure-1.pdf")));
+  assert.ok(tex.includes(`\\includegraphics[width=\\textwidth]{${first.tex_vector}}`));
+  assert.equal(fs.readFileSync(path.join(root, "papers", first.tex_vector), "utf8"), vectorBytes);
+  // The raster stays the image the checks and the reviews are bound to.
+  assert.equal(first.tex_reference, `figure-assets/${first.sha256}.png`);
+  assert.ok(fs.existsSync(path.join(root, "papers", first.tex_reference)));
+  for (const raster of [second, third]) {
+    assert.equal(raster.tex_vector, undefined);
+    assert.ok(tex.includes(`{${raster.tex_reference}}`));
+  }
+  assert.equal(renderMatchesFiles(paper, paperPath), true);
+
+  // The review bundle carries the vector file its .tex includes.
+  const asked = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  const request = asked.actions[0].guide_review_request;
+  assert.equal(fs.readFileSync(request.figure_images[0].vector_path, "utf8"), vectorBytes);
+  assert.equal(request.figure_images[1].vector_path, undefined);
+  // The submission ships the file the .tex includes.
+  const { buildSubmissionPackage } = require("../src/reporting/submission_package");
+  const shipped = buildSubmissionPackage({ root, cycleId: "c", paperPath }).parts.manuscript
+    .filter((entry) => entry.role === "manuscript_figure").map((entry) => [entry.bundle_name, entry.present]);
+  assert.deepEqual(shipped, [[first.tex_vector, true], [second.tex_reference, true], [third.tex_reference, true]]);
+  // A vector file changed after the render is another render.
+  fs.writeFileSync(path.join(root, "papers", first.tex_vector), "changed");
+  assert.equal(renderMatchesFiles(paper, paperPath), false);
+  fs.writeFileSync(path.join(root, "papers", first.tex_vector), vectorBytes);
+
+  if (!paper.paper_pdf_build.attempted) return t.skip("pdflatex is not installed");
+  assert.equal(paper.paper_pdf_build.passed, true, paper.paper_pdf_build.error || "");
+  const { spawnSync } = require("child_process");
+  if (spawnSync("pdftoppm", ["-v"]).error) return t.skip("pdftoppm is not installed");
+  // The pages as the reader sees them (presentation standard, tests G1 to G6).
+  assert.ok(request.page_images.length >= 1);
+  assert.match(path.basename(request.page_images[0]), /^page-0*1\.png$/);
+  assert.ok(fs.statSync(request.page_images[0]).size > 1000);
+  assert.equal(path.dirname(request.page_images[0]), path.join(path.dirname(request.paper_pdf_path), "pages"));
+  // Asked again, the same pages are named and none is rendered twice.
+  const again = guideReviewAssessment({ root, cycleId: "c", paper, paperPath }).actions[0].guide_review_request;
+  assert.deepEqual(again.page_images, request.page_images);
+});

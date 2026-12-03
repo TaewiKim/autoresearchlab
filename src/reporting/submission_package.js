@@ -225,13 +225,15 @@ function buildSubmissionPackage({ root, cycleId, paperPath }) {
   ];
   const seenAssets = new Set();
   for (const figure of asArray(paper.render_manifest?.figure_images)) {
-    const name = figure.tex_reference;
+    // The file the .tex includes: the kit's vector figure where there is one.
+    const name = figure.tex_vector || figure.tex_reference;
+    const digest = figure.tex_vector ? figure.vector_sha256 : figure.sha256;
     if (name === undefined || seenAssets.has(name)) continue;
     seenAssets.add(name);
     const file = renderAssetPath(paperPath, name);
     const entry = fileEntry(file, "manuscript_figure");
     manuscript.push({ ...entry, bundle_name: file ? name : null,
-      present: entry.present && Boolean(figure.sha256) && fileSha256(file) === figure.sha256 });
+      present: entry.present && Boolean(digest) && fileSha256(file) === digest });
   }
   const supplementary = asArray(paper.supplementary_material).map((item) => ({
     role: "supplementary",

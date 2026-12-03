@@ -4,7 +4,8 @@ const fs = require("fs");
 const {
   guideChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, figureTextReasons, pageLimitReasons,
 } = require("./document_reviews/guide_checks");
-const { figureBuildReasons, unbuiltFigures } = require("./document_reviews/figure_build");
+const { figureBuildReasons, unbuiltFigures, mixedStyleReasons } = require("./document_reviews/figure_build");
+const { figureDesignReasons } = require("./document_reviews/figure_design");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
 const { paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
 const { paceWritingActions, writingStages } = require("./document_reviews/writing_rounds");
@@ -663,6 +664,7 @@ function paperRubric(paper) {
   const composition = composedOnTheFigure ? figureCompositionReasons(paper) : [];
   const unbuilt = composedOnTheFigure ? unbuiltFigures(paper).length : 0;
   const build = composedOnTheFigure ? figureBuildReasons(paper) : [];
+  const design = composedOnTheFigure ? [...figureDesignReasons(paper), ...mixedStyleReasons(paper)] : [];
   return [
     scoreItem(
       "title_abstract_framing",
@@ -711,6 +713,15 @@ function paperRubric(paper) {
       // did not run on is not in the paper yet, whatever the average.
       blocking: build.length > 0,
       illustration_reasons: build,
+    },
+    {
+      // A figure is designed before it is plotted, and critiqued before it is
+      // finished (presentation standard, sections 1 and 4.1). What the design
+      // is worth is the independent review's to score; that it was done is
+      // read here.
+      ...scoreItem("figure_design_process", Math.max(0, 100 - design.length * 25), design),
+      blocking: design.length > 0,
+      illustration_reasons: design,
     },
     {
       // The text's part of the figures: the author cites the panels and can

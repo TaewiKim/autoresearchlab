@@ -65,7 +65,47 @@ function figureBuild(figure) {
   if (digest !== manifest.image.sha256) return { problem: "image changed after its checks ran" };
   if (manifest.supplementary) return { problem: "built as a supplementary figure" };
   if (thinGridLine(manifest)) return { problem: "a grid row or column under half the largest" };
+  // OWNER DECISION 2026-12-03: venues and fields differ, so the kit has no
+  // look of its own; a figure is drawn with the paper's style sheet (its type
+  // family, sizes, strokes and palette, as the venue and field fix them).
+  // MEASURED ON cycle-a-20260919, 2026-12-03
+  // (followup-illustrator-218, kit version 2): three composites in the
+  // plotting library's own typeface and the kit's one palette passed every
+  // check here; the owner judged them far under a selective venue's level.
+  if (manifest.style?.declared !== true) return { problem: "drawn without the paper's style sheet" };
   return { manifest };
+}
+
+// The vector file the kit wrote with the image it checked: the paper includes
+// it (live text and strokes at any zoom) in place of the raster.
+function kitVector(imagePath, imageDigest) {
+  const image = path.resolve(String(imagePath));
+  const stem = path.join(path.dirname(image), path.basename(image, path.extname(image)));
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(`${stem}.manifest.json`, "utf8"));
+  } catch {
+    return null;
+  }
+  if (manifest?.kit !== KIT || manifest?.image?.sha256 !== imageDigest || !manifest?.pdf?.sha256) return null;
+  const vector = `${stem}.pdf`;
+  return sha256Of(vector) === manifest.pdf.sha256 ? { path: vector, sha256: manifest.pdf.sha256 } : null;
+}
+
+// One style sheet per paper (presentation standard, section 1 and F10): the
+// figures of a set whose builds record different style sheets.
+function mixedStyleReasons(paper) {
+  const styles = new Map();
+  asArray(paper?.figures).forEach((figure, index) => {
+    if (!figure?.path) return;
+    const digest = figureBuild(figure).manifest?.style?.sha256;
+    if (!digest) return;
+    styles.set(digest, [...(styles.get(digest) || []), figure.id || `figure-${index + 1}`]);
+  });
+  if (styles.size < 2) return [];
+  return [`Presentation standard, section 1: the figures were built with ${styles.size} different style sheets (${
+    [...styles.values()].map((ids) => ids.join(", ")).join(" | ")
+  }); one paper has one style sheet, and every figure is rebuilt with it`];
 }
 
 // Section 8.3, L1: one 3 x 3 grid, and no panel spans more than two rows or
@@ -103,10 +143,11 @@ function figureBuildReasons(paper) {
   if (!figures.length) return [];
   const named = figures.map(({ id, problem }) => `${id} (${problem})`).join(", ");
   return [`Section 8.7: ${figures.length === 1 ? `figure ${named} is not a checked build` : `figures ${named} are not checked builds`}`
-    + ` of the figure kit; draw each with ${KIT_PATH}, whose finish() runs the guide's layout checks and writes the`
+    + ` of the figure kit; draw each with ${KIT_PATH} after use_style() has set the paper's style sheet (the type`
+    + " family, sizes, strokes and palette the venue and the field fix); its finish() runs the guide's layout checks and writes the"
     + " manifest beside the image only when none fires, and return the record it gives (path, manifest, panels,"
     + " layout_check); every row and column of its 3 x 3 grid is at least half the largest, and a panel spans at most"
     + " 2 x 2 of them"];
 }
 
-module.exports = { KIT_PATH, figureBuild, builtPanelCount, unbuiltFigures, figureBuildReasons };
+module.exports = { KIT_PATH, figureBuild, builtPanelCount, unbuiltFigures, figureBuildReasons, kitVector, mixedStyleReasons };

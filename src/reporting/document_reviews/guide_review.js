@@ -24,6 +24,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { spawnSync } = require("child_process");
 
 const GUIDE_PATH = "docs/writing-guide/how_to_write_a_paper_v15.md";
 // OWNER DECISION 2026-12-03: writing and figures that would not carry the paper
@@ -115,9 +116,48 @@ function renderMatchesFiles(paper, paperPath) {
     && manifest.tex_sha256 === texSha256(paperPath)
     && (!manifest.pdf_sha256 || manifest.pdf_sha256 === fileSha256(paper.paper_pdf_path))
     && Array.isArray(manifest.figure_images)
-    && manifest.figure_images.every(({ path: image, sha256, tex_reference: reference }) => sha256
+    && manifest.figure_images.every(({ path: image, sha256, tex_reference: reference, tex_vector: vector, vector_sha256: vectorSha }) => sha256
       && sha256 === fileSha256(image)
-      && (reference === undefined || sha256 === fileSha256(renderAssetPath(paperPath, reference))));
+      && (reference === undefined || sha256 === fileSha256(renderAssetPath(paperPath, reference)))
+      && (vector === undefined || (Boolean(vectorSha) && vectorSha === fileSha256(renderAssetPath(paperPath, vector)))));
+}
+
+// The pages of the compiled paper as images, so that a reviewer reads the
+// paper as it prints (presentation standard, section 0.3 and tests G1 to G6).
+// MEASURED ON cycle-a-20260919, 2026-12-03: the container held no
+// PDF rasteriser, and a lane that wanted to see its page called a private
+// library of another package through ctypes.
+const PAGE_IMAGE_DPI = 144;
+function pageImages(bundle) {
+  const pdf = path.join(bundle, "paper.pdf");
+  const dir = path.join(bundle, "pages");
+  const list = () => {
+    try {
+      return fs.readdirSync(dir).filter((name) => /^page-\d+\.png$/.test(name)).sort().map((name) => path.join(dir, name));
+    } catch {
+      return [];
+    }
+  };
+  if (!fs.existsSync(pdf)) return [];
+  if (fs.existsSync(dir)) return list();
+  let staged;
+  try {
+    staged = fs.mkdtempSync(path.join(bundle, ".pages-"));
+    const done = spawnSync("pdftoppm", ["-r", String(PAGE_IMAGE_DPI), "-png", pdf, path.join(staged, "page")],
+      { timeout: 120_000, windowsHide: true, stdio: "ignore" });
+    // No rasteriser on this machine: the reviewer opens the PDF itself.
+    if (done.error || done.status !== 0) return [];
+    try {
+      fs.renameSync(staged, dir);
+    } catch (error) {
+      if (!fs.existsSync(dir)) throw error;
+    }
+  } catch {
+    return [];
+  } finally {
+    if (staged) fs.rmSync(staged, { recursive: true, force: true });
+  }
+  return list();
 }
 
 // MEASURED ON cycle-a-20260919, 2026-12-02: Gatekeeper 2305 opened
@@ -132,11 +172,14 @@ function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
   const bundle = path.join(parent, paperHash);
   const files = [["paper.tex", paperPath.replace(/\.json$/i, ".tex"), manifest.tex_sha256]];
   if (manifest.pdf_sha256) files.push(["paper.pdf", paper.paper_pdf_path, manifest.pdf_sha256]);
-  const figureImages = manifest.figure_images.map(({ id, path: image, sha256, tex_reference: reference }, index) => {
+  const figureImages = manifest.figure_images.map(({ id, path: image, sha256, tex_reference: reference, tex_vector: vector, vector_sha256: vectorSha }, index) => {
     const name = reference || `figure-${index + 1}${path.extname(image)}`;
     files.push([name, reference ? renderAssetPath(paperPath, reference) : image, sha256]);
+    // The vector file the paper includes travels with the bundle's .tex.
+    if (vector) files.push([vector, renderAssetPath(paperPath, vector), vectorSha]);
     return { id, path: path.join(bundle, name), embedded_path: image, sha256,
-      ...(reference && { tex_reference: reference }) };
+      ...(reference && { tex_reference: reference }),
+      ...(vector && { vector_path: path.join(bundle, vector) }) };
   });
   if (!fs.existsSync(bundle)) {
     fs.mkdirSync(parent, { recursive: true });
@@ -163,6 +206,7 @@ function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
     }
   }
   if (!files.every(([name, , digest]) => fileSha256(path.join(bundle, name)) === digest)) return null;
+  const pages = pageImages(bundle);
   return {
     request_id: "writing_guide_compliance",
     bundle_version: 1,
@@ -175,6 +219,7 @@ function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
     paper_pdf_path: manifest.pdf_sha256 ? path.join(bundle, "paper.pdf") : null,
     target_venue: paper?.target_venue?.name || null,
     figure_images: figureImages,
+    ...(pages.length && { page_images: pages }),
   };
 }
 

@@ -494,6 +494,11 @@ function collectAuthoredDocument({ root, cycleId, preview = null }) {
       // Measured in the generator that drew the figure; the figure gate reads it
       // to decide whether labels collide, clip, or fall below print legibility.
       layout_check: figure?.layout_check || null,
+      // How the figure was designed and what its illustrator saw when it
+      // looked at the render (presentation standard, section 4.1).
+      design_brief: figure?.design_brief && typeof figure.design_brief === "object" ? figure.design_brief : null,
+      critique_rounds: asArray(figure?.critique_rounds),
+      below_bar: figure?.below_bar || null,
       ...figureComposition(figure),
     };
   });
@@ -525,6 +530,12 @@ function collectAuthoredDocument({ root, cycleId, preview = null }) {
     author_self_check: authored?.self_check || null,
     figure_coverage_check: asArray(drawn?.coverage_check),
     figure_only_read: drawn?.figure_only_read || null,
+    // What the illustrator took from the venue and the field, and the one
+    // style sheet it fixed for this paper's figures (presentation standard,
+    // section 1).
+    venue_figure_profile: drawn?.venue_figure_profile && typeof drawn.venue_figure_profile === "object"
+      ? drawn.venue_figure_profile : null,
+    figure_style_sheet: drawn?.style_sheet && typeof drawn.style_sheet === "object" ? drawn.style_sheet : null,
     provenance: {
       author_lane_result: authorSource,
       illustrator_lane_result: illustratorSource,
@@ -690,6 +701,8 @@ function applyAuthoredDocument(paper, authored) {
   paper.author_self_check = authored.author_self_check;
   paper.figure_coverage_check = authored.figure_coverage_check;
   paper.figure_only_read = authored.figure_only_read;
+  paper.venue_figure_profile = authored.venue_figure_profile;
+  paper.figure_style_sheet = authored.figure_style_sheet;
   paper.authored_by_lanes = authored.provenance;
   paper.document_source = "lane-authored";
   return paper;

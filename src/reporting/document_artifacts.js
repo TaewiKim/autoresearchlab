@@ -34,6 +34,7 @@ const { buildEvidenceCatalog } = require("./evidence_catalog");
 const {
   guideAvailable, fileSha256, sha256, renderManifestHash, renderMatchesFiles,
 } = require("./document_reviews/guide_review");
+const { kitVector } = require("./document_reviews/figure_build");
 
 function readJsonIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -638,6 +639,21 @@ function publishPaper({ paper, paperPath, markdownPath, texPath, previous }) {
     const texReference = `figure-assets/${digest}${extension}`;
     const assetPath = path.join(path.dirname(texPath), texReference);
     if (fileSha256(assetPath) !== digest) writeFileAtomic(assetPath, bytes);
+    // MEASURED ON cycle-a-20260919, 2026-12-03: every figure was
+    // set in the paper as a 400 dpi raster, its text pixels. The kit writes a
+    // vector file of the figure it checked; the paper includes that one, and
+    // the raster stays the image the checks and the reviews are bound to.
+    const vector = extension === ".pdf" ? null : kitVector(image, digest);
+    if (vector) {
+      const vectorReference = `figure-assets/${digest}.pdf`;
+      const vectorPath = path.join(path.dirname(texPath), vectorReference);
+      if (fileSha256(vectorPath) !== vector.sha256) writeFileAtomic(vectorPath, fs.readFileSync(vector.path));
+      figureImages.push({
+        id, path: image, sha256: digest, tex_reference: texReference,
+        tex_vector: vectorReference, vector_sha256: vector.sha256,
+      });
+      return vectorReference;
+    }
     figureImages.push({ id, path: image, sha256: digest, tex_reference: texReference });
     return texReference;
   });
@@ -934,4 +950,5 @@ module.exports = {
   renderPaperTex,
   buildPaperPdf,
   previewPaper,
+  publishPaper,
 };

@@ -45,7 +45,7 @@ const { buildGateReview } = require("../src/reporting/gate_review");
 const { buildPaperReview, buildReportReview } = require("../src/reporting/document_reviews");
 const { pastWritingStages } = require("./helpers/writing_stage");
 const { refereesAccept } = require("./helpers/referee_reviews");
-const { writeFigureManifest } = require("./helpers/figure_manifest");
+const { writeFigureManifest, DESIGNED_SET, DRAWN_SET, DESIGNED_FIGURE } = require("./helpers/figure_manifest");
 const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, fullDraftKey } = require("../src/reporting/document_reviews/writing_rounds");
 const { applyAuthoredDocument, collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { buildSubmissionPackage, citedArtifacts } = require("../src/reporting/submission_package");
@@ -62,6 +62,8 @@ const MINUTE = 60 * 1000;
 const COMPOSITE = {
   question: "What changes at the observation cut?",
   panels: [{ letter: "a", shows: "paired outcomes on matched starts" }, { letter: "b", shows: "the contrast per seed" }],
+  // Designed and critiqued (document_reviews/figure_design.js).
+  ...DESIGNED_FIGURE,
 };
 // A caption opens with a bold title phrase and describes every panel by its
 // letter (guide_checks.js captionContractProblems).
@@ -588,6 +590,7 @@ test("document review advances when figure verdicts read the pinned inputs", (t)
         evaluation_norm: { described: "Matched policy comparisons" }, accepts_contribution_types: ["method"] } },
     supplementary_tables: { model_feasibility: primary, category_background_normalized: primary, validation_panels: primary },
   }, {
+    ...DESIGNED_SET,
     figures, figure_panels: figures.map((figure) => ({
       figure_id: figure.id, image_path: figure.path, source_tables: figure.source_tables,
       caption: figure.caption, detailed_explanation: figure.claim_carried,
@@ -1057,7 +1060,7 @@ test("completed document drafts leave submitted work available for the paper gat
   for (let i = 0; i < 22; i += 1) {
     lane(`followup-illustrator-${60 + i}`, integration, 42 - i, null, i < 2 ? "failed" : "completed");
   }
-  lane("followup-illustrator-97", integration, 4, { figures });
+  lane("followup-illustrator-97", integration, 4, { figures, ...DRAWN_SET });
   lane("followup-illustrator-98", "figure_submission_discipline_followup", 3, { status: "partial", figures: [figures[0]] });
   const references = Array.from({ length: 5 }, (_, i) => ({
     type: "article", title: `Indexed study ${i}`, pmid: String(i + 1), cited_by_count: 300,
@@ -1253,7 +1256,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
     `Figure 1 shows the paired rate. Figure distribution shows the contrasts. Figure schematic shows the setup. ${citesPanels(3)}`,
     ...Array(12).fill(prose),
   ].join("\n\n");
-  lane("followup-illustrator-97", "paper_integration_followup", now - 65 * MINUTE, { figures });
+  lane("followup-illustrator-97", "paper_integration_followup", now - 65 * MINUTE, { figures, ...DRAWN_SET });
   author(182, 62, {
     contribution_type: "method", controls_that_reproduce_the_result: [],
     ai_use_disclosure: { writing: "AI was used for editing." },
@@ -1417,7 +1420,7 @@ test("an author can resolve a caption finding after the full figure set has been
     numbers_manifest: ["0.50", "0.25", "0.75"].map((value) => ({ value, source_artifact: source })),
   });
   for (const n of [333, 334, 335]) lane(`followup-author-${n}`, FULL_FIGURE_SET_ACTION, 420 - n, null, "aborted");
-  lane("followup-illustrator-216", FULL_FIGURE_SET_ACTION, 60, { status: "submitted", inventory_complete: true, figures });
+  lane("followup-illustrator-216", FULL_FIGURE_SET_ACTION, 60, { status: "submitted", inventory_complete: true, figures, ...DRAWN_SET });
   lane("followup-illustrator-217", "figure_submission_discipline_followup", 40,
     { status: "submitted", inventory_complete: false, figures: figures.slice(0, 1) });
 

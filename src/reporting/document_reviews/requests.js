@@ -244,7 +244,8 @@ function followupActions(kind, rubric, threshold = HIGH_IMPACT_THRESHOLD) {
 // Figure rubric items contribute to the figure subgate. Their findings retain
 // separate owners (writing guide v15: illustrator.md and author.md).
 const FIGURE_RUBRIC_ITEMS = new Set([
-  "figures_cited_and_reproducible", "figure_set_composition", "figure_build_checks", "tables_figures_submission_discipline",
+  "figures_cited_and_reproducible", "figure_set_composition", "figure_build_checks", "figure_design_process",
+  "tables_figures_submission_discipline",
   "writing_guide_figures", "referee_review_figures",
 ]);
 

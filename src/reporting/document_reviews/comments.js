@@ -183,6 +183,7 @@ function buildPaperReviewComments(paper, rubric, editorialRisk = null) {
     figures_cited_and_reproducible: ["figures_tables", "Every figure is drawn from a committed artifact by a generator on disk, and is the subject of a sentence in the text (section 8.8, R27 g)."],
     figure_set_composition: ["figures_tables", "Every main figure is a composite that answers one question in several lettered panels (writing guide section 8, L1)."],
     figure_build_checks: ["figures_tables", "Every main figure is built on the figure kit, whose layout checks fail the build (writing guide section 8.7)."],
+    figure_design_process: ["figures_tables", "Every figure is designed from a brief against alternatives, drawn with the paper's one style sheet and critiqued at printed size before it is finished (presentation standard, sections 1 and 4.1)."],
     figure_captions_and_panel_citations: ["figures_tables", "Every panel is cited in the text at the sentence it supports, and every caption opens with a bold title phrase and describes each panel by its letter (writing guide section 8.8)."],
     venue_page_limit: ["venue_format", "The body of the compiled paper ends within the venue's page limit, and every figure fits a page with its caption (writing guide section 8.8, section 10 step 3)."],
     data_code_availability: ["data_code_availability", "Data and code availability is stated with stable identifiers."],
