@@ -352,10 +352,11 @@ const INACTIVE = Object.freeze({
 // (guide_review.js): the referees read the same snapshot. Like that review,
 // this one runs where the owner's guide is in the working tree, and only on a
 // render published as a snapshot.
-function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinceMs = null }) {
+function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinceMs = null, findingsSinceMs = freshSinceMs }) {
   if (!paper || !guideAvailable(root) || guideRequest?.bundle_version !== 1 || !guideRequest.paper_hash) return INACTIVE;
   const render = guideRequest.paper_hash;
-  const lanes = refereeLanes({ root, cycleId, launchedAfterMs: freshSinceMs });
+  const history = refereeLanes({ root, cycleId, launchedAfterMs: findingsSinceMs });
+  const lanes = freshSinceMs == null ? history : history.filter((lane) => lane.launched_ms >= freshSinceMs);
   const base = baseRequest({ root, cycleId, paper, guideRequest });
   const meta = reviewOf(lanes, META_ACTION, render);
   const states = ANGLES.map((angle) => {
@@ -401,9 +402,14 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
       // OWNER DECISION 2026-12-03 (writing-guide review, applied here from the
       // start): the reviewer checks the previous review's open findings one by
       // one, and only new findings are added.
-      if (earlier) {
-        request.previous_review_lane = earlier.lane_id;
-        request.previous_musts = outstandingMusts(earlier, angle, reviewOf(lanes, META_ACTION, earlier.render))
+      const previous = earlier || earlierReviewOf(history, angle.action, render);
+      if (previous) {
+        const priorMeta = reviewOf(history, META_ACTION, previous.render);
+        // Findings from a superseded round still need independent confirmation.
+        // Only carry previously open findings when that round never got to meta-review.
+        const prior = earlier || priorMeta ? outstandingMusts(previous, angle, priorMeta) : carriedMusts(previous);
+        request.previous_review_lane = previous.lane_id;
+        request.previous_musts = prior
           .slice(0, MAX_PREVIOUS_MUSTS)
           .map((must, index) => ({
             id: `P${index + 1}`, angle: angle.key, owner: must.owner, where: must.where, issue: must.issue,

@@ -221,6 +221,7 @@ function writingStages({ root, cycleId, now = Date.now() }) {
   const figureKey = figureSetKey(key);
   const figures = stageStatus(lanes.illustrator, FULL_FIGURE_SET_ACTION, figureKey, (lane) => lane.figure_count > 0);
   const stage = !draft.settled ? "full_draft" : draft.done && !figures.settled ? "full_figure_set" : "review_rounds";
+  const draftedAt = draft.done ? draft.done.finished_ms || draft.done.launched_ms : null;
   return {
     key,
     figure_key: figureKey,
@@ -228,12 +229,12 @@ function writingStages({ root, cycleId, now = Date.now() }) {
     draft,
     figures,
     lanes,
-    // A reviewer launched before the paper was rewritten read another paper:
-    // its findings are neither carried to the writers nor handed to the next
-    // reviewer to check.
-    fresh_since_ms: draft.done
-      ? Math.max(draft.done.finished_ms || draft.done.launched_ms, figures.done?.finished_ms || 0)
-      : null,
+    // MEASURED ON cycle-a-20260919, 2026-12-03: illustrator 221
+    // replaced the figures while the same manuscript text stayed in print.
+    // The new render needs new verdicts, but its reviewers still need the
+    // findings from this draft, including those made before the redraw.
+    findings_since_ms: draftedAt,
+    fresh_since_ms: draftedAt == null ? null : Math.max(draftedAt, figures.done?.finished_ms || 0),
   };
 }
 

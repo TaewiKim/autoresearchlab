@@ -31,10 +31,9 @@
 
 const fs = require("fs");
 const path = require("path");
-const { writeFileAtomic } = require("../../shared/json");
-const { figureSourceTables } = require("../figure_sources");
+const { figureSourceInputs, snapshotFigureInput } = require("../figure_sources");
 const { figureCitationChecks } = require("./guide_checks");
-const { fileSha256, sha256 } = require("./guide_review");
+const { sha256 } = require("./guide_review");
 const { venueUsesDirectFigureInsertion } = require("./venue_fit");
 
 function asArray(value) {
@@ -91,16 +90,6 @@ function readInput(file) {
   } catch {
     return null;
   }
-}
-
-// MEASURED ON cycle-a-20260919, 2026-12-03: Gatekeepers 2389
-// and 2391 opened different PNGs for the same input_binding after the
-// assigned path was overwritten. Bind the request to bytes and give the
-// reviewer stable copies of both the image and every source table.
-function snapshotInput(root, cycleId, input) {
-  const file = path.join(root, "figures", "verification-inputs", cycleId, input.sha256, path.basename(input.file));
-  if (fileSha256(file) !== input.sha256) writeFileAtomic(file, input.bytes);
-  return { path: file, sha256: input.sha256 };
 }
 
 function laneFigureVerdicts(root, cycleId) {
@@ -184,9 +173,13 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
   const laneVerdicts = laneFigureVerdicts(root, cycleId);
   figures.forEach((figure, index) => {
     const { figure_id: id, passed: cited } = citations[index];
-    const sources = figureSourceTables(figure);
+    const assigned = figureSourceInputs(figure, { root, cycleId });
+    const sources = assigned.map(({ original }) => original);
     const sourceArtifact = sources.join("; ");
-    const sourceInputs = sources.map(readInput);
+    const sourceInputs = assigned.map(({ file, original, sha256: expected }) => {
+      const input = readInput(file);
+      return input && (!expected || input.sha256 === expected) ? { ...input, file: original } : null;
+    });
     const missingSources = sources.filter((_, index) => !sourceInputs[index]);
     const sourcesPresent = sources.length > 0 && missingSources.length === 0;
     const generator = figure?.generator || null;
@@ -203,7 +196,7 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
       sourcesPresent
         ? `source files are on disk (${sourceArtifact})`
         : sources.length
-        ? `source artifact is not on disk (${missingSources.join("; ")})`
+        ? `source artifact is missing or differs from the figure build input (${missingSources.join("; ")})`
         : "figure names no source artifact",
     );
 
@@ -295,7 +288,9 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
       if (!binding || verdict?.verified === false) {
         const repair = verdict?.verified === false && asArray(verdict.discrepancies).length
           ? verdict.discrepancies.join("; ")
-          : "list all existing source files separately in source_tables and provide a readable rendered image";
+          : missingSources.length
+            ? `supply the figure build inputs with their recorded bytes or redraw from verified source files (${missingSources.join("; ")})`
+            : "list all existing source files separately in source_tables and provide a readable rendered image";
         repairActions.push({
           type: "figure_submission_discipline_followup", preferred_role: "illustrator",
           priority: "high", target_document: "paper", target_rubric: "figure_evidence",
@@ -315,11 +310,11 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
         source_artifact: sourceArtifact,
         source_tables: sources,
         input_binding: binding,
-        // Original paths identify provenance and the illustrator's repair
-        // target. The gatekeeper opens only the copies assigned here.
+        // MEASURED ON cycle-a-20260919, 2026-12-03: two gatekeepers
+        // opened different PNGs for the same binding. Review the pinned copies.
         review_inputs: {
-          image: snapshotInput(root, cycleId, image),
-          source_tables: sourceInputs.map((source) => snapshotInput(root, cycleId, source)),
+          image: snapshotFigureInput(root, cycleId, image),
+          source_tables: sourceInputs.map((source) => snapshotFigureInput(root, cycleId, source)),
         },
         generator,
         caption: figure?.caption || null,

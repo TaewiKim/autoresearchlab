@@ -381,7 +381,7 @@ function reviewStandards(root) {
   };
 }
 
-function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs = null }) {
+function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs = null, findingsSinceMs = freshSinceMs }) {
   if (!paper || !(guideAvailable(root) || presentationStandardAvailable(root))) {
     return { items: [], actions: [], request: null, review: null, pending_blocker: null, available: false, round_anchor_ms: null };
   }
@@ -394,9 +394,12 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs =
   if (request) {
     // OWNER DECISION 2026-12-03: the reviewer checks the previous review's
     // blocking findings one by one, and only new blocking findings are added.
-    if (previous) {
-      request.previous_review_lane = previous.lane_id;
-      request.previous_violations = outstandingFindings(previous).slice(0, MAX_PREVIOUS_VIOLATIONS).map((item, index) => ({
+    const findings = previous || (findingsSinceMs < freshSinceMs && readGuideReview({
+      root, cycleId, paperHash: request.paper_hash, anyRevision: true, launchedAfterMs: findingsSinceMs,
+    }));
+    if (findings) {
+      request.previous_review_lane = findings.lane_id;
+      request.previous_violations = outstandingFindings(findings).slice(0, MAX_PREVIOUS_VIOLATIONS).map((item, index) => ({
         id: `P${index + 1}`,
         rule: String(item.rule || "guide").slice(0, 80),
         owner: ownerOf(item),

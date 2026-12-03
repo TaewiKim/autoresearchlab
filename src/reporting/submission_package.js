@@ -30,7 +30,7 @@
 const fs = require("fs");
 const path = require("path");
 const { ensureDir, writeJson } = require("../shared/json");
-const { figureSourceTables } = require("./figure_sources");
+const { figureSourceInputs } = require("./figure_sources");
 const { fileSha256, renderAssetPath, renderedPaperHash, reviewBundlePath } = require("./document_reviews/guide_review");
 const { KIT_PATH, figureBuild } = require("./document_reviews/figure_build");
 
@@ -172,30 +172,35 @@ function bundleName(filePath, index) {
   return `artifacts/${ordinal}-${base}`;
 }
 
-function citedArtifacts(paper) {
-  const cited = new Set();
+function citedArtifacts(paper, scope) {
+  const cited = new Map();
+  const add = (file, digest) => {
+    if (!cited.has(file)) cited.set(file, new Set());
+    if (digest) cited.get(file).add(digest);
+  };
   for (const entry of asArray(paper?.numbers_manifest)) {
-    for (const source of splitPaths(entry?.source_artifact)) cited.add(source);
+    for (const source of splitPaths(entry?.source_artifact)) add(source);
   }
   for (const figure of asArray(paper?.figures)) {
-    for (const source of figureSourceTables(figure)) cited.add(source);
+    for (const { file, sha256 } of figureSourceInputs(figure, scope)) add(file, sha256);
     const generator = text(figure?.generator);
     // The generator ships too: the owner's rule is that a figure must be
     // rebuildable from the data at any time, which is only true if the script
     // travels with the data.
-    for (const item of splitPaths(generator)) cited.add(item);
+    for (const item of splitPaths(generator)) add(item);
     // A generator built on the figure kit imports it (the kit wrote the
     // figure's manifest): the script rebuilds the figure only if the kit
     // travels with it.
-    if (text(figure?.manifest) || figureBuild(figure).manifest) cited.add(KIT_FILE);
+    if (text(figure?.manifest) || figureBuild(figure).manifest) add(KIT_FILE);
   }
   for (const item of asArray(paper?.supplementary_material)) {
-    for (const source of splitPaths(item?.source_artifact)) cited.add(source);
+    for (const source of splitPaths(item?.source_artifact)) add(source);
   }
-  return [...cited].map((filePath, index) => ({
-    ...fileEntry(filePath, "artifact"),
-    bundle_name: bundleName(filePath, index),
-  }));
+  return [...cited].map(([file, digests], index) => {
+    const entry = fileEntry(file, "artifact");
+    const matches = digests.size === 0 || (digests.size === 1 && digests.has(fileSha256(file)));
+    return { ...entry, present: entry.present && matches, bundle_name: bundleName(file, index) };
+  });
 }
 
 const REQUIRED_PARTS = ["manuscript", "supplementary", "artifacts"];
@@ -253,7 +258,7 @@ function buildSubmissionPackage({ root, cycleId, paperPath }) {
     supplementary.push({ ...entry, bundle_name: "reproduction.zip",
       present: entry.present && Boolean(archive.sha256) && fileSha256(archivePath) === archive.sha256 });
   }
-  const artifacts = citedArtifacts(paper);
+  const artifacts = citedArtifacts(paper, { root, cycleId });
   const demo = asArray(paper.figures)
     .filter((figure) => text(figure?.kind).toLowerCase() === "video")
     .map((figure) => ({

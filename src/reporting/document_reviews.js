@@ -872,12 +872,13 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   // Who writes next: the whole paper first, then one lane per review round
   // (document_reviews/writing_rounds.js).
   const stages = paper ? writingStages({ root, cycleId }) : null;
-  const guideReview = guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs: stages?.fresh_since_ms ?? null });
+  const reviewWindow = { freshSinceMs: stages?.fresh_since_ms ?? null, findingsSinceMs: stages?.findings_since_ms ?? null };
+  const guideReview = guideReviewAssessment({ root, cycleId, paper, paperPath, ...reviewWindow });
   // OWNER DECISION 2026-12-03: the gate judges the paper's quality. Two referees
   // read the same render for its science, and a meta-reviewer checks what they
   // require (document_reviews/referee_review.js; the guide's section 10).
   const refereeReview = refereeReviewAssessment({
-    root, cycleId, paper, guideRequest: guideReview.request, freshSinceMs: stages?.fresh_since_ms ?? null,
+    root, cycleId, paper, guideRequest: guideReview.request, ...reviewWindow,
   });
   const independentReviews = paperReviewState(guideReview, refereeReview);
   const reviewPending = [guideReview.pending_blocker, refereeReview.pending_blocker].filter(Boolean);

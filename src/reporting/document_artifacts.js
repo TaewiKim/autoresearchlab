@@ -36,6 +36,7 @@ const {
   guideAvailable, fileSha256, sha256, renderedPaperHash, renderMatchesFiles,
 } = require("./document_reviews/guide_review");
 const { kitVector } = require("./document_reviews/figure_build");
+const { snapshotFigureInput } = require("./figure_sources");
 
 function readJsonIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -624,7 +625,7 @@ function ownerDocumentAuthorization({ root, cycleId }) {
   return { authorized, path: authorized ? filePath : null, record: stored || null };
 }
 
-function publishPaper({ paper, paperPath, markdownPath, texPath, previous }) {
+function publishPaper({ paper, paperPath, markdownPath, texPath, previous, root, cycleId }) {
   const figureImages = [];
   const recordFigure = (id, image, { portable = false } = {}) => {
     if (!portable) {
@@ -685,7 +686,20 @@ function publishPaper({ paper, paperPath, markdownPath, texPath, previous }) {
     render_manifest: { ...manifest, pdf_sha256: pdf.paper_pdf_build.passed ? fileSha256(pdf.paper_pdf_path) : null },
   });
   fs.writeFileSync(markdownPath, renderPaperMarkdown(paper), "utf8");
-  writeJson(paperPath, paper);
+  if (root) {
+    // Preserve any published manuscript that a figure generator can read.
+    // A refresh with identical content keeps the same bytes and input digest.
+    const before = fs.existsSync(paperPath) ? fs.readFileSync(paperPath) : null;
+    if (before) snapshotFigureInput(root, cycleId, { file: paperPath, bytes: before, sha256: sha256(before) });
+    const same = previous && before?.toString("utf8") === `${JSON.stringify({ ...paper, generated_at: previous.generated_at }, null, 2)}\n`;
+    if (!same) {
+      const bytes = Buffer.from(`${JSON.stringify(paper, null, 2)}\n`);
+      snapshotFigureInput(root, cycleId, { file: paperPath, bytes, sha256: sha256(bytes) });
+      writeFileAtomic(paperPath, bytes);
+    }
+  } else {
+    writeJson(paperPath, paper);
+  }
   return pdf;
 }
 
@@ -868,7 +882,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
       fs.writeFileSync(reusePaths.report_markdown_path, renderReportMarkdown(report), "utf8");
       fs.writeFileSync(reusePaths.report_html_path, renderReportHtml(report), "utf8");
       const paperPdf = publishPaper({
-        paper, previous: reviewGuide ? previous : null, paperPath: reusePaths.paper_path,
+        paper, previous, root, cycleId, paperPath: reusePaths.paper_path,
         markdownPath: reusePaths.paper_markdown_path, texPath: reusePaths.paper_tex_path,
       });
       return {
@@ -929,7 +943,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
   writeJson(reportJsonPath, report);
   fs.writeFileSync(reportMarkdownPath, renderReportMarkdown(report), "utf8");
   fs.writeFileSync(reportHtmlPath, renderReportHtml(report), "utf8");
-  const paperPdf = publishPaper({ paper, paperPath: paperJsonPath, markdownPath: paperMarkdownPath, texPath: paperTexPath });
+  const paperPdf = publishPaper({ paper, root, cycleId, paperPath: paperJsonPath, markdownPath: paperMarkdownPath, texPath: paperTexPath });
 
   return {
     built: true,
