@@ -556,6 +556,35 @@ test("high impact is read from a reference's citation record, not from its publi
   assert.equal(byCitations.normalized_references[1].high_impact_venue, false, "an uncited preprint cannot promote itself");
 });
 
+test("a preprint cited by its arXiv identifier is a verified reference", () => {
+  // MEASURED ON cycle-a-20260919, 2026-12-03: two November 2026
+  // preprints cited by their arXiv address stayed "unverified references
+  // remain" on every revision of the paper.
+  const options = { minimumReferences: 4, minimumVerified: 4, minimumHighImpact: 1 };
+  const quality = referenceQuality([
+    { title: "Preprint by address", type: "article", url: "https://arxiv.org/abs/2611.17658v2", high_impact: true },
+    { title: "Preprint by PDF address", type: "article", url: "https://arxiv.org/pdf/2611.29068v1.pdf" },
+    { title: "Preprint by identifier", type: "article", arxiv_id: "arXiv:2410.18647" },
+    { title: "Old-style identifier", type: "article", url: "https://arxiv.org/abs/cs/0501001" },
+  ], options);
+  assert.equal(quality.verified_article_reference_count, 4);
+  assert.deepEqual(quality.blockers, []);
+  assert.equal(quality.normalized_references[0].reference_verification_basis, "persistent_identifier");
+  assert.ok(quality.policy.accepted_identifiers.includes("arxiv_id"));
+
+  // An address at arXiv that names no paper, and an address elsewhere, are not
+  // identifiers; the blocker says what the reference lacks.
+  const lacking = referenceQuality([
+    { title: "Listing page", type: "article", url: "https://arxiv.org/list/cs.RO/recent" },
+    { title: "Lookalike host", type: "article", url: "https://arxiv.org.example.com/abs/2611.17658" },
+    { title: "Not an identifier", type: "article", arxiv_id: "see the project page" },
+  ], { minimumReferences: 3, minimumVerified: 3, minimumHighImpact: 1 });
+  assert.equal(lacking.verified_article_reference_count, 0);
+  const named = lacking.blockers.filter((blocker) => blocker.startsWith("unverified references remain"));
+  assert.equal(named.length, 1);
+  assert.match(named[0], /^unverified references remain \(each needs a doi, pmid, pmcid or arxiv_id field, or an arxiv\.org address\): Listing page; Lookalike host; Not an identifier$/);
+});
+
 // OWNER DECISION 2026-12-02: the paper gate needs an independent writing-guide
 // review of the rendered revision (document_reviews/guide_review.js). These
 // tests exercise other gate mechanics, so the revision they review carries a

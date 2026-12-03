@@ -62,11 +62,39 @@ function inferVenue(reference) {
   return host;
 }
 
+// The arXiv identifier of a reference: its arxiv_id, or the one in an
+// arxiv.org abstract or PDF address ("2611.17658v2", "cs/0501001").
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03: two preprints of
+// November 2026, cited as https://arxiv.org/abs/2611.17658v2 and
+// https://arxiv.org/abs/2611.29068v1, were reported as "unverified references
+// remain" on every revision, also after the independent review had read both
+// abstracts at arXiv. The identifiers this policy took were DOI, PMID and
+// PMCID, and every trusted host below is a biomedical publisher or index, so
+// a recent preprint was verified only when an index had already recorded its
+// DOI. The citation verifier that admits a paper to the cycle already takes
+// an arXiv identifier (agents/chronicle/citation_verifier.js).
+const ARXIV_IDENTIFIER = /^(\d{4}\.\d{4,5}|[a-z-]+(\.[A-Z]{2})?\/\d{7})(v\d+)?$/;
+
+function arxivIdentifier(reference) {
+  const stated = String(reference?.arxiv_id || "").trim().replace(/^arxiv:\s*/i, "");
+  if (ARXIV_IDENTIFIER.test(stated)) return stated;
+  try {
+    const address = new URL(String(reference?.url || "").trim());
+    if (!/^(www\.|export\.)?arxiv\.org$/.test(address.hostname.toLowerCase())) return null;
+    const inPath = (address.pathname.match(/^\/(?:abs|pdf)\/(.+?)(?:\.pdf)?\/?$/) || [])[1] || "";
+    return ARXIV_IDENTIFIER.test(inPath) ? inPath : null;
+  } catch {
+    return null;
+  }
+}
+
 function hasPersistentIdentifier(reference) {
   return Boolean(
     String(reference?.doi || "").trim() ||
       String(reference?.pmid || "").trim() ||
-      String(reference?.pmcid || "").trim(),
+      String(reference?.pmcid || "").trim() ||
+      arxivIdentifier(reference),
   );
 }
 
@@ -169,7 +197,7 @@ function referenceQuality(references, options = {}) {
     blockers.push(`reference list needs at least ${minimumReferences} article references`);
   }
   if (verifiedArticles.length < minimumVerified) {
-    blockers.push(`reference list needs at least ${minimumVerified} verified DOI/PMID/PMCID/trusted-source article references`);
+    blockers.push(`reference list needs at least ${minimumVerified} verified DOI/PMID/PMCID/arXiv/trusted-source article references`);
   }
   if (highImpactArticles.length < minimumHighImpact) {
     blockers.push(
@@ -180,7 +208,8 @@ function referenceQuality(references, options = {}) {
     .filter((item) => !item.reference_verified)
     .map((item) => item.title || item.url || "untitled reference");
   if (unverified.length > 0) {
-    blockers.push(`unverified references remain: ${unverified.slice(0, 3).join("; ")}`);
+    // The remedy is named: a title alone does not say what the reference lacks.
+    blockers.push(`unverified references remain (each needs a doi, pmid, pmcid or arxiv_id field, or an arxiv.org address): ${unverified.slice(0, 3).join("; ")}`);
   }
   return {
     normalized_references: normalized,
@@ -195,7 +224,7 @@ function referenceQuality(references, options = {}) {
       minimum_high_impact_references: minimumHighImpact,
       // Derived from this set's citation distribution, not a venue whitelist.
       impact_citation_floor: impactCitationFloor,
-      accepted_identifiers: ["doi", "pmid", "pmcid"],
+      accepted_identifiers: ["doi", "pmid", "pmcid", "arxiv_id"],
       trusted_source_hosts: Array.from(TRUSTED_REFERENCE_HOSTS).sort(),
     },
   };
