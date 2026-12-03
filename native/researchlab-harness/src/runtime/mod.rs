@@ -33,7 +33,8 @@ pub(crate) use codex_policy::codex_timeout_seconds;
 pub(crate) use engine::*;
 pub(crate) use lane_lifecycle::{
     abort_lane, create_lane_contract, create_prompt_seed_contract, lane_status,
-    launch_lane_background, make_demo_contract,
+    launch_lane_background, make_demo_contract, refresh_cycle_outputs_now,
+    wait_for_running_cycle_refresh,
 };
 pub(crate) use process::{process_is_alive, runtime_class_supports_background};
 pub(crate) use queue::{

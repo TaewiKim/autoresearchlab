@@ -263,6 +263,17 @@ fn wait_for_child_exit_after_kill(child: &mut Child, grace: Duration) -> bool {
 /// 1.65 GB available in its first minute -- the refresh of the lane before it --
 /// and stopped: "the measured blocker is available host memory". The memory was
 /// the harness's own, and it would have been back a minute later.
+/// Refresh the cycle's outputs from this process. Returns whether the refresh
+/// ran to completion; false also when another one holds the lock.
+pub(crate) fn refresh_cycle_outputs_now(paths: &AppPaths, cycle_id: &str) -> bool {
+    best_effort_refresh_cycle_outputs(paths, cycle_id)
+}
+
+/// Wait for a refresh that is running, for as long as one is allowed to run.
+pub(crate) fn wait_for_running_cycle_refresh(paths: &AppPaths, cycle_id: &str) -> Duration {
+    wait_for_cycle_refresh(paths, cycle_id, Duration::from_secs(MAX_LANE_REFRESH_TIMEOUT_SECONDS))
+}
+
 pub(crate) fn wait_for_cycle_refresh(paths: &AppPaths, cycle_id: &str, max_wait: Duration) -> Duration {
     let lock_path = paths.runtime_root.join("state").join(format!("{cycle_id}-refresh-cycle.lock"));
     let started = Instant::now();

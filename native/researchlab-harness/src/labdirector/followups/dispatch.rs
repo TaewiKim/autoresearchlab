@@ -58,6 +58,11 @@ pub fn dispatch_followup_lanes(
     max_new_lanes: usize,
 ) -> Result<Vec<Value>> {
     let objective = dispatch_cycle_objective(paths, cycle_id)?;
+    // The plan below is drawn from the paper review: it first reads the lanes
+    // that finished since. A failure here leaves the dispatch as it was.
+    if let Err(error) = read_finished_lanes_into_paper_review(paths, cycle_id) {
+        eprintln!("[researchlab-harness] the paper review could not be refreshed before dispatch: {error:#}");
+    }
     let plan_path = rewrite_task_graph(paths, cycle_id)?;
     let plan = read_json(&plan_path)?;
     let mut existing_signatures = existing_task_signatures(paths, cycle_id)?;
@@ -1928,6 +1933,83 @@ mod failed_literature_recovery_dispatch_tests {
         assert!(finished_since("author", "paper_full_draft", before_the_lanes));
         // A review that does not say when it read the lanes is acted on as before.
         assert!(!finished_since("gatekeeper", "paper_referee_novelty_review", None));
+    }
+
+    #[test]
+    fn the_paper_review_reads_a_finished_lane_before_the_dispatcher_acts_on_it() {
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(temp.path());
+        let cycle_id = "review-reads-finished-lanes";
+        fs::create_dir_all(state_root(&paths)).unwrap();
+        let review_path = state_root(&paths).join(format!("{cycle_id}-paper-review.json"));
+        let lane = |lane_id: &str, files: &[(&str, Value)]| {
+            let dir = lane_root(&paths, cycle_id, lane_id);
+            fs::create_dir_all(&dir).unwrap();
+            for (name, value) in files {
+                write_json(&dir.join(name), value).unwrap();
+            }
+        };
+        let finished = [("final-status.json", json!({"status": "completed"}))];
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let refreshes = std::cell::Cell::new(0);
+        let dispatch_reads = |refresh_reads_the_lane: Option<u64>| {
+            read_finished_lanes_into_paper_review_with(&paths, cycle_id, |_, _| {
+                refreshes.set(refreshes.get() + 1);
+                if let Some(read_at_ms) = refresh_reads_the_lane {
+                    write_json(&review_path, &json!({"lanes_read_at_ms": read_at_ms})).unwrap();
+                }
+                refresh_reads_the_lane.is_some()
+            })
+            .unwrap()
+        };
+
+        // No paper review yet: the cycle is not writing a paper.
+        lane("followup-gatekeeper-2408", &finished);
+        assert!(dispatch_reads(None).is_none());
+        // A review that read the lane is acted on as it stands.
+        write_json(&review_path, &json!({"lanes_read_at_ms": now_ms + 60_000})).unwrap();
+        assert!(dispatch_reads(None).is_none());
+        assert_eq!(refreshes.get(), 0);
+
+        // The review was written before the gatekeeper finished. An analyst
+        // that finished since is not the paper review's to read.
+        write_json(&review_path, &json!({"lanes_read_at_ms": now_ms - 60_000})).unwrap();
+        lane("followup-analyst-2323", &finished);
+        assert_eq!(
+            lane_unread_by_paper_review(&paths, cycle_id).unwrap().map(|(lane_id, _)| lane_id).as_deref(),
+            Some("followup-gatekeeper-2408"),
+        );
+        // Beside a running lane a refresh leaves the paper review alone, so
+        // none is started.
+        lane("followup-analyst-2324", &[("run-state.json", json!({"status": "running", "updated_at": now_iso()}))]);
+        assert!(dispatch_reads(None).is_none());
+        assert_eq!(refreshes.get(), 0);
+        lane("followup-analyst-2324", &finished);
+
+        // Nothing runs: the refresh is made, and the review has read the lane.
+        let record = dispatch_reads(Some(now_ms + 60_000)).expect("the review is refreshed");
+        assert_eq!(refreshes.get(), 1);
+        assert_eq!(record["unread_lane_id"], "followup-gatekeeper-2408");
+        assert_eq!(record["refresh_completed"], true);
+        assert_eq!(record["still_unread_lane_id"], Value::Null);
+        assert!(dispatch_reads(None).is_none());
+        assert_eq!(refreshes.get(), 1);
+
+        // A review that does not say when it read the lanes has read none. A
+        // refresh that cannot read the lane is asked twice, not for ever.
+        write_json(&review_path, &json!({"score": 53})).unwrap();
+        lane("followup-author-336", &finished);
+        let unread = dispatch_reads(None).expect("a refresh is asked for");
+        assert_eq!(unread["refresh_completed"], false);
+        assert!(unread["still_unread_lane_id"].is_string());
+        assert!(dispatch_reads(None).is_some());
+        assert!(dispatch_reads(None).is_none());
+        assert_eq!(refreshes.get(), 3);
+        let events = fs::read_to_string(events_root(&paths).join(format!("{cycle_id}-cycle-events.jsonl"))).unwrap();
+        assert_eq!(events.matches("paper_review_refreshed_before_dispatch").count(), 3);
     }
 
     #[test]

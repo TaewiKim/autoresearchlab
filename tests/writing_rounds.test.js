@@ -92,9 +92,10 @@ test("then its whole figure set, then the review of the new paper", () => {
   assert.deepEqual(second.actions[0].blocker_reasons, ["R18: no key"]);
   lane("followup-illustrator-210", { action: FULL_FIGURE_SET_ACTION, at: T0 + 91 * MIN, authored: fullSet, minutes: 40 });
   const third = pace(root, { available: true, round_anchor_ms: null, pending_blocker: "R14: no review yet" }, T0 + 140 * MIN);
-  assert.deepEqual(types(third), ["writing_guide_review", "figure_claim_verification", "author_requested_experiment"],
+  assert.deepEqual(types(third), ["writing_guide_review", "author_requested_experiment"],
     "the new paper answers what was said about the old one: it goes to review, not to another repair");
   assert.equal(third.review_requested, true);
+  assert.equal(third.summary.figure_checks_held, true, "the review may ask for the figures to be redrawn");
   assert.equal(writingStages({ root, cycleId: "cyc", now: T0 + 140 * MIN }).fresh_since_ms, T0 + 131 * MIN);
 });
 
@@ -156,14 +157,16 @@ test("each review's findings go to one author lane and one illustrator lane, the
   const review = T0 + 60 * MIN;
   const reviewed = { available: true, round_anchor_ms: review, pending_blocker: null };
   const first = pace(root, reviewed, review + MIN);
-  assert.deepEqual(types(first), ["paper_high_impact_followup", "figure_submission_discipline_followup", "figure_claim_verification", "author_requested_experiment"]);
+  assert.deepEqual(types(first), ["paper_high_impact_followup", "figure_submission_discipline_followup", "author_requested_experiment"],
+    "the figures the illustrator is about to redraw are not checked against their sources");
+  assert.equal(first.summary.figure_checks_held, true);
   const [author] = first.actions;
   assert.deepEqual(author.blocker_reasons, ["R3: abstract", "R5: codes", "the claim outruns its evidence"], "one lane gets every finding of the round");
   assert.equal(author.priority, "critical");
   assert.equal(first.review_requested, false, "the next review waits for both writers");
 
   lane("followup-author-323", { action: "paper_high_impact_followup", at: review + 2 * MIN, state: "open" });
-  assert.deepEqual(types(pace(root, reviewed, review + 5 * MIN)), ["figure_submission_discipline_followup", "figure_claim_verification", "author_requested_experiment"],
+  assert.deepEqual(types(pace(root, reviewed, review + 5 * MIN)), ["figure_submission_discipline_followup", "author_requested_experiment"],
     "the author's round is open: nothing more goes to the author");
 
   // Both answered and the render changed, so it waits for its own review.
@@ -171,12 +174,29 @@ test("each review's findings go to one author lane and one illustrator lane, the
   fs.rmSync(path.join(root, "lanes", "cyc", "followup-author-323"), { recursive: true });
   lane("followup-author-323", { action: "paper_high_impact_followup", at: review + 2 * MIN, authored: { status: "submitted", manuscript: { title: "t2" } } });
   const afterAuthor = pace(root, pending, review + 10 * MIN);
-  assert.deepEqual(types(afterAuthor), ["figure_submission_discipline_followup", "figure_claim_verification", "author_requested_experiment"]);
+  assert.deepEqual(types(afterAuthor), ["figure_submission_discipline_followup", "author_requested_experiment"]);
   assert.equal(afterAuthor.review_requested, false, "the illustrator has not answered yet");
+  lane("followup-illustrator-211", { action: "figure_submission_discipline_followup", at: review + 11 * MIN, state: "open" });
+  const drawing = pace(root, pending, review + 12 * MIN);
+  assert.deepEqual(types(drawing), ["author_requested_experiment"], "nor are the figures checked while the illustrator draws");
+  fs.rmSync(path.join(root, "lanes", "cyc", "followup-illustrator-211"), { recursive: true });
   lane("followup-illustrator-211", { action: "figure_submission_discipline_followup", at: review + 11 * MIN, authored: { status: "submitted", figures: [{ id: "f1", path: "/figs/f1b.png" }] } });
   const afterBoth = pace(root, pending, review + 20 * MIN);
-  assert.deepEqual(types(afterBoth), ["writing_guide_review", "figure_claim_verification", "author_requested_experiment"]);
+  assert.deepEqual(types(afterBoth), ["writing_guide_review", "author_requested_experiment"],
+    "the new render goes to its review first: the review may ask for the figures again");
   assert.equal(afterBoth.review_requested, true);
+
+  // The review is in and has nothing for the illustrator: the figures are the
+  // ones the paper keeps, and each is checked against its sources. The author
+  // still has findings; an author does not redraw.
+  const nextReview = review + 40 * MIN;
+  const textOnly = paceWritingActions({
+    root, cycleId: "cyc", paperPath: "/papers/p.json", now: nextReview + MIN,
+    actions: ACTIONS.filter((action) => action.preferred_role !== "illustrator"),
+    guideReview: { available: true, round_anchor_ms: nextReview, pending_blocker: null },
+  });
+  assert.deepEqual(types(textOnly), ["paper_high_impact_followup", "figure_claim_verification", "author_requested_experiment"]);
+  assert.equal(textOnly.summary.figure_checks_held, false);
 });
 
 test("an answer that changed nothing does not end the round, and neither does a report lane", () => {
@@ -207,7 +227,7 @@ test("a writer who cannot answer does not hold back the review of a render the o
   lane("followup-author-325", { action: "paper_high_impact_followup", at: review + 20 * MIN, state: "failed" });
   const given = pace(root, pending, review + 30 * MIN);
   assert.equal(given.summary.author_round.abandoned, true);
-  assert.deepEqual(types(given), ["writing_guide_review", "figure_claim_verification", "author_requested_experiment"],
+  assert.deepEqual(types(given), ["writing_guide_review", "author_requested_experiment"],
     "the changed render goes to its review, which opens a new round for both");
   assert.equal(given.review_requested, true);
   // With the render unchanged there is no review to move to: the findings stay with the author.

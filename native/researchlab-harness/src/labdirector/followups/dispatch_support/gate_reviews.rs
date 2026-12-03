@@ -47,6 +47,116 @@ pub(crate) fn lane_of_action_finished_since(
     Ok(false)
 }
 
+/// The lanes whose results the paper review reads: the writers and the reviewers.
+const PAPER_REVIEW_LANE_ROLES: [&str; 3] = ["author", "illustrator", "gatekeeper"];
+
+/// How often the dispatcher asks for a refresh on account of the same finished
+/// lane. A refresh that cannot read it is not asked a third time.
+const PAPER_REVIEW_REFRESH_ATTEMPTS: u8 = 2;
+
+static PAPER_REVIEW_REFRESHES: std::sync::Mutex<std::collections::BTreeMap<String, u8>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The newest writer or reviewer lane that finished after the paper review
+/// began reading the lanes, with its finish time. None when the review has read
+/// every such lane, or the cycle has no paper review yet. A review that does
+/// not say when it read the lanes has read none of them.
+pub(crate) fn lane_unread_by_paper_review(paths: &AppPaths, cycle_id: &str) -> Result<Option<(String, u64)>> {
+    let review_path = state_root(paths).join(format!("{cycle_id}-paper-review.json"));
+    if !review_path.exists() {
+        return Ok(None);
+    }
+    let Ok(review) = read_json(&review_path) else {
+        return Ok(None);
+    };
+    let read_at_ms = review.get("lanes_read_at_ms").and_then(Value::as_u64).unwrap_or(0);
+    let mut newest: Option<(String, u64)> = None;
+    for (lane_id, lane_dir) in lane_dirs_from_contract_index(paths, cycle_id)? {
+        if !PAPER_REVIEW_LANE_ROLES.iter().any(|role| lane_id.starts_with(&format!("followup-{role}-"))) {
+            continue;
+        }
+        let finished_ms = fs::metadata(lane_dir.join("final-status.json"))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_millis() as u64);
+        let Some(finished_ms) = finished_ms.filter(|finished| *finished >= read_at_ms) else {
+            continue;
+        };
+        if newest.as_ref().map_or(true, |(_, newest_ms)| finished_ms > *newest_ms) {
+            newest = Some((lane_id, finished_ms));
+        }
+    }
+    Ok(newest)
+}
+
+/// Before the dispatcher acts on the paper review, have the review read the
+/// lanes that finished after it was written.
+///
+/// The paper review is rebuilt by a cycle refresh, and only by one that finds
+/// no lane running. The refresh a lane starts on its way out finds the next
+/// lane already launched, rebuilds the gate review and leaves the paper review
+/// as it was; a lane that ends while that refresh runs starts none at all.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03: author 336 finished at
+/// 10:55, illustrator 217 at 11:03 and gatekeeper 2408, which verified Figure 3,
+/// at 11:05. Five refreshes ran to completion after them and the paper review
+/// still read 10:50 at 11:17, because a queued lane was running each time. At
+/// 11:08 the dispatcher read that review, found Figure 3 still listed as
+/// unverified and opened gatekeeper 2409 on the same image; the round's revised
+/// text was reviewed by nobody for 27 minutes.
+///
+/// Nothing runs while the dispatcher decides, so a refresh started here
+/// rebuilds the paper review. One already running is waited for first: it may
+/// be the one that reads the lane.
+pub(crate) fn read_finished_lanes_into_paper_review(paths: &AppPaths, cycle_id: &str) -> Result<Option<Value>> {
+    read_finished_lanes_into_paper_review_with(paths, cycle_id, crate::runtime::refresh_cycle_outputs_now)
+}
+
+pub(crate) fn read_finished_lanes_into_paper_review_with(
+    paths: &AppPaths,
+    cycle_id: &str,
+    refresh: impl FnOnce(&AppPaths, &str) -> bool,
+) -> Result<Option<Value>> {
+    if lane_unread_by_paper_review(paths, cycle_id)?.is_none() {
+        return Ok(None);
+    }
+    // Beside a running lane the refresh would leave the paper review alone.
+    if running_lane_count(paths, cycle_id)? > 0 {
+        return Ok(None);
+    }
+    let started = std::time::Instant::now();
+    crate::runtime::wait_for_running_cycle_refresh(paths, cycle_id);
+    let Some((lane_id, finished_ms)) = lane_unread_by_paper_review(paths, cycle_id)? else {
+        return Ok(None);
+    };
+    let attempt = format!("{}|{cycle_id}|{lane_id}|{finished_ms}", paths.runtime_root.display());
+    {
+        let mut attempts = PAPER_REVIEW_REFRESHES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let made = attempts.entry(attempt).or_insert(0);
+        if *made >= PAPER_REVIEW_REFRESH_ATTEMPTS {
+            return Ok(None);
+        }
+        *made += 1;
+    }
+    let refresh_completed = refresh(paths, cycle_id);
+    let still_unread = lane_unread_by_paper_review(paths, cycle_id)?.map(|(lane_id, _)| lane_id);
+    let record = json!({
+        "cycle_id": cycle_id,
+        "unread_lane_id": lane_id,
+        "refresh_completed": refresh_completed,
+        "still_unread_lane_id": still_unread,
+        "waited_seconds": started.elapsed().as_secs(),
+        "reason": "the paper review was written before this lane finished; the dispatcher reads the review after a refresh has read the lane",
+    });
+    append_event(
+        &events_root(paths).join(format!("{cycle_id}-cycle-events.jsonl")),
+        "paper_review_refreshed_before_dispatch",
+        record.clone(),
+    )?;
+    Ok(Some(record))
+}
+
 pub(crate) fn open_independent_gate_review_for_rubric(
     paths: &AppPaths,
     cycle_id: &str,

@@ -36,6 +36,9 @@ const FULL_FIGURE_SET_ACTION = "paper_figure_full_set";
 const { REFEREE_ACTIONS } = require("./referee_review");
 // Every independent review of the rendered paper.
 const REVIEW_ACTIONS = new Set(["writing_guide_review", ...REFEREE_ACTIONS]);
+// The gatekeeper's check of one drawn figure against its source tables
+// (figure_evidence.js). Its verdict holds for that image only.
+const FIGURE_CHECK_ACTION = "figure_claim_verification";
 // Bump to have every cycle write its paper again under a changed stage contract.
 const FULL_DRAFT_VERSION = 1;
 const STAGE_ATTEMPTS = 3;
@@ -300,6 +303,18 @@ function mergedRoundAction(due) {
 function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, stages = null, now = Date.now() }) {
   const state = stages || writingStages({ root, cycleId, now });
   const isReview = (action) => REVIEW_ACTIONS.has(action?.type);
+  // A figure is checked against its sources once nobody is about to redraw it:
+  // the render has its reviews, and their findings for the illustrator, if
+  // any, have been answered.
+  //
+  // MEASURED ON cycle-a-20260919, 2026-12-03: gatekeepers 2404 and
+  // 2406 verified two figures at 10:37 and 10:44 while the render's reviews
+  // were coming in; the reviews asked for the figures to be redrawn (R8) and
+  // illustrator 217 replaced them at 11:03. Gatekeeper 2408, ordered at 10:49
+  // beside that illustrator round, started at 11:03:37 on the image replaced
+  // one second earlier. Four checks, about twelve minutes, of images that were
+  // no longer in the paper.
+  const withoutFigureChecks = (list) => list.filter((action) => action?.type !== FIGURE_CHECK_ACTION);
   const isWriter = (action) => isWriterAction(action, "author") || isWriterAction(action, "illustrator");
   const reviewActions = actions.filter(isReview);
   const summary = {
@@ -333,12 +348,13 @@ function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, st
   // same render an hour later.
   if (guideReview.in_progress) {
     return {
-      actions: reviewActions.concat(others), review_requested: reviewActions.length > 0,
-      summary: { ...summary, round: "reviews_in_progress" },
+      actions: reviewActions.concat(withoutFigureChecks(others)), review_requested: reviewActions.length > 0,
+      summary: { ...summary, round: "reviews_in_progress", figure_checks_held: true },
     };
   }
   const out = [];
   let waiting = false;
+  let redrawing = false;
   for (const role of ["author", "illustrator"]) {
     const due = actions.filter((action) => isWriterAction(action, role));
     // The new paper is itself the answer to everything said about the old one.
@@ -348,6 +364,7 @@ function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, st
     summary[`${role}_round`] = { due: due.length, ...round };
     if (round.open) {
       waiting = true;
+      redrawing ||= role === "illustrator";
       continue;
     }
     // Answered and the render changed: the answer waits for its review. Answered
@@ -361,10 +378,17 @@ function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, st
     if (round.abandoned && pending) continue;
     out.push(mergedRoundAction(due));
     waiting = true;
+    redrawing ||= role === "illustrator";
   }
   // The next review reads the render both writers have finished with.
   const reviewRequested = !waiting && reviewActions.length > 0;
-  return { actions: out.concat(reviewRequested ? reviewActions : []).concat(others), review_requested: reviewRequested, summary };
+  // A render that waits for its review may come back with figures to redraw.
+  summary.figure_checks_held = redrawing || pending;
+  return {
+    actions: out.concat(reviewRequested ? reviewActions : []).concat(summary.figure_checks_held ? withoutFigureChecks(others) : others),
+    review_requested: reviewRequested,
+    summary,
+  };
 }
 
 module.exports = {
