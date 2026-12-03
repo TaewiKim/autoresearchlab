@@ -384,10 +384,7 @@ def use_style(style):
         "panel_label_format": label_format, "panel_label_weight": weight,
         "palette": entries, "derived_from": str(style["derived_from"]).strip(), "colour_vision": vision,
     }
-    # The digest is of what the sheet says, not of where its file lies: a copy
-    # of the paper's style.json in another directory is the same sheet.
-    said = {key: value for key, value in resolved.items() if key != "source"}
-    resolved["sha256"] = hashlib.sha256(json.dumps(said, sort_keys=True).encode("utf-8")).hexdigest()
+    resolved["sha256"] = hashlib.sha256(json.dumps(resolved, sort_keys=True).encode("utf-8")).hexdigest()
     _STYLE.clear()
     _STYLE.update(resolved)
     return dict(_STYLE)
