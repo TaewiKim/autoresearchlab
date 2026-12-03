@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::model::LaneContract;
 use crate::runtime::owner_directives::owner_directive_clause;
+use crate::runtime::codex_policy::{FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION};
 use crate::runtime::prompt_budget::{apply_prompt_context_budget, budget_note};
 
 pub(crate) fn truncate_chars(value: &str, max_chars: usize) -> String {
@@ -261,6 +262,88 @@ fn fit_prompt_to_byte_limit(
         prompt = truncate_utf8_bytes(&prompt, max_prompt_bytes);
     }
     (prompt, role_text, task, note)
+}
+
+/// The whole-paper stage tasks (src/reporting/document_reviews/writing_rounds.js).
+/// `{lane_dir}` and `{cycle_id}` are filled in for the lane.
+pub(crate) const AUTHOR_FULL_DRAFT_CLAUSE: &str = "\n\nWRITE THE WHOLE PAPER (THIS LANE'S TASK; OWNER DECISION 2026-12-03). You are not repairing a manuscript. You are writing this cycle's paper from its evidence, from the first sentence to the last reference, and what you submit REPLACES the manuscript: a field you leave out is left out of the paper. Return the complete manuscript (title, abstract, every section, references, the figure plan) and every declaration the Output Contract requires. You have 90 minutes of wall clock for this lane; use them on the paper. The published paper (document_review_context.paper.paper_path) is material you may read, not a base to edit, and planner_metadata.blocker_reasons lists what reviewers found in it so the new paper does not repeat it.\n\nWork in this order.\n1. Read your part of the writing guide in full.\n2. Read the evidence catalog's catalog_md in full (planner_metadata.evidence_catalog), then open the result tables of the strong runs you will use. Build the claim-evidence ledger from the whole catalog (rules 5a and 5b): the central claim, and for each supporting claim the strong verified runs that measure it, set its scope, or exclude its nearest rival explanation. A paper that reports one contrast while the catalog holds other strong, agreeing runs that bear on the same claim - another architecture, coverage level or support distance, a control that excludes a rival explanation - has left its evidence out.\n3. Decide the venue (Stage 0) and read its length limit. Write the full paper that venue prints: the problem with a worked instance, the related work positioned against the admitted references, methods a reader could re-run, each result with its number, denominator and interval, the alternative explanations and the runs that exclude them, and the discussion. Length comes from evidence and argument, never from filler; a manuscript far under the venue's limit while strong verified runs go unreported is unfinished.\n4. Plan the figures in manuscript.figures: one entry for every figure the argument needs, each with the id the text cites, its caption, and in source_artifact the result table or tables it is drawn from and the quantities it plots. The illustrator draws exactly this plan in the next lane and reads nothing else from you, so a figure you do not plan is not drawn.\n5. Write your reply JSON to draft.json in your lane directory ({lane_dir}) and render it: `node scripts/preview_paper.js --cycle {cycle_id} --draft {lane_dir}/draft.json --action paper_full_draft`. It prints the PDF path, the page count and the words per section. OPEN the PDF and read every page as the reviewer will (guide R14): a section that reads thin, a number without its denominator, a placeholder, a path, a term used before it is defined, a heading the template added. Fix draft.json and render again until the pages are the paper you mean. The figures in this preview are the previous set until the illustrator's lane has run; judge the text and where each figure is cited.\n6. Return the final JSON - the content of draft.json - with status \"submitted\". An experiment you would want is a request in additional_experiments_requested beside the complete paper written at the strength in hand (rule 1c), never a reason to return less than the paper. Return \"blocked\" only when the catalog holds no strong verified run for any claim, and say so.";
+pub(crate) const ILLUSTRATOR_FULL_FIGURE_SET_CLAUSE: &str = "\n\nDRAW THE WHOLE FIGURE SET (THIS LANE'S TASK; OWNER DECISION 2026-12-03). The manuscript has just been written again in full by {draft_lane}. That lane's reply is {draft_result}: under extracted_json it holds manuscript.figures, the figure plan (id, caption, source tables, quantities), and manuscript.sections, the text that cites each figure. Open it first. Draw EVERY figure in that plan under the id the plan gives it. What you return replaces the published figure set: figures is the whole set, with inventory_complete true. You have 60 minutes of wall clock for this lane.\n\n1. Read your part of the writing guide in full, then the manuscript text, so each figure carries the claim the text makes where it cites it.\n2. Draw each figure with its own generator script inside your lane directory ({lane_dir}), from the result tables the plan names (and the evidence catalog's tables where the plan is silent). Draw the text inside the image at the size it will print in the venue's column. Do not use, call or edit the harness's figure deck.\n3. OPEN every image you produce and check it against the guide's figure rules before it goes in the reply: scaled, labelled axes; a key for every mark; the claim's quantities plotted; nothing on the image that the guide forbids.\n4. Render the paper with your figures: write your reply JSON to draft.json in your lane directory and run `node scripts/preview_paper.js --cycle {cycle_id} --draft {lane_dir}/draft.json --role illustrator --action paper_figure_full_set`. Open the PDF and look at each figure in place, at printed size. Redraw whatever cannot be read there, and render again.\n5. Return the final JSON with status \"submitted\". A planned figure whose data no verified run holds is a gap in coverage_check, not a reason to return no figures.";
+
+/// The stage a paper-review action carries. The dispatcher stores the review's
+/// own action one level down, under the queued action it was ranked as
+/// (planner_metadata.review_action.review_action); a plan written directly has
+/// it one level up.
+fn writing_stage_field<'a>(role_plan: Option<&'a Value>, field: &str) -> Option<&'a str> {
+    let queued = role_plan?.get("planner_metadata")?.get("review_action")?;
+    [queued.get("review_action"), Some(queued)]
+        .into_iter()
+        .flatten()
+        .find_map(|action| action.get("writing_stage")?.get(field)?.as_str())
+}
+
+fn writing_stage_clause(contract: &LaneContract, role_plan: Option<&Value>, action_type: &str) -> String {
+    let template = match (contract.role.as_str(), action_type) {
+        ("author", FULL_DRAFT_ACTION) => AUTHOR_FULL_DRAFT_CLAUSE,
+        ("illustrator", FULL_FIGURE_SET_ACTION) => ILLUSTRATOR_FULL_FIGURE_SET_CLAUSE,
+        _ => return String::new(),
+    };
+    let lane_path = contract.task_file.parent();
+    let lane_dir = lane_path.map(|dir| dir.display().to_string()).unwrap_or_default();
+    // The author's lane is a sibling of this one.
+    let draft_lane = writing_stage_field(role_plan, "draft_lane");
+    let draft_result = match (draft_lane, lane_path.and_then(Path::parent)) {
+        (Some(lane), Some(lanes)) => lanes.join(lane).join("result.json").display().to_string(),
+        _ => "the result.json of the newest paper_full_draft author lane of this cycle".to_string(),
+    };
+    template
+        .replace("{lane_dir}", &lane_dir)
+        .replace("{cycle_id}", &contract.cycle_id)
+        .replace("{draft_lane}", draft_lane.unwrap_or("the full-draft author lane"))
+        .replace("{draft_result}", &draft_result)
+}
+
+/// What a writer's prompt does not need.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03 (followup-author-321): the
+/// prompt was 179,736 characters. 49 KB of it was the paper review, of which 43 KB
+/// repeated the same blockers three more times (recommended_followup_actions and
+/// the author, figure and integration subgates beside `blockers` and `comments`),
+/// and 22 KB was the cycle's memory of how the research was run, which the
+/// writing guide forbids the paper to mention (R10). The role plan on disk is
+/// untouched.
+fn writer_context_diet(mut plan: Value, role: &str, action_type: &str) -> Value {
+    if !matches!(role, "author" | "illustrator") {
+        return plan;
+    }
+    let whole_paper = matches!(action_type, FULL_DRAFT_ACTION | FULL_FIGURE_SET_ACTION);
+    let trim_review = |context: &mut Value| {
+        let Some(paper) = context.get_mut("paper").and_then(Value::as_object_mut) else {
+            return;
+        };
+        for key in ["recommended_followup_actions", "author_gate", "figure_gate", "paper_integration_gate"] {
+            paper.remove(key);
+        }
+        // Comments on the paper being replaced are not comments on the new one;
+        // what reviewers found travels in blocker_reasons.
+        if whole_paper {
+            for key in ["comments", "analysis_requests", "reference_requests", "figure_production_requests"] {
+                paper.remove(key);
+            }
+        }
+    };
+    if let Some(obj) = plan.as_object_mut() {
+        obj.remove("cycle_memory_context");
+        if let Some(context) = obj.get_mut("document_review_context") {
+            trim_review(context);
+        }
+        if let Some(metadata) = obj.get_mut("planner_metadata").and_then(Value::as_object_mut) {
+            metadata.remove("cycle_memory_context");
+            if let Some(context) = metadata.get_mut("document_review_context") {
+                trim_review(context);
+            }
+        }
+    }
+    plan
 }
 
 fn compact_role_plan_for_prompt(role_plan: &Value) -> Value {
@@ -785,7 +868,14 @@ pub(crate) fn build_codex_prompt(
 ) -> Result<String> {
     let max_prompt_bytes: usize = codex_max_prompt_bytes();
     let max_task_chars: usize = 24_000;
-    let compacted_role_plan = role_plan.map(compact_role_plan_for_prompt);
+    let stage_action_type = role_plan
+        .and_then(|plan| plan.get("action_type"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let compacted_role_plan = role_plan
+        .map(compact_role_plan_for_prompt)
+        .map(|plan| writer_context_diet(plan, &contract.role, &stage_action_type));
     let raw_task_text = fs::read_to_string(&contract.task_file).unwrap_or_default();
     let mut task_text = truncate_chars(&raw_task_text, max_task_chars);
     let action_type = compacted_role_plan
@@ -812,9 +902,14 @@ pub(crate) fn build_codex_prompt(
         || (action_type == "figure_submission_discipline_followup" && target_rubric == "figure_evidence");
     // MEASURED ON cycle-a-20260919, 2026-12-02: Illustrator 94's
     // partial submission reached the builder in a successfully completed lane.
-    let document_submission_clause = match contract.role.as_str() {
-        "author" => "\n\nSet the top-level JSON status to \"submitted\" for changes ready to enter document review, including a finished repair to one part of the paper. Use \"draft\" for provisional work. Draft text stays in the lane, and experiment requests reach the LabDirector with either status. For a focused repair, start from document_review_context.paper.paper_path and use the revision fields in the Output Contract. In numbers_manifest, record each reported quantity in its own entry with its source artifact and assertion.",
-        "illustrator" => "\n\nSet the top-level JSON status to \"submitted\" when the figures you return are finished, even if other figures in the paper still need work: each returned figure replaces the published figure with the same id and the rest of the inventory stays, so keep a figure's published id (the ids in the current paper's figures, document_review_context.paper.paper_path) to replace it, use a new id only for a new figure, and list figures to drop in remove_figure_ids. Set inventory_complete to true only when figures is the whole intended set, which then replaces the published one. Use \"draft\" only for an image you have not opened and checked. Write generators, images and scratch files inside your lane directory: the harness's own source (src/, native/, tests/, drivers/, scripts/) is not yours to edit, and an edit to it is restored when the lane ends.",
+    let document_submission_clause = match (contract.role.as_str(), action_type) {
+        // The whole-paper stages are not repairs: the repair wording (start from
+        // the published paper; the rest of the inventory stays) would contradict
+        // the stage's task.
+        ("author", FULL_DRAFT_ACTION) => "\n\nSet the top-level JSON status to \"submitted\" when the paper is complete; this lane returns the whole manuscript, not revision fields against the published one. In numbers_manifest, record each reported quantity in its own entry with its source artifact and assertion. Write draft.json, the preview and scratch files inside your lane directory: the harness's own source (src/, native/, tests/, drivers/, scripts/) is not yours to edit, and an edit to it is restored when the lane ends.",
+        ("illustrator", FULL_FIGURE_SET_ACTION) => "\n\nSet the top-level JSON status to \"submitted\" and inventory_complete to true when the set is finished: figures is the whole set and replaces the published one. Use \"draft\" only for an image you have not opened and checked. Write generators, images and scratch files inside your lane directory: the harness's own source (src/, native/, tests/, drivers/, scripts/) is not yours to edit, and an edit to it is restored when the lane ends.",
+        ("author", _) => "\n\nSet the top-level JSON status to \"submitted\" for changes ready to enter document review, including a finished repair to one part of the paper. Use \"draft\" for provisional work. Draft text stays in the lane, and experiment requests reach the LabDirector with either status. For a focused repair, start from document_review_context.paper.paper_path and use the revision fields in the Output Contract. In numbers_manifest, record each reported quantity in its own entry with its source artifact and assertion.",
+        ("illustrator", _) => "\n\nSet the top-level JSON status to \"submitted\" when the figures you return are finished, even if other figures in the paper still need work: each returned figure replaces the published figure with the same id and the rest of the inventory stays, so keep a figure's published id (the ids in the current paper's figures, document_review_context.paper.paper_path) to replace it, use a new id only for a new figure, and list figures to drop in remove_figure_ids. Set inventory_complete to true only when figures is the whole intended set, which then replaces the published one. Use \"draft\" only for an image you have not opened and checked. Write generators, images and scratch files inside your lane directory: the harness's own source (src/, native/, tests/, drivers/, scripts/) is not yours to edit, and an edit to it is restored when the lane ends.",
         _ => "",
     };
     let figure_work_clause =
@@ -824,6 +919,10 @@ pub(crate) fn build_codex_prompt(
             )
         } else if contract.role == "gatekeeper" && target_rubric == "writing_guide" {
             GATEKEEPER_WRITING_GUIDE_CLAUSE.to_string()
+        } else if !writing_stage_clause(contract, role_plan, action_type).is_empty() {
+            // The plan as written, not as compacted for the prompt: the stage
+            // names a lane and must not be lost to a size budget.
+            writing_stage_clause(contract, role_plan, action_type)
         } else if contract.role == "illustrator" && scoped_figure_repair {
             "\n\nThis is an individual repair. Return only the revised figure in figures, using the exact figure_id from planner_metadata.figure_repair_request as its id, or the assigned ID in the task for an older plan. The paper keeps the other figures in its current inventory.".to_string()
         } else if contract.role == "illustrator" {
@@ -1340,6 +1439,77 @@ fn drop_duplicated_planner_metadata(mut role_plan: Value) -> Value {
 mod prompt_dedupe_tests {
     use super::*;
     use serde_json::json;
+
+    // OWNER DECISION 2026-12-03: the paper is written whole before it is repaired.
+    #[test]
+    fn the_whole_paper_stages_get_their_task_their_time_and_a_lighter_prompt() {
+        let temp = tempfile::tempdir().unwrap();
+        let lane = temp.path().join("lanes/cyc/followup-author-322");
+        std::fs::create_dir_all(&lane).unwrap();
+        let task_file = lane.join("task.md");
+        std::fs::write(&task_file, "write the paper").unwrap();
+        let contract_for = |role: &str| -> LaneContract {
+            serde_json::from_value(json!({
+                "cycle_id": "cyc", "lane_id": format!("followup-{role}-322"), "role": role,
+                "runtime_class": "codex-agent", "mode": "read-write-scoped",
+                "cwd": temp.path(), "task_file": task_file,
+                "output_artifact": null, "fallback_strategy": null,
+            }))
+            .unwrap()
+        };
+        let review = json!({"paper": {
+            "paper_path": "papers/p.json", "blockers": ["b"], "comments": ["c"],
+            "recommended_followup_actions": ["dup"], "author_gate": {"x": 1}, "figure_gate": {"x": 1},
+            "paper_integration_gate": {"x": 1},
+        }});
+        let plan = |action: &str| json!({
+            "action_type": action,
+            "cycle_memory_context": {"memory_excerpt": "HOW THE RESEARCH WAS RUN"},
+            "document_review_context": review,
+            "planner_metadata": {
+                "blocker_reasons": ["R3: the abstract opens with notation"],
+                "evidence_catalog": {"catalog_md": "state/cyc-evidence-catalog.md"},
+                "document_review_context": review,
+                // As the dispatcher writes it: the review's action under the queued one.
+                "review_action": {"type": action, "review_action": {"type": action,
+                    "writing_stage": {"draft_key": "k", "draft_lane": "followup-author-322"}}},
+            },
+        });
+        let draft = build_codex_prompt(&contract_for("author"), Some(&plan(FULL_DRAFT_ACTION))).unwrap();
+        assert!(draft.contains("WRITE THE WHOLE PAPER"));
+        assert!(draft.contains("what you submit REPLACES the manuscript"));
+        let lane_text = lane.display().to_string();
+        assert!(draft.contains(&format!("node scripts/preview_paper.js --cycle cyc --draft {lane_text}/draft.json --action paper_full_draft")));
+        assert!(!draft.contains("{lane_dir}") && !draft.contains("{cycle_id}"));
+        assert!(draft.contains("this lane returns the whole manuscript") && !draft.contains("For a focused repair"));
+        for gone in ["HOW THE RESEARCH WAS RUN", "\"author_gate\"", "\"recommended_followup_actions\"", "\"comments\""] {
+            assert!(!draft.contains(gone), "{gone} is still in a full-draft prompt");
+        }
+        assert!(draft.contains("papers/p.json") && draft.contains("R3: the abstract opens with notation"));
+
+        let figures = build_codex_prompt(&contract_for("illustrator"), Some(&plan(FULL_FIGURE_SET_ACTION))).unwrap();
+        assert!(figures.contains("DRAW THE WHOLE FIGURE SET"));
+        assert!(figures.contains("--role illustrator --action paper_figure_full_set"));
+        let draft_result = lane.parent().unwrap().join("followup-author-322").join("result.json").display().to_string();
+        assert!(figures.contains(&format!("written again in full by followup-author-322. That lane's reply is {draft_result}")));
+        assert!(!figures.contains("{draft_lane}") && !figures.contains("{draft_result}"));
+        assert!(!figures.contains("the paper keeps the rest of its inventory"), "a full set is not a merge");
+        assert!(!figures.contains("the rest of the inventory stays"), "a full set is not a merge");
+
+        // A repair keeps the review's comments and loses only the repeats.
+        let repair = build_codex_prompt(&contract_for("author"), Some(&plan("paper_high_impact_followup"))).unwrap();
+        assert!(!repair.contains("WRITE THE WHOLE PAPER"));
+        assert!(repair.contains("For a focused repair"));
+        assert!(repair.contains("\"comments\"") && !repair.contains("\"author_gate\""));
+        assert!(!repair.contains("HOW THE RESEARCH WAS RUN"));
+        // Other roles keep their context.
+        let director = build_codex_prompt(&contract_for("lab-director"), Some(&plan("lab_director_requery_followup"))).unwrap();
+        assert!(director.contains("HOW THE RESEARCH WAS RUN"));
+
+        use crate::runtime::codex_timeout_seconds;
+        assert_eq!(codex_timeout_seconds(&contract_for("author"), Some(&plan(FULL_DRAFT_ACTION))), 5_400);
+        assert_eq!(codex_timeout_seconds(&contract_for("illustrator"), Some(&plan(FULL_FIGURE_SET_ACTION))), 3_600);
+    }
 
     // OWNER DECISION 2026-12-01: the writing guide v15, split by role.
     #[test]

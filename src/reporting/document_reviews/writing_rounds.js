@@ -1,0 +1,354 @@
+"use strict";
+
+// Who writes next: the stages of the paper and the rounds of its review.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-01 to 12-03: 321 author lanes
+// ran (76, 190 and 65 a day), and every one was a repair of one to twenty-four
+// review findings, two to six minutes long, under a 180,000-character prompt.
+// No lane was ever asked to write the paper. The manuscript began as a 462-word
+// template fill and was patched to 700 words and three pages while the cycle's
+// evidence catalog held 291 verified runs. The same findings went to lane after
+// lane -- the abstract's opening to thirteen lanes in a row (292 to 306) -- as
+// each refresh re-issued the review's actions while the render waited for its
+// next review; only the newest result was read, so the rest was discarded.
+//
+// OWNER DECISION 2026-12-03: add a whole-paper writing stage.
+//
+// 1. Full draft. One author lane writes the complete manuscript from the whole
+//    evidence catalog, with the time to do it, and reads its own render.
+// 2. Full figure set. One illustrator lane draws every figure that draft plans.
+// 3. Review rounds. One writing-guide review per render; each review's findings
+//    go to one author lane and one illustrator lane; the next review is asked
+//    for when both have answered. Nothing is re-issued while a round is open.
+//
+// A stage or a round that keeps failing is given up after its attempts, so the
+// loop always moves: the gate then holds on what the review says, as before.
+
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+
+const FULL_DRAFT_ACTION = "paper_full_draft";
+const FULL_FIGURE_SET_ACTION = "paper_figure_full_set";
+const REVIEW_ACTION = "writing_guide_review";
+// Bump to have every cycle write its paper again under a changed stage contract.
+const FULL_DRAFT_VERSION = 1;
+const STAGE_ATTEMPTS = 3;
+// A lane with no final status that has written nothing for this long is not
+// running. The longest writing lane is 90 minutes and logs throughout.
+const OPEN_LANE_QUIET_MS = 2 * 60 * 60 * 1000;
+// After a day of silence a lane without a final status will not write one.
+const DEAD_LANE_QUIET_MS = 24 * 60 * 60 * 1000;
+// Bump when a lane's indexed facts are read differently, so the index is rebuilt.
+const INDEX_VERSION = 2;
+const UNPUBLISHED = new Set(["draft", "partial", "incomplete", "blocked", "declined_pending_experiment"]);
+const MAX_KNOWN_FINDINGS = 40;
+
+function asArray(value) {
+  return Array.isArray(value) ? value : value == null ? [] : [value];
+}
+
+function readJsonIfExists(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function mtimeMs(filePath) {
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+function cachePath(root, cycleId) {
+  return path.join(root, "state", `${cycleId}-writer-lanes.json`);
+}
+
+function laneOfRole(name, role) {
+  return name === role || name.startsWith(`${role}-`) || name.startsWith(`followup-${role}-`);
+}
+
+// One writer lane's facts. A finished lane's facts do not change, so they are
+// read once (a role plan is 260 KB and there are hundreds of lanes).
+function readLane(dir, name, now) {
+  const launched = mtimeMs(path.join(dir, "lane-contract.json")) ?? mtimeMs(path.join(dir, "role-plan.json"));
+  if (launched == null) return null;
+  const status = readJsonIfExists(path.join(dir, "final-status.json"));
+  let state;
+  let quietMs = 0;
+  if (status) {
+    state = status.status === "completed" ? "completed" : "failed";
+  } else {
+    const last = Math.max(launched, mtimeMs(path.join(dir, "stdout.log")) || 0, mtimeMs(path.join(dir, "run-state.json")) || 0);
+    quietMs = now - last;
+    state = quietMs <= OPEN_LANE_QUIET_MS ? "open" : "failed";
+  }
+  // The dispatcher writes the lane contract first and the role plan seconds
+  // later (07:09:33 and 07:09:41 for followup-author-325): until then the lane
+  // is open and what it was opened for is not known.
+  const planned = readJsonIfExists(path.join(dir, "role-plan.json"));
+  const plan = planned || {};
+  // The dispatcher stores the review's own action one level down, under the
+  // queued action it was ranked as (labdirector/plan/task_graph.rs).
+  const queued = plan.planner_metadata?.review_action;
+  const stage = queued?.review_action?.writing_stage || queued?.writing_stage || null;
+  const authored = state === "completed" ? readJsonIfExists(path.join(dir, "result.json"))?.extracted_json : null;
+  const published = Boolean(authored) && typeof authored === "object" && !UNPUBLISHED.has(authored.status);
+  return {
+    lane_id: name,
+    // The report has its own author lanes; rounds count the paper's.
+    brief: plan.source_brief_id || queued?.brief_id || null,
+    action_type: plan.action_type || plan.requested_action_type || null,
+    draft_key: stage?.draft_key || null,
+    launched_ms: launched,
+    finished_ms: state === "completed" ? mtimeMs(path.join(dir, "result.json")) : null,
+    state,
+    unplanned: !planned,
+    // Only a lane with a final status is settled; one that merely went quiet
+    // may still finish, until it has been silent for a day.
+    final: Boolean(status) || quietMs > DEAD_LANE_QUIET_MS,
+    published,
+    has_sections: asArray(authored?.manuscript?.sections).length > 0,
+    figure_count: asArray(authored?.figures).filter((figure) => figure?.path).length,
+  };
+}
+
+function writerLanes({ root, cycleId, now = Date.now() }) {
+  const lanesDir = path.join(root, "lanes", cycleId);
+  let names = [];
+  try {
+    names = fs.readdirSync(lanesDir);
+  } catch {
+    return { author: [], illustrator: [] };
+  }
+  const file = cachePath(root, cycleId);
+  const index = readJsonIfExists(file);
+  const cached = index?.version === INDEX_VERSION ? index.lanes || {} : {};
+  const next = {};
+  const out = { author: [], illustrator: [] };
+  let changed = false;
+  for (const name of names) {
+    const role = laneOfRole(name, "author") ? "author" : laneOfRole(name, "illustrator") ? "illustrator" : null;
+    if (!role) continue;
+    let lane = cached[name];
+    if (!lane || !lane.final) {
+      lane = readLane(path.join(lanesDir, name), name, now);
+      if (!lane) continue;
+      changed = true;
+    }
+    next[name] = lane;
+    out[role].push(lane);
+  }
+  if (changed || Object.keys(next).length !== Object.keys(cached).length) {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ cycle_id: cycleId, version: INDEX_VERSION, lanes: next }));
+    } catch {
+      // The cache is an optimisation; the lanes are the record.
+    }
+  }
+  for (const role of Object.keys(out)) out[role].sort((a, b) => a.launched_ms - b.launched_ms);
+  return out;
+}
+
+// The paper is written once per lead: a new lead is a new paper.
+function fullDraftKey({ root, cycleId }) {
+  const lead = readJsonIfExists(path.join(root, "state", `${cycleId}-lab-director-hypothesis.json`)) || {};
+  const identity = String(lead.hypothesis_id || lead.selected_hypothesis?.hypothesis_id || lead.statement
+    || lead.selected_hypothesis?.statement || "");
+  return crypto.createHash("sha256").update(`${FULL_DRAFT_VERSION}\n${identity}`).digest("hex").slice(0, 16);
+}
+
+// Where one stage stands: done by a published lane, open, due, or given up.
+function stageStatus(lanes, actionType, key, accepts) {
+  const mine = lanes.filter((lane) => lane.action_type === actionType && lane.draft_key === key);
+  const done = mine.filter((lane) => lane.state === "completed" && lane.published && accepts(lane)).pop() || null;
+  // A lane of this role just opened, its plan not yet written, may be this stage's.
+  const open = mine.some((lane) => lane.state === "open")
+    || lanes.some((lane) => lane.state === "open" && lane.unplanned);
+  const attempts = mine.length;
+  return {
+    done,
+    open,
+    attempts,
+    abandoned: !done && !open && attempts >= STAGE_ATTEMPTS,
+    settled: Boolean(done) || (!open && attempts >= STAGE_ATTEMPTS),
+  };
+}
+
+function writingStages({ root, cycleId, now = Date.now() }) {
+  const lanes = writerLanes({ root, cycleId, now });
+  const key = fullDraftKey({ root, cycleId });
+  const draft = stageStatus(lanes.author, FULL_DRAFT_ACTION, key, (lane) => lane.has_sections);
+  const figures = stageStatus(lanes.illustrator, FULL_FIGURE_SET_ACTION, key, (lane) => lane.figure_count > 0);
+  const stage = !draft.settled ? "full_draft" : draft.done && !figures.settled ? "full_figure_set" : "review_rounds";
+  return {
+    key,
+    stage,
+    draft,
+    figures,
+    lanes,
+    // A reviewer launched before the paper was rewritten read another paper:
+    // its findings are neither carried to the writers nor handed to the next
+    // reviewer to check.
+    fresh_since_ms: draft.done
+      ? Math.max(draft.done.finished_ms || draft.done.launched_ms, figures.done?.finished_ms || 0)
+      : null,
+  };
+}
+
+const isWriterAction = (action, role) => action?.preferred_role === role;
+
+function knownFindings(actions, role) {
+  const seen = new Set();
+  for (const action of actions) {
+    if (!isWriterAction(action, role)) continue;
+    for (const reason of asArray(action.blocker_reasons)) {
+      if (typeof reason === "string" && reason.trim()) seen.add(reason.trim());
+    }
+  }
+  return [...seen].slice(0, MAX_KNOWN_FINDINGS);
+}
+
+function fullDraftAction({ stages, actions, paperPath }) {
+  const attempt = stages.draft.attempts + 1;
+  return {
+    type: FULL_DRAFT_ACTION,
+    priority: "critical",
+    preferred_role: "author",
+    target_document: "paper",
+    target_rubric: "full_draft",
+    required_for_gate: true,
+    writing_stage: { stage: "full_draft", draft_key: stages.key, attempt, current_paper_path: paperPath || null },
+    blocker_reasons: knownFindings(actions, "author"),
+    description:
+      `write the complete paper for the current lead from the cycle's whole evidence catalog (full draft ${stages.key}):`
+      + " every section at the target venue's length, the figure plan, and a check of your own rendered PDF;"
+      + " this replaces the manuscript, it does not patch it",
+  };
+}
+
+function fullFigureSetAction({ stages, actions, paperPath }) {
+  const attempt = stages.figures.attempts + 1;
+  return {
+    type: FULL_FIGURE_SET_ACTION,
+    priority: "critical",
+    preferred_role: "illustrator",
+    target_document: "paper",
+    target_rubric: "full_figure_set",
+    required_for_gate: true,
+    writing_stage: {
+      stage: "full_figure_set", draft_key: stages.key, attempt, current_paper_path: paperPath || null,
+      draft_lane: stages.draft.done?.lane_id || null,
+    },
+    blocker_reasons: knownFindings(actions, "illustrator"),
+    description:
+      `draw the complete figure set the new manuscript plans (full figure set ${stages.key}, draft ${stages.draft.done?.lane_id || "unknown"}):`
+      + " every figure in the manuscript's figure plan under its planned id, drawn from the verified result tables,"
+      + " each opened and checked; this replaces the published figures",
+  };
+}
+
+// The newest writing-guide review anchors a round: a paper lane launched after
+// it answers it.
+function roundStatus(lanes, anchorMs) {
+  const after = lanes.filter((lane) => lane.launched_ms > anchorMs && (lane.brief == null || lane.brief === "paper-review"));
+  const open = after.some((lane) => lane.state === "open");
+  const answered = after.some((lane) => lane.state === "completed" && lane.published);
+  return {
+    open,
+    answered,
+    attempts: after.length,
+    // Every attempt of the round ended without a published answer.
+    abandoned: !open && !answered && after.length >= STAGE_ATTEMPTS,
+  };
+}
+
+// One lane answers a round, so it is handed every finding of the round at once.
+function mergedRoundAction(due) {
+  if (due.length === 1) return due[0];
+  const reasons = [];
+  for (const action of due) {
+    for (const reason of asArray(action.blocker_reasons)) if (!reasons.includes(reason)) reasons.push(reason);
+  }
+  return {
+    ...due[0],
+    priority: due.some((action) => action.priority === "critical") ? "critical" : due[0].priority,
+    blocker_reasons: reasons,
+    round_findings_from: due.map((action) => ({ type: action.type, target_rubric: action.target_rubric || null })),
+  };
+}
+
+// Which of the review's actions go out now.
+//
+// `actions` is everything the paper review would ask for; `guideReview` is the
+// writing-guide assessment: `available` says whether the owner's guide is in the
+// tree, `round_anchor_ms` when the newest review of the paper as it stands
+// finished, `pending_blocker` whether the current render still waits for its own.
+function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, stages = null, now = Date.now() }) {
+  const state = stages || writingStages({ root, cycleId, now });
+  const isReview = (action) => action?.type === REVIEW_ACTION;
+  const isWriter = (action) => isWriterAction(action, "author") || isWriterAction(action, "illustrator");
+  const reviewActions = actions.filter(isReview);
+  const summary = {
+    stage: state.stage,
+    draft_key: state.key,
+    full_draft: { lane: state.draft.done?.lane_id || null, attempts: state.draft.attempts, open: state.draft.open, abandoned: state.draft.abandoned },
+    full_figure_set: { lane: state.figures.done?.lane_id || null, attempts: state.figures.attempts, open: state.figures.open, abandoned: state.figures.abandoned },
+  };
+  if (state.stage !== "review_rounds") {
+    // A review of the paper that is about to be replaced clears nothing, so
+    // the gatekeeper's document reviews wait for the new one too.
+    const others = actions.filter((action) => !isWriter(action) && action?.preferred_role !== "gatekeeper");
+    const stage = state.stage === "full_draft" ? state.draft : state.figures;
+    const build = state.stage === "full_draft" ? fullDraftAction : fullFigureSetAction;
+    const due = stage.open ? [] : [build({ stages: state, actions, paperPath })];
+    return { actions: due.concat(others), review_requested: false, summary };
+  }
+  const others = actions.filter((action) => !isWriter(action) && !isReview(action));
+  const anchor = Number(guideReview?.round_anchor_ms) || 0;
+  const pending = Boolean(guideReview?.pending_blocker);
+  // Without the owner's guide there is no review to pace rounds by, and before
+  // the first review of a paper nobody rewrote there is no round yet: the
+  // review's actions go out as they always did.
+  if (!guideReview?.available || (!anchor && !state.draft.done)) {
+    return { actions, review_requested: reviewActions.length > 0, summary: { ...summary, round: "unpaced" } };
+  }
+  const out = [];
+  let waiting = false;
+  for (const role of ["author", "illustrator"]) {
+    const due = actions.filter((action) => isWriterAction(action, role));
+    // The new paper is itself the answer to everything said about the old one.
+    const round = anchor
+      ? roundStatus(state.lanes[role], anchor)
+      : { open: false, answered: true, attempts: 0, abandoned: false };
+    summary[`${role}_round`] = { due: due.length, ...round };
+    if (round.open) {
+      waiting = true;
+      continue;
+    }
+    // Answered and the render changed: the answer waits for its review. Answered
+    // and the render did not change (it still has its review): the answer
+    // changed nothing, and the findings go out again.
+    if (!due.length || (round.answered && pending)) continue;
+    // A role that could not answer in its attempts does not hold back the
+    // review of a render the other role changed; the new review opens a new
+    // round for both. With the render unchanged there is nothing to review, and
+    // the findings stay with the writer.
+    if (round.abandoned && pending) continue;
+    out.push(mergedRoundAction(due));
+    waiting = true;
+  }
+  // The next review reads the render both writers have finished with.
+  const reviewRequested = !waiting && reviewActions.length > 0;
+  return { actions: out.concat(reviewRequested ? reviewActions : []).concat(others), review_requested: reviewRequested, summary };
+}
+
+module.exports = {
+  FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, FULL_DRAFT_VERSION, STAGE_ATTEMPTS,
+  fullDraftKey, paceWritingActions, writerLanes, writingStages,
+};

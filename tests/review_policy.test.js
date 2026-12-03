@@ -13,6 +13,7 @@ const { buildApprovalReview } = require("../src/reporting/approval_review");
 const { buildConclusionReview } = require("../src/reporting/conclusion_review");
 const { paperRubric, buildPaperReview, buildReportReview, buildPaperReviewComments, paperAnalysisRequests, paperFigureProductionRequests } = require("../src/reporting/document_reviews");
 const { referenceQuality } = require("../src/reporting/reference_policy");
+const { pastWritingStages } = require("./helpers/writing_stage");
 
 function writeJson(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -39,6 +40,8 @@ test("document reviews identify citation and availability repairs as required ga
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "researchlab-document-review-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const cycleId = "citation-repair";
+  // These repairs come after the whole-paper stages (writing_rounds.js).
+  pastWritingStages(path.join(cwd, ".research-lab"), cycleId);
   const report = path.join(cwd, "report.json");
   const paper = path.join(cwd, "paper.json");
   const references = [{ type: "article", title: "An indexed reference", doi: "10.1234/example" }];
@@ -895,6 +898,7 @@ test("paper gate separates author, figure, and integration gate ownership", () =
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "researchlab-paper-subgates-"));
   const root = path.join(cwd, ".research-lab");
   const cycleId = "subgate-cycle";
+  pastWritingStages(root, cycleId);
   const manifestPath = path.join(root, "figures", `${cycleId}-figure-deck-manifest.json`);
   const pptxPath = path.join(root, "figures", `${cycleId}-figure-deck.pptx`);
   const paperImagePath = path.join(root, "figures", `${cycleId}-figure-1.png`);

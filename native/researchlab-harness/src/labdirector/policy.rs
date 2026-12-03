@@ -221,7 +221,18 @@ pub(crate) fn model_route_parameter(
     ];
     // An action nobody classified is treated as reasoning work. A cheap model on
     // an unknown task is the failure that leaves no trace.
+    // The paper and its figures are the cycle's deliverable, and writing them is
+    // never routine.
+    //
+    // MEASURED ON cycle-a-20260919, 2026-12-01 to 12-03: no author or
+    // illustrator action matched a fragment above, so all 321 author lanes and
+    // their illustrators ran on the floor model at low reasoning effort (two to
+    // six minutes each), while the reviewer of their paper ran on the default
+    // model at high effort and returned 35 to 85 findings per review for two
+    // days. The manuscript stayed at three pages.
+    let writing = matches!(role, "author" | "illustrator");
     let complex = unknown_action
+        || writing
         || REASONING_ACTIONS
             .iter()
             .any(|needle| routing_task.contains(needle));
@@ -1290,6 +1301,24 @@ mod model_route_tests {
             CODEX_ANALYST_MODEL,
         );
         assert_eq!(analyst["model"], CODEX_DEFAULT_AGENT_MODEL);
+    }
+
+    #[test]
+    fn writing_the_paper_and_its_figures_is_never_routed_as_routine() {
+        for (role, action) in [
+            ("author", "paper_high_impact_followup"),
+            ("author", "paper_full_draft"),
+            ("author", "manuscript_standard_followup"),
+            ("illustrator", "figure_submission_discipline_followup"),
+            ("illustrator", "paper_figure_full_set"),
+        ] {
+            let route = model_route_parameter(
+                role, "codex-agent", action, "revise the manuscript", 180_000, 0, true, false,
+                CODEX_DEFAULT_AGENT_MODEL,
+            );
+            assert_eq!(route["model"], CODEX_DEFAULT_AGENT_MODEL, "{role} {action}");
+            assert_eq!(route["reasoning_effort"], "high", "{role} {action}");
+        }
     }
 
     #[test]

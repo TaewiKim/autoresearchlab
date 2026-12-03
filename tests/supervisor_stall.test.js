@@ -43,6 +43,7 @@ const {
 const { maybeRunMaintainer, __private } = require("../src/orchestrator/maintainer");
 const { buildGateReview } = require("../src/reporting/gate_review");
 const { buildPaperReview, buildReportReview } = require("../src/reporting/document_reviews");
+const { pastWritingStages } = require("./helpers/writing_stage");
 const { applyAuthoredDocument, collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { buildSubmissionPackage, citedArtifacts } = require("../src/reporting/submission_package");
 const { applyDirectorExperimentDecisions, recordExperimentRequests } = require("../src/reporting/experiment_requests");
@@ -367,6 +368,8 @@ test("document review keeps the integrated figure set through scoped repairs and
   const cwd = buildCycle("conclusion");
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const root = path.join(cwd, ".research-lab");
+  // These repairs come after the whole-paper stages (writing_rounds.js).
+  pastWritingStages(root, CYCLE);
   const reachedAt = "2026-12-01T15:34:20.238Z";
   const now = Date.parse("2026-12-01T20:09:58.094Z");
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -522,6 +525,8 @@ test("document review keeps verified panels when citation-only work returned a r
   const cwd = buildCycle("conclusion");
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const root = path.join(cwd, ".research-lab");
+  // These repairs come after the whole-paper stages (writing_rounds.js).
+  pastWritingStages(root, CYCLE);
   const reachedAt = "2026-12-01T15:34:20.238Z";
   const now = Date.parse("2026-12-01T22:42:38.599Z");
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse(reachedAt) });
@@ -669,6 +674,9 @@ test("a writing-guide verdict is consumed before a queued manuscript revision is
   const cwd = buildCycle("conclusion");
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const root = path.join(cwd, ".research-lab");
+  // The render is held for its review in the rounds that follow the whole-paper
+  // stages (writing_rounds.js); during those stages the paper is being replaced.
+  pastWritingStages(root, CYCLE);
   const reached = Date.parse("2026-12-02T07:04:51.942Z");
   const now = Date.parse("2026-12-02T09:27:21.500Z");
   t.mock.timers.enable({ apis: ["Date"], now: reached });
@@ -835,6 +843,8 @@ test("completed document drafts leave submitted work available for the paper gat
   const cwd = buildCycle("conclusion");
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const root = path.join(cwd, ".research-lab");
+  // These repairs come after the whole-paper stages (writing_rounds.js).
+  pastWritingStages(root, CYCLE);
   const reached = Date.parse("2026-12-02T07:05:36.511Z");
   const now = Date.parse("2026-12-02T14:52:12.511Z");
   t.mock.timers.enable({ apis: ["Date"], now: reached });
@@ -993,6 +1003,8 @@ test("submitted manuscript repairs survive body edits and reach the independent 
   const cwd = buildCycle("conclusion");
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const root = path.join(cwd, ".research-lab");
+  // These repairs come after the whole-paper stages (writing_rounds.js).
+  pastWritingStages(root, CYCLE);
   const reached = Date.parse("2026-12-02T07:04:51.942Z");
   const now = Date.parse("2026-12-02T18:32:03.429Z");
   t.mock.timers.enable({ apis: ["Date"], now: reached });

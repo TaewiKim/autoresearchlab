@@ -191,7 +191,7 @@ function guideReviewRequest({ root, cycleId, paper, paperPath }) {
 // in its lane. Its plan also lacked the request, so it bound itself by the
 // SHA-256 of the .tex it read. Both are read here: the lane file as well as the
 // reply, and the reviewed .tex hash as well as the request hash.
-function readGuideReview({ root, cycleId, paperHash, texSha = null, bundleVersion = null, anyRevision = false }) {
+function readGuideReview({ root, cycleId, paperHash, texSha = null, bundleVersion = null, anyRevision = false, launchedAfterMs = null }) {
   const lanesDir = path.join(root, "lanes", cycleId);
   let names = [];
   try {
@@ -209,6 +209,17 @@ function readGuideReview({ root, cycleId, paperHash, texSha = null, bundleVersio
       || null;
     const status = readJsonIfExists(path.join(dir, "final-status.json"));
     if (status?.status !== "completed") continue;
+    // A reviewer launched before the paper was rewritten read another paper
+    // (document_reviews/writing_rounds.js).
+    if (launchedAfterMs != null) {
+      let launched = 0;
+      try {
+        launched = fs.statSync(path.join(dir, "lane-contract.json")).mtimeMs;
+      } catch {
+        launched = 0;
+      }
+      if (launched < launchedAfterMs) continue;
+    }
     const result = readJsonIfExists(path.join(dir, "result.json"));
     const laneFile = readJsonIfExists(path.join(dir, "guide-review.json"));
     const observed = laneFile?.review_evidence;
@@ -233,10 +244,16 @@ function readGuideReview({ root, cycleId, paperHash, texSha = null, bundleVersio
     } catch {
       mtime = 0;
     }
-    reviews.push({ lane_id: name, mtime, review, request });
+    const render = request?.paper_hash || laneFile?.paper_hash || observed?.tex_sha256 || name;
+    reviews.push({ lane_id: name, mtime, review, request, render });
   }
   reviews.sort((a, b) => b.mtime - a.mtime);
-  return reviews[0] || null;
+  if (!reviews.length) return null;
+  // The first review of a render stands. MEASURED 2026-12-03: one render was
+  // reviewed twice within ten minutes (Gatekeepers 2383 and 2384: 63 findings,
+  // then 40), and the paper's blockers changed without the paper changing.
+  const sameRender = reviews.filter((item) => item.render === reviews[0].render);
+  return sameRender[sameRender.length - 1];
 }
 
 function violationText(item) {
@@ -266,13 +283,19 @@ function guideAvailable(root) {
   return fs.existsSync(path.join(path.dirname(path.resolve(root)), GUIDE_PATH));
 }
 
-function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
-  if (!paper || !guideAvailable(root)) return { items: [], actions: [], request: null, review: null, pending_blocker: null };
+function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs = null }) {
+  if (!paper || !guideAvailable(root)) {
+    return { items: [], actions: [], request: null, review: null, pending_blocker: null, available: false, round_anchor_ms: null };
+  }
   const request = guideReviewRequest({ root, cycleId, paper, paperPath });
+  // The newest review of any render, among those of the paper as it now stands.
+  const previous = readGuideReview({
+    root, cycleId, paperHash: request?.paper_hash || "", anyRevision: true, launchedAfterMs: freshSinceMs,
+  });
+  const base = { available: true, round_anchor_ms: previous ? previous.mtime : null };
   if (request) {
     // OWNER DECISION 2026-12-03: the reviewer checks the previous review's
     // blocking findings one by one, and only new blocking findings are added.
-    const previous = readGuideReview({ root, cycleId, paperHash: request.paper_hash, anyRevision: true });
     if (previous) {
       request.previous_review_lane = previous.lane_id;
       request.previous_violations = outstandingFindings(previous).slice(0, MAX_PREVIOUS_VIOLATIONS).map((item, index) => ({
@@ -286,11 +309,12 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
     }
   }
   if (!request) return {
-    items: [], actions: [], request: null, review: null,
+    ...base, items: [], actions: [], request: null, review: null,
     pending_blocker: "R14: the published TeX, PDF or embedded figures differ from the render manifest",
   };
   const found = readGuideReview({
     root, cycleId, paperHash: request.paper_hash, texSha: request.tex_sha256, bundleVersion: request.bundle_version,
+    launchedAfterMs: freshSinceMs,
   });
   if (!found) {
     // Pending is a gate hold and a request for the review. It scores nothing of
@@ -302,9 +326,10 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
     // reached the author or the illustrator. While the current render waits for
     // its own review, the newest review of an earlier render is carried to them,
     // marked as such; the gate still holds for the current one.
-    const earlier = readGuideReview({ root, cycleId, paperHash: request.paper_hash, anyRevision: true });
+    const earlier = previous;
     const carried = earlier ? itemsFromReview(earlier, { earlier: true }) : null;
     return {
+      ...base,
       request,
       review: carried ? carried.review : null,
       items: carried ? carried.items : [],
@@ -326,7 +351,7 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
       }],
     };
   }
-  return { request, ...itemsFromReview(found), actions: [], pending_blocker: null };
+  return { ...base, request, ...itemsFromReview(found), actions: [], pending_blocker: null };
 }
 
 const MAX_PREVIOUS_VIOLATIONS = 60;
@@ -356,6 +381,10 @@ function reviewFindings(review) {
 // paper from scratch and named whatever it noticed, so no revision could pass.
 function outstandingFindings(found) {
   const open = reviewFindings(found.review).filter((item) => !isMinor(item));
+  // A review with no prior_checks at all was not written under the checking
+  // contract: it read the whole paper and named what it found, and its verdict
+  // stands on that.
+  if (!Array.isArray(found.review.prior_checks)) return open;
   const checks = new Map(asArray(found.review.prior_checks).filter((check) => check?.id).map((check) => [String(check.id), check]));
   for (const previous of asArray(found.request?.previous_violations)) {
     const check = checks.get(String(previous.id));

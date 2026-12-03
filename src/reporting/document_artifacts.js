@@ -662,6 +662,32 @@ function publishPaper({ paper, paperPath, markdownPath, texPath, previous }) {
   return pdf;
 }
 
+// A writer's own look at its draft as the paper would print it (guide R14: judge
+// the rendered output). MEASURED ON cycle-a-20260919, 2026-12-03: no
+// author lane had ever seen its manuscript rendered -- 321 lanes returned JSON
+// and the first reader of each PDF was the reviewer who failed it.
+//
+// The draft is folded last over the published paper, exactly as a finished
+// lane's result would be, and rendered into `outDir`. Nothing is published.
+function previewPaper({ cwd = process.cwd(), cycleId, draft, draftPath, role = "author", actionType = null, outDir }) {
+  const root = runtimeRoot(cwd);
+  const basePath = latestVersionedJson(path.join(root, "papers"), `${cycleId}-paper-`);
+  const base = readJsonIfExists(basePath);
+  if (!base) throw new Error(`no published paper for ${cycleId} to preview against`);
+  const paper = JSON.parse(JSON.stringify(base));
+  for (const key of ["render_manifest", "paper_pdf_path", "paper_pdf_build"]) delete paper[key];
+  const authored = collectAuthoredDocument({
+    root, cycleId, preview: { role, path: draftPath, result: { extracted_json: draft }, action_type: actionType },
+  });
+  applyAuthoredDocument(paper, authored);
+  ensureDir(outDir);
+  const pdf = publishPaper({
+    paper, paperPath: path.join(outDir, "paper.json"), markdownPath: path.join(outDir, "paper.md"),
+    texPath: path.join(outDir, "paper.tex"),
+  });
+  return { paper, base_paper_path: basePath, ...pdf, paper_tex_path: path.join(outDir, "paper.tex") };
+}
+
 function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, gateReview }) {
   const gate = gateReview?.review || gateReview || {};
   const independentlyApproved =
@@ -907,4 +933,5 @@ module.exports = {
   renderPaperMarkdown,
   renderPaperTex,
   buildPaperPdf,
+  previewPaper,
 };

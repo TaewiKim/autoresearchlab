@@ -3,6 +3,7 @@
 const fs = require("fs");
 const { guideChecks, uncitedFigures } = require("./document_reviews/guide_checks");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
+const { paceWritingActions, writingStages } = require("./document_reviews/writing_rounds");
 const path = require("path");
 const { appendDialogueRow } = require("../observability/cycle_logs");
 const { ensureDir, readJson, writeJson } = require("../shared/json");
@@ -812,7 +813,10 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   const paper = readJsonIfExists(paperPath);
   // OWNER DECISION 2026-12-02: the writing guide is part of the gate, read by an
   // independent reviewer on the rendered revision (document_reviews/guide_review.js).
-  const guideReview = guideReviewAssessment({ root, cycleId, paper, paperPath });
+  // Who writes next: the whole paper first, then one lane per review round
+  // (document_reviews/writing_rounds.js).
+  const stages = paper ? writingStages({ root, cycleId }) : null;
+  const guideReview = guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs: stages?.fresh_since_ms ?? null });
   const rubric = paper
     ? paperRubric(paper).concat(guideReview.items)
     : [scoreItem("paper_artifact_presence", 0, ["no manuscript JSON artifact exists"])];
@@ -879,21 +883,34 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     standardFindings,
     dependencyBlockers: undecided.blockers,
   });
-  const blockers = guideReview.pending_blocker
-    ? subgates.paperGate.blockers.concat([guideReview.pending_blocker])
-    : subgates.paperGate.blockers;
+  // A paper that passes its review as it stands is not sent back to be written
+  // again; the stages are for a paper the gate is holding.
+  const passesAsItStands = subgates.paperGate.passed && !guideReview.pending_blocker;
+  const staged = stages && !passesAsItStands ? stages : null;
+  const stageBlocker = staged && staged.stage !== "review_rounds"
+    ? [staged.stage === "full_draft"
+      ? "the complete paper has not been written yet: the manuscript is a patched draft until the full-draft lane publishes"
+      : "the complete figure set for the new manuscript has not been drawn yet"]
+    : [];
+  const blockers = subgates.paperGate.blockers
+    .concat(guideReview.pending_blocker ? [guideReview.pending_blocker] : [])
+    .concat(stageBlocker);
   const blockerAdjustedScore = gateAdjustedScore(rawScore, blockers);
   const score = subgates.paperGate.score;
   // An adopted experiment is analyst work, and this review's actions are the
   // path that already reaches the dispatcher. Without it the director could
   // adopt a request and nothing would ever design it.
-  const actions = subgates.authorGate.recommended_followup_actions
+  const everyAction = subgates.authorGate.recommended_followup_actions
     .concat(subgates.figureGate.recommended_followup_actions)
     .concat(subgates.integrationGate.recommended_followup_actions)
     .concat(guideReview.actions)
     .concat(adoptedExperimentFollowupActions({ root, cycleId }))
     .concat(undecided.actions);
-  const pass = subgates.paperGate.passed && !guideReview.pending_blocker;
+  const paced = staged
+    ? paceWritingActions({ root, cycleId, paperPath, actions: everyAction, guideReview, stages: staged })
+    : { actions: everyAction, review_requested: guideReview.actions.length > 0, summary: null };
+  const actions = paced.actions;
+  const pass = subgates.paperGate.passed && !guideReview.pending_blocker && stageBlocker.length === 0;
   const review = attachUnifiedReviewFields({
     ts: new Date().toISOString(),
     cycle_id: cycleId,
@@ -906,7 +923,10 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     paper_gate_passed: pass,
     writing_guide_review: guideReview.review,
     writing_guide_review_request: guideReview.request,
-    writing_guide_review_pending: Boolean(guideReview.pending_blocker),
+    // "Awaiting its verdict" holds the published render in place
+    // (document_artifacts.js): true only while a review of it is asked for.
+    writing_guide_review_pending: Boolean(guideReview.pending_blocker) && paced.review_requested,
+    writing_rounds: paced.summary,
     submission_gate_passed: pass,
     author_gate_passed: subgates.authorGate.passed,
     figure_gate_passed: subgates.figureGate.passed,

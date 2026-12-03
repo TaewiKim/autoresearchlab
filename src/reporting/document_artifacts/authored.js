@@ -21,6 +21,7 @@
 const fs = require("fs");
 const path = require("path");
 const { figureSourceTables } = require("../figure_sources");
+const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, writerLanes } = require("../document_reviews/writing_rounds");
 
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -135,9 +136,17 @@ function offeredFigureMerge(resultPath, authored) {
   }
 }
 
+// The action a lane was opened for. An entry may carry it (a preview of a draft
+// that is not yet a lane result); otherwise it is in the lane's role plan.
+function entryActionType(entry) {
+  if (entry && Object.prototype.hasOwnProperty.call(entry, "action_type")) return entry.action_type;
+  const plan = readJsonIfExists(path.join(path.dirname(entry.path), "role-plan.json"));
+  return plan?.action_type || plan?.requested_action_type || null;
+}
+
 function foldAuthoredResults(entries) {
-  const folded = {};
-  const manuscript = {};
+  let folded = {};
+  let manuscript = {};
   let availabilitySection = null;
   let publishedBy = null;
   let experimentRequests = null;
@@ -151,6 +160,18 @@ function foldAuthoredResults(entries) {
     // set. A completed execution can carry a draft or an experiment request.
     if (["draft", "partial", "incomplete", "blocked", "declined_pending_experiment"].includes(authored.status)) continue;
     let published = false;
+    // OWNER DECISION 2026-12-03: a full draft is the paper written again from
+    // the evidence, not one more revision. What 321 repair lanes added up to is
+    // not carried under it: a field the full draft leaves out is left out.
+    const actionType = entryActionType(entry);
+    if (actionType === FULL_DRAFT_ACTION && asArray(authored.manuscript?.sections).length) {
+      // The venue is a decision about where the paper goes, not a part of its
+      // text: a full draft that does not restate it keeps the one in force, so
+      // the new manuscript is still rendered in the venue's template.
+      folded = folded.target_venue ? { target_venue: folded.target_venue } : {};
+      manuscript = {};
+      availabilitySection = null;
+    }
     for (const [key, value] of Object.entries(authored)) {
       if (["manuscript", "status", "additional_experiments_requested", "data_code_availability"].includes(key)) continue;
       if (key === "figures" && Array.isArray(value)) {
@@ -190,7 +211,9 @@ function foldAuthoredResults(entries) {
         // MEASURED 2026-12-03: merging every earlier submission by id turned
         // the three-figure paper into a forty-eight-figure one, because each
         // submission before the merge was offered was meant as the whole set.
-        if (value.length && authored.inventory_complete !== true && offeredFigureMerge(entry.path, authored)) {
+        // A full figure set is the whole set by its task, whatever the flag says.
+        if (value.length && authored.inventory_complete !== true && actionType !== FULL_FIGURE_SET_ACTION
+            && offeredFigureMerge(entry.path, authored)) {
           const merged = new Map(asArray(folded.figures).filter((figure) => figure?.id).map((figure) => [figure.id, figure]));
           for (const figure of value) if (figure?.id) merged.set(figure.id, figure);
           for (const id of asArray(authored.remove_figure_ids)) merged.delete(id);
@@ -376,13 +399,26 @@ function applyAuthoredSectionsToImrad(paper, sections) {
   }));
 }
 
-function collectAuthoredDocument({ root, cycleId }) {
+// `preview` is one more result folded last, as if its lane had just finished:
+// {role, path, result, action_type} (scripts/preview_paper.js).
+function collectAuthoredDocument({ root, cycleId, preview = null }) {
   // Fold submitted revisions oldest first. Keep experiment requests from drafts
   // on the decision path even when their manuscript changes are unpublished.
   const sinceMs = currentLeadSelectedMs({ root, cycleId });
-  const authorLanes = laneResultsOldestFirst({ root, cycleId, role: "author", sinceMs });
-  const illustratorLanes = laneResultsOldestFirst({ root, cycleId, role: "illustrator", sinceMs })
-    .filter((entry) => !legacyIllustratorCitationAssignment(entry.path));
+  // Each lane's action comes from the writer-lane index, read once per lane
+  // (a role plan is 260 KB, and there are hundreds of lanes to fold).
+  const index = writerLanes({ root, cycleId });
+  const actionOf = new Map(index.author.concat(index.illustrator).map((lane) => [lane.lane_id, lane.action_type]));
+  const withPreview = (entries, role) => {
+    const known = entries.map((entry) => {
+      const lane = path.basename(path.dirname(entry.path));
+      return actionOf.has(lane) ? { ...entry, action_type: actionOf.get(lane) } : entry;
+    });
+    return preview?.role === role ? known.filter((entry) => entry.path !== preview.path).concat([preview]) : known;
+  };
+  const authorLanes = withPreview(laneResultsOldestFirst({ root, cycleId, role: "author", sinceMs }), "author");
+  const illustratorLanes = withPreview(laneResultsOldestFirst({ root, cycleId, role: "illustrator", sinceMs })
+    .filter((entry) => !legacyIllustratorCitationAssignment(entry.path)), "illustrator");
   const { folded: authored, publishedBy: authorSource, experimentRequests } = foldAuthoredResults(authorLanes);
   const { folded: drawn, publishedBy: illustratorSource } = foldAuthoredResults(illustratorLanes);
   const manuscript = authored?.manuscript || null;

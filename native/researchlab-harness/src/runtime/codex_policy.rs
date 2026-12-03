@@ -474,6 +474,10 @@ fn env_seconds(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
+/// The two whole-paper writing stages (src/reporting/document_reviews/writing_rounds.js).
+pub(crate) const FULL_DRAFT_ACTION: &str = "paper_full_draft";
+pub(crate) const FULL_FIGURE_SET_ACTION: &str = "paper_figure_full_set";
+
 pub(crate) fn codex_timeout_seconds(contract: &LaneContract, role_plan: Option<&Value>) -> u64 {
     // A field landscape verifies canonical and frontier works across every
     // subfield of the objective and reviews their abstracts: not a 15-minute
@@ -519,6 +523,20 @@ pub(crate) fn codex_timeout_seconds(contract: &LaneContract, role_plan: Option<&
     // through the broker and was killed in the seventh, with no final report.
     if contract.role == "engineer" && role_plan_action_type(role_plan) == crate::labdirector::work_orders::CAPABILITY_PROVISIONING_ACTION {
         return env_seconds("RESEARCHLAB_ENGINEER_PROVISIONING_TIMEOUT_SECONDS", 3_600);
+    }
+    // Writing the whole paper from the evidence catalog, rendering it and
+    // reading the pages is not a twenty-minute repair, and neither is drawing
+    // and checking its complete figure set (src/reporting/document_reviews/
+    // writing_rounds.js).
+    //
+    // MEASURED ON cycle-a-20260919, 2026-12-01 to 12-03: every one of
+    // 321 author lanes was a repair under the 1200 s default and most ended in
+    // two to six minutes; none wrote the paper.
+    if contract.role == "author" && role_plan_action_type(role_plan) == FULL_DRAFT_ACTION {
+        return env_seconds("RESEARCHLAB_FULL_DRAFT_TIMEOUT_SECONDS", 5_400);
+    }
+    if contract.role == "illustrator" && role_plan_action_type(role_plan) == FULL_FIGURE_SET_ACTION {
+        return env_seconds("RESEARCHLAB_FULL_FIGURE_SET_TIMEOUT_SECONDS", 3_600);
     }
     env::var("RESEARCHLAB_CODEX_TIMEOUT_SECONDS")
         .ok()
