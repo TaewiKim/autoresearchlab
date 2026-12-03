@@ -1,7 +1,7 @@
 "use strict";
 
 const fs = require("fs");
-const { guideChecks, uncitedFigures } = require("./document_reviews/guide_checks");
+const { guideChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures } = require("./document_reviews/guide_checks");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
 const { paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
 const { paceWritingActions, writingStages } = require("./document_reviews/writing_rounds");
@@ -651,6 +651,10 @@ function paperRubric(paper) {
     ...missingIf(figureCount > 0, "Section 8: the paper carries no figure"),
     ...reproducibleFigures.reasons.map((reason) => `Section 8.8: ${reason}`),
   ];
+  // A deck venue's figures are slides of editable panels, composed there.
+  const composedOnTheFigure = venueUsesDirectFigureInsertion(paper);
+  const uncomposed = composedOnTheFigure ? uncomposedFigures(paper).length : 0;
+  const composition = composedOnTheFigure ? figureCompositionReasons(paper) : [];
   return [
     scoreItem(
       "title_abstract_framing",
@@ -686,6 +690,12 @@ function paperRubric(paper) {
       // The score combines prose and illustration checks. Only production
       // findings authorize a new figure inventory from the illustrator.
       illustration_reasons: figureProductionReasons,
+    },
+    {
+      ...scoreItem("figure_set_composition", Math.max(0, 100 - uncomposed * 25), composition),
+      // One figure that is not a composite holds the paper, whatever the average.
+      blocking: composition.length > 0,
+      illustration_reasons: composition,
     },
     scoreItem(
       "data_code_availability",

@@ -43,7 +43,10 @@ const REVIEW_ROUND_RUBRIC = "review_round";
 // (figure_evidence.js). Its verdict holds for that image only.
 const FIGURE_CHECK_ACTION = "figure_claim_verification";
 // Bump to have every cycle write its paper again under a changed stage contract.
-const FULL_DRAFT_VERSION = 1;
+// 2 (2026-12-03): the figure plan is a storyboard of composite figures, one
+// question and several panels each, drawn at the full text width
+// (runtime/codex_prompt.rs; docs/writing-guide/reference/).
+const FULL_DRAFT_VERSION = 2;
 const STAGE_ATTEMPTS = 3;
 // A lane with no final status that has written nothing for this long is not
 // running. The longest writing lane is 90 minutes and logs throughout.

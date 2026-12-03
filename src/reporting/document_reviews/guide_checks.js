@@ -230,9 +230,11 @@ function citesFigure(prose, id, number) {
     const name = String(id);
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const prefix = /^\w+$/.test(name) ? figureLabel : "(?:^|[^\\w-])";
-    if (new RegExp(`${prefix}${escaped}(?![\\w-])`).test(prose)) return true;
+    // "Figure 2b" cites panel b of Figure 2 (venue_tex.js figureReference).
+    const end = /[^a-z]$/.test(name) ? "(?:[a-z](?![\\w-])|(?![\\w-]))" : "(?![\\w-])";
+    if (new RegExp(`${prefix}${escaped}${end}`).test(prose)) return true;
   }
-  return new RegExp(`${figureLabel}${number}\\b`).test(prose);
+  return new RegExp(`${figureLabel}${number}(?:[a-z]\\b|\\b)`).test(prose);
 }
 
 // R27 (g): every figure is the subject of at least one sentence.
@@ -251,8 +253,46 @@ function figureCitationChecks(paper) {
   });
 }
 
+// Section 8 and L1: a main figure is a composite that answers one question in
+// several lettered panels.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03 (paper v0215): four
+// figures, two of them a single panel lettered "a" that answered the same
+// question (the increase of the success gap, once as a distribution and once
+// by yaw magnitude), each set in one column. The owner's own paper carries four
+// figures of three or four panels each, one question apiece. The writing-guide
+// reviewer gave all four figures "yes".
+//
+// Counted from the panels the illustrator declares; whether the image shows
+// them is the reviewer's to check (the writing-guide review opens every image).
+function uncomposedFigures(paper) {
+  return asArray(paper?.figures)
+    .map((figure, index) => ({
+      path: figure?.path,
+      id: figure?.id || `figure-${index + 1}`,
+      panels: asArray(figure?.panels).filter((panel) => panel && typeof panel === "object").length,
+    }))
+    .filter((figure) => figure.path && figure.panels < 2);
+}
+
+// One reason names every such figure: the illustrator composes the set in one
+// piece of work, and a reason per figure would fill the four blockers that
+// cycle progress shows (cycle_progress.js) with the same sentence.
+function figureCompositionReasons(paper) {
+  const figures = uncomposedFigures(paper);
+  if (!figures.length) return [];
+  const named = figures.map(({ id, panels }) => `${id} (${panels === 1 ? "one panel" : "no panels declared"})`).join(", ");
+  return [`Section 8 (L1): ${figures.length === 1 ? `figure ${named} is not a composite` : `figures ${named} are not composites`};`
+    + " a main figure answers one question in several lettered panels."
+    + " Make each plot a panel of the figure whose question it answers (that figure's replaces and"
+    + " remove_figure_ids name the ids taken in), or add the panels that complete its question, and list"
+    + " each figure's question and panels in its record"];
+}
+
 function uncitedFigures(paper) {
   return figureCitationChecks(paper).filter((row) => !row.passed).map((row) => row.figure_number);
 }
 
-module.exports = { guideChecks, manuscriptText, proseStatistics, figureCitationChecks, uncitedFigures, RESEARCH_PROCESS };
+module.exports = {
+  guideChecks, manuscriptText, proseStatistics, figureCitationChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, RESEARCH_PROCESS,
+};

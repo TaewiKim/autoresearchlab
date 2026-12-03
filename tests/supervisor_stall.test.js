@@ -56,6 +56,12 @@ const { runnerLeadMatchScore } = require("../src/agents/shared/lead_evidence_mat
 const CYCLE = "stall-cycle";
 const LEAD_MS = Date.parse("2026-09-20T06:02:55.267Z");
 const MINUTE = 60 * 1000;
+// A main figure of a paper is a composite of lettered panels: the paper review
+// holds one that is not (guide_checks.js figureCompositionReasons).
+const COMPOSITE = {
+  question: "What changes at the observation cut?",
+  panels: [{ letter: "a", shows: "paired outcomes on matched starts" }, { letter: "b", shows: "the contrast per seed" }],
+};
 
 function tmpdir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -558,7 +564,7 @@ test("document review advances when figure verdicts read the pinned inputs", (t)
     id, path: file(`${id}.png`, rankedPlot), source_tables: [seeds, primary], generator,
     caption: "Comparisons across fixed starts.",
     claim_carried: "The comparison holds each physical start and checkpoint fixed and displays paired terminal-success outcomes for every eligible start.",
-    layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 },
+    ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 },
   }));
   const prose = "The paired comparison holds each physical start and checkpoint fixed and measures two policies under each convention.";
   const paper = applyAuthoredDocument({
@@ -1029,7 +1035,7 @@ test("completed document drafts leave submitted work available for the paper gat
     const image = path.join(root, `${id}.png`);
     fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
     return { id, path: image, source_tables: [source], generator, caption: "Comparison on matched starts.",
-      claim_carried: prose, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
+      claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });
   const integration = "paper_integration_followup";
   for (let i = 0; i < 22; i += 1) {
@@ -1175,7 +1181,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
     const image = path.join(root, `${id}.png`);
     fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
     return { id, path: image, source_tables: [source], generator, caption: "**Matched starts.** The outcomes are paired.",
-      claim_carried: prose, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
+      claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });
   const base = {
     ...pair,
@@ -1282,7 +1288,14 @@ test("submitted manuscript repairs survive body edits and reach the independent 
   assert.match(tex, /\\section\{Data and Code Availability\}[\s\S]+regenerate\.py/);
   assert.match(tex, /\\section\{AI Use Disclosure\}\s+AI was used for editing/);
   assert.ok(tex.includes("\\caption{\\textbf{Matched starts.} The outcomes are paired.}"));
-  assert.match(tex, /\\end\{figure\}\n\\clearpage\n\\begin\{thebibliography\}/);
+  // Each float is written before the paragraph that first cites it, and the
+  // floats are flushed before the reference list.
+  for (const id of ["rates", "distribution"]) {
+    const float = tex.indexOf(`\\label{fig:${id}}`);
+    assert.ok(float > 0 && float < tex.indexOf(`Figure~\\ref{fig:${id}}`), id);
+    assert.ok(tex.indexOf("\\end{figure}", float) < tex.indexOf("\\clearpage"), id);
+  }
+  assert.match(tex, /\n\\clearpage\n\\begin\{thebibliography\}/);
   assert.ok(tex.includes("\\cite{study0}") && tex.includes("\\bibitem{study0} Lee K.")
     && tex.includes("Figure~\\ref{fig:rates}") && tex.includes("Figure~\\ref{fig:distribution}"));
   const repaired = review();
@@ -1353,7 +1366,7 @@ test("an author can resolve a caption finding after the full figure set has been
     const image = path.join(root, `${id}.png`);
     fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
     return { id, path: image, source_tables: [source], generator, caption: i === 0 ? oldCaption : "Paired outcomes.",
-      claim_carried: prose, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
+      claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });
   const key = fullDraftKey({ root, cycleId: CYCLE });
   const lane = (laneId, actionType, age, payload, status = "completed") => {

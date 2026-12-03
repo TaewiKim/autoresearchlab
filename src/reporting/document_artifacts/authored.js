@@ -311,6 +311,30 @@ function normalizeSections(manuscript) {
   }));
 }
 
+// How a figure is composed (writing guide section 8): the one question it
+// answers, its lettered panels, the printed width it was drawn for, and the
+// figures whose plots it took in as panels. Written only where the illustrator
+// declared it, so a figure drawn before the contract asked is recorded as it was.
+function figureComposition(figure) {
+  const text = (value) => (typeof value === "string" && value.trim() ? value.trim() : null);
+  const panels = asArray(figure?.panels)
+    .filter((panel) => panel && typeof panel === "object" && !Array.isArray(panel))
+    .map((panel) => ({
+      letter: text(panel.letter),
+      shows: text(panel.shows),
+      ...(text(panel.kind) ? { kind: text(panel.kind) } : {}),
+      ...(panel.axes && typeof panel.axes === "object" ? { axes: panel.axes } : {}),
+    }));
+  const span = text(figure?.span)?.toLowerCase();
+  const replaces = asArray(figure?.replaces).map((id) => text(String(id ?? ""))).filter(Boolean);
+  return {
+    ...(text(figure?.question) ? { question: text(figure.question) } : {}),
+    ...(span === "text" || span === "column" ? { span } : {}),
+    ...(panels.length ? { panels } : {}),
+    ...(replaces.length ? { replaces } : {}),
+  };
+}
+
 // The illustrator's figure record is already the shape the figure gate wants; the
 // deck-oriented `figure_panels` slot gets the same content so the presence rubric
 // and the evidence checks read one figure set rather than two.
@@ -467,6 +491,7 @@ function collectAuthoredDocument({ root, cycleId, preview = null }) {
       // Measured in the generator that drew the figure; the figure gate reads it
       // to decide whether labels collide, clip, or fall below print legibility.
       layout_check: figure?.layout_check || null,
+      ...figureComposition(figure),
     };
   });
 

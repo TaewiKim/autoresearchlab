@@ -38,7 +38,7 @@ function buildVisualRefinementBrief({ visualExecutionPackets = [], visualFollowu
       // image is its output.
       authoring: "Draw each figure from its committed source artifact with a generator script this lane writes and leaves on disk.",
       generator_policy: "The generator must run again unattended and reproduce the same image from the same artifact: no hand-edited images, no values typed into the script, no path that only exists in this run.",
-      image_format: "Emit PNG or PDF sized for the manuscript column, and record the emitted path beside the generator that produced it.",
+      image_format: "Emit PNG or PDF drawn at its printed width (the venue's full text width for a composite figure; writing guide section 8.3), and record the emitted path beside the generator that produced it.",
       caption_policy: "Captions and key-message prose belong in the manuscript text, not baked into the image.",
       visual_qa_policy: "Before reporting coverage, measure the rendered figure: no text overlapping other text or data marks, nothing clipped at the axes or figure edge, and every label legible at print size.",
       regeneration_policy: "Do not hand-patch an emitted image to hide a figure problem; fix the generator and re-emit.",
@@ -159,7 +159,7 @@ function buildIllustratorPresentationPlan({ prompt, laneId, cyclePlanningContext
       // data, so the generator is the deliverable and the image is its output.
       authoring: "Draw each figure from its committed source artifact with a generator script this lane writes and leaves on disk.",
       generator_policy: "The generator must run again unattended and reproduce the same image from the same artifact: no hand-edited images, no values typed into the script, no path that only exists in this run.",
-      image_format: "Emit PNG or PDF sized for the manuscript column, and record the emitted path beside the generator that produced it.",
+      image_format: "Emit PNG or PDF drawn at its printed width (the venue's full text width for a composite figure; writing guide section 8.3), and record the emitted path beside the generator that produced it.",
       caption_policy: "Captions and key-message prose belong in the manuscript text, not baked into the image.",
       visual_qa_policy: "Measure the rendered figure before reporting coverage: no text overlapping other text or data marks, nothing clipped at the axes or figure edge, and no label below 6 pt printed (writing guide P2; panel letters 8 pt bold).",
       regeneration_policy: "Do not hand-patch an emitted image to hide a figure problem; fix the generator and re-emit.",

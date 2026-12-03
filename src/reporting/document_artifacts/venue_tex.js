@@ -65,13 +65,6 @@ function venueLatexTemplate(paper) {
   };
 }
 
-function paragraphs(text, renderText = latexEscape) {
-  return String(text || "")
-    .split(/\n\s*\n/)
-    .map((item) => renderText(item.trim()))
-    .filter(Boolean)
-    .join("\n\n");
-}
 
 function loadsPackage(preamble, name) {
   return preamble.some((line) => line.startsWith("\\usepackage") && new RegExp(`[{,]\\s*${name}\\s*[,}]`).test(line));
@@ -97,10 +90,57 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
   const citationKeys = new Map(referenceEntries.map(({ item, key }) => [String(item?.key || key), key]));
   const byFigureId = new Map(figureEntries.map(({ figure, label }) => [String(figure.id || ""), label]));
   const byFigureNumber = new Map(figureEntries.map(({ number, label }) => [String(number), label]));
+  // A composite that took other figures in as panels answers for their ids
+  // until the text is revised to cite the panel (authored.js figureComposition).
+  for (const { figure, label } of figureEntries) {
+    for (const id of asArray(figure.replaces)) {
+      if (!byFigureId.has(String(id))) byFigureId.set(String(id), label);
+    }
+  }
+  // "Figure 2b" cites panel b of Figure 2: the letter is kept behind the number.
+  const figureReference = (target) => {
+    const whole = byFigureId.get(target) || byFigureNumber.get(target);
+    if (whole) return { label: whole, panel: "" };
+    const lettered = /^(.*[^a-z])([a-z])$/.exec(target);
+    const stem = lettered && (byFigureId.get(lettered[1]) || byFigureNumber.get(lettered[1]));
+    return stem ? { label: stem, panel: lettered[2] } : null;
+  };
   // MEASURED ON cycle-a-20260919, 2026-12-02: Gatekeeper 2344
   // saw raw bibliography keys and literal figure numbers even
   // though the author supplied the cited records and every panel had a label.
   // Resolve known references before escaping prose. Unknown tokens stay text.
+  const figureBlocks = new Map(figureEntries
+    .map(({ figure, number, label }) => {
+      const image = path.resolve(String(figure.path)).split(path.sep).join("/");
+      const reference = recordFigure(figure.id || `figure-${number}`, image, { portable: true });
+      const texReference = typeof reference === "string" && reference ? reference : image;
+      const caption = String(figure.caption || "");
+      const boldOpening = /^\*\*([^*]+)\*\*([\s\S]*)$/.exec(caption);
+      // A composite is drawn for the full text width and spans both columns
+      // of a two-column class (writing guide section 8.3; in a one-column
+      // class figure* is figure). MEASURED ON cycle-a-20260919,
+      // 2026-12-03: every figure was set in one column of the venue's
+      // two-column class, whatever it held.
+      const float = figure.span === "text" ? "figure*" : "figure";
+      return [label, [
+        // A float is written where the text first cites it, and LaTeX numbers
+        // floats in the order they are written. The printed number stays the
+        // figure's place in the paper's figure list: that is the number the
+        // text, the reviews and the lanes call it by (byFigureNumber above,
+        // guide_checks.js citesFigure), so a finding on "Figure 2" read off
+        // the page is a finding on the second figure of the record.
+        `\\setcounter{figure}{${number - 1}}`,
+        `\\begin{${float}}[t]`,
+        "\\centering",
+        `\\includegraphics[width=${figure.span === "text" ? "\\textwidth" : "\\linewidth"}]{${texReference}}`,
+        `\\caption{${boldOpening
+          ? `\\textbf{${latexEscape(boldOpening[1])}}${latexEscape(boldOpening[2])}`
+          : latexEscape(caption)}}`,
+        `\\label{${label}}`,
+        `\\end{${float}}`,
+      ].join("\n")];
+    }));
+  const citedLabels = [];
   const renderText = (value) => String(value || "")
     .split(/(\[[\w:-]+\]|\b(?:Figure|Fig\.)[ \t]+[\w-]+(?::[\w-]+)*)/g)
     .map((token, index) => {
@@ -110,41 +150,47 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
         return key ? `\\cite{${key}}` : latexEscape(token);
       }
       const [, prefix, target] = /^(Figure|Fig\.)[ \t]+(.+)$/.exec(token);
-      const label = byFigureId.get(target) || byFigureNumber.get(target);
-      return label ? `${prefix}~\\ref{${label}}` : latexEscape(token);
+      const reference = figureReference(target);
+      if (reference) citedLabels.push(reference.label);
+      return reference ? `${prefix}~\\ref{${reference.label}}${reference.panel}` : latexEscape(token);
     }).join("");
+  // A figure floats from the paragraph that first cites it, as in a paper set
+  // by hand, so it prints beside the text that reads it and the figures are
+  // numbered in the order the text calls them.
+  //
+  // MEASURED ON cycle-a-20260919, 2026-12-03 (paper v0215 and the
+  // render after it): every float was written after the last section, so
+  // three pages of text carried no figure, all four figures filled page four,
+  // and the Introduction's first citation was "Figure 4a".
+  const placed = new Set();
+  const bodyParagraphs = (text) => String(text || "")
+    .split(/\n\s*\n/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => {
+      citedLabels.length = 0;
+      const rendered = renderText(item);
+      const floats = [...new Set(citedLabels)].filter((label) => figureBlocks.has(label) && !placed.has(label));
+      for (const label of floats) placed.add(label);
+      return floats.map((label) => figureBlocks.get(label)).concat(rendered).join("\n\n");
+    })
+    .join("\n\n");
   const authored = asArray(paper?.authored_sections).length ? asArray(paper.authored_sections) : asArray(paper?.sections);
   const sections = authored.length
-    ? authored.map((section) => `\\section{${latexEscape(section.heading || "Section")}}\n${paragraphs(section.text || section.body || "", renderText)}`)
+    ? authored.map((section) => `\\section{${latexEscape(section.heading || "Section")}}\n${bodyParagraphs(section.text || section.body || "")}`)
     : [
         ["Introduction", paper?.introduction],
         ["Methods", paper?.methods],
         ["Results", paper?.results],
         ["Discussion", paper?.discussion],
-      ].map(([heading, body]) => `\\section{${heading}}\n${asArray(body).map((text) => paragraphs(text, renderText)).join("\n\n")}`);
+      ].map(([heading, body]) => `\\section{${heading}}\n${asArray(body).map((text) => bodyParagraphs(text)).filter(Boolean).join("\n\n")}`);
   const disclosure = [paper?.ai_use_disclosure?.writing, paper?.ai_use_disclosure?.code]
     .filter((value) => typeof value === "string" && value.trim());
   if (disclosure.length && !authored.some(({ heading }) => /\bAI[- ]use\b/i.test(heading))) {
     sections.push(`\\section{AI Use Disclosure}\n${disclosure.map(latexEscape).join("\n\n")}`);
   }
-  const figures = figureEntries
-    .map(({ figure, number, label }) => {
-      const image = path.resolve(String(figure.path)).split(path.sep).join("/");
-      const reference = recordFigure(figure.id || `figure-${number}`, image, { portable: true });
-      const texReference = typeof reference === "string" && reference ? reference : image;
-      const caption = String(figure.caption || "");
-      const boldOpening = /^\*\*([^*]+)\*\*([\s\S]*)$/.exec(caption);
-      return [
-        "\\begin{figure}[t]",
-        "\\centering",
-        `\\includegraphics[width=\\linewidth]{${texReference}}`,
-        `\\caption{${boldOpening
-          ? `\\textbf{${latexEscape(boldOpening[1])}}${latexEscape(boldOpening[2])}`
-          : latexEscape(caption)}}`,
-        `\\label{${label}}`,
-        "\\end{figure}",
-      ].join("\n");
-    });
+  // A figure no paragraph cites is still printed, after the text.
+  const figures = [...figureBlocks].filter(([label]) => !placed.has(label)).map(([, block]) => block);
   const references = referenceEntries.map(({ item, key }) => {
     const citation = String(item?.citation || "").trim();
     const doi = item?.doi ? ` doi:${latexEscape(item.doi)}` : "";
@@ -175,7 +221,7 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
     ...sections,
     ...figures,
     // Flush floats before the bibliography so their order matches the text.
-    ...(figures.length && references.length ? ["\\clearpage"] : []),
+    ...(figureBlocks.size && references.length ? ["\\clearpage"] : []),
     references.length ? ["\\begin{thebibliography}{99}", ...references, "\\end{thebibliography}"].join("\n") : "",
     "\\end{document}",
     "",

@@ -1,0 +1,194 @@
+"use strict";
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const path = require("path");
+const os = require("os");
+const fs = require("fs");
+
+const { collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
+const { renderVenuePaperTex } = require("../src/reporting/document_artifacts/venue_tex");
+const { figureCitationChecks, figureCompositionReasons } = require("../src/reporting/document_reviews/guide_checks");
+const { paperFigureRubricFollowupActions } = require("../src/reporting/document_reviews/requests");
+
+// OWNER DECISION 2026-12-03: the figures are held to the owner's own paper,
+// whose four figures are each a composite at the full text width that answers
+// one question in three or four panels (docs/writing-guide/reference/).
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03 (paper v0215): four
+// figures, each set in one column of a two-column class; figures 2 and 3 were
+// a single panel lettered "a" and answered the same question; the
+// writing-guide reviewer gave all four "yes".
+
+const VENUE = {
+  name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines",
+  checked_on: "2026-12-03", format: { figure_submission: "direct_image_files" },
+};
+const panel = (letter, shows) => ({ letter, shows });
+
+test("a main figure with fewer than two panels holds the paper and goes to the illustrator", () => {
+  const paper = {
+    target_venue: VENUE,
+    figures: [
+      { id: "1", path: "/figs/1.png", question: "what changes", panels: [panel("a", "the instance"), panel("b", "the rates"), panel("c", "the gap")] },
+      { id: "gap-distribution", path: "/figs/2.png", panels: [panel("a", "the distribution")] },
+      { id: "3", path: "/figs/3.png" },
+      { id: "planned", panels: [] },
+    ],
+  };
+  const reasons = figureCompositionReasons(paper);
+  // One reason names every figure that is not a composite; a figure with no image is not in the paper yet.
+  assert.equal(reasons.length, 1);
+  assert.match(reasons[0], /^Section 8 \(L1\): figures gap-distribution \(one panel\), 3 \(no panels declared\) are not composites; a main figure answers one question in several lettered panels\./);
+  assert.match(reasons[0], /replaces and remove_figure_ids name the ids taken in/);
+  assert.doesNotMatch(reasons[0], /planned/);
+  assert.match(figureCompositionReasons({ figures: [paper.figures[2]] })[0], /^Section 8 \(L1\): figure 3 \(no panels declared\) is not a composite;/);
+
+  const { paperRubric } = require("../src/reporting/document_reviews");
+  const item = paperRubric(paper).find(({ name }) => name === "figure_set_composition");
+  assert.equal(item.blocking, true);
+  assert.equal(item.score, 50);
+  assert.deepEqual(item.illustration_reasons, reasons);
+  const actions = paperFigureRubricFollowupActions([item]);
+  assert.deepEqual(
+    actions.map((action) => [action.preferred_role, action.type, action.target_rubric, action.blocker_reasons.length]),
+    [["illustrator", "figure_submission_discipline_followup", "figure_set_composition", 1]],
+  );
+
+  // A set of composites holds nothing, and neither does a deck venue's set,
+  // which is composed on its slides.
+  const composed = { target_venue: VENUE, figures: [paper.figures[0]] };
+  const clear = paperRubric(composed).find(({ name }) => name === "figure_set_composition");
+  assert.deepEqual([clear.score, clear.blocking, clear.reasons], [100, false, []]);
+  assert.deepEqual(paperFigureRubricFollowupActions([clear]), []);
+  const deck = { ...paper, target_venue: { ...VENUE, format: { figure_submission: "figure_deck" } } };
+  assert.equal(paperRubric(deck).find(({ name }) => name === "figure_set_composition").blocking, false);
+});
+
+function texLab() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "figure-composition-"));
+  const image = (name) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, "png");
+    return file;
+  };
+  return { dir, image };
+}
+
+test("a composite spans the text width, and the text cites its panels by letter", () => {
+  const { image } = texLab();
+  const paper = {
+    title: "T",
+    abstract: { summary: "A." },
+    sections: [{
+      heading: "Results",
+      text: "Figure 1a draws the instance and Figure 1b the rates. Figure 2 shows the control, and Figure gap-distribution the spread."
+        + " Figure yaw-case(b) gives the errors. Figure 3 and Figure 9c stay as written.",
+    }],
+    figures: [
+      { id: "1", path: image("one.png"), caption: "**Headline.** (a) Instance.", span: "text", replaces: ["gap-distribution", "2"] },
+      { id: "2", path: image("two.png"), caption: "Control.", span: "column" },
+      { id: "yaw-case", path: image("three.png"), caption: "Case." },
+    ],
+    references: [],
+  };
+  const tex = renderVenuePaperTex(paper, { documentclass: "\\documentclass[conference]{IEEEtran}", preamble: [] });
+  // The composite is a two-column float at the text width; the others stay in the column.
+  assert.match(tex, /\\setcounter\{figure\}\{0\}\n\\begin\{figure\*\}\[t\]\n\\centering\n\\includegraphics\[width=\\textwidth\]\{[^}]*one\.png\}\n\\caption\{\\textbf\{Headline\.\} \(a\) Instance\.\}\n\\label\{fig:1\}\n\\end\{figure\*\}/);
+  assert.equal(tex.match(/\\begin\{figure\}\[t\]\n\\centering\n\\includegraphics\[width=\\linewidth\]/g).length, 2);
+  assert.equal(tex.match(/\\end\{figure\}/g).length, 2);
+  // A panel citation keeps its letter behind the figure's number.
+  assert.ok(tex.includes("Figure~\\ref{fig:1}a draws the instance and Figure~\\ref{fig:1}b the rates."));
+  // A figure's own id wins over an id another figure says it took in.
+  assert.ok(tex.includes("Figure~\\ref{fig:2} shows the control"));
+  // A figure folded into the composite is found there until the text is revised.
+  assert.ok(tex.includes("Figure~\\ref{fig:1} the spread"));
+  assert.ok(tex.includes("Figure~\\ref{fig:yaw-case}(b) gives the errors"));
+  // The third figure is cited by its position; a figure that does not exist stays text.
+  assert.ok(tex.includes("Figure~\\ref{fig:yaw-case} and Figure 9c stay as written."));
+});
+
+test("a figure is printed where the text first cites it, under its number in the figure list", () => {
+  // MEASURED ON cycle-a-20260919, 2026-12-03 (paper v0215): every
+  // float followed the last section, so three pages of text carried no figure
+  // and all four figures filled page four.
+  const { image } = texLab();
+  const paper = {
+    title: "T",
+    abstract: { summary: "A." },
+    sections: [
+      { heading: "Introduction", text: "The problem.\n\nFigure 2a shows the case first." },
+      { heading: "Results", text: "Figure 1 gives the rates, and Figure 2b the errors.\n\nNothing cites the third." },
+    ],
+    figures: [
+      { id: "1", path: image("one.png"), caption: "Rates.", span: "text" },
+      { id: "2", path: image("two.png"), caption: "Case.", span: "text" },
+      { id: "3", path: image("three.png"), caption: "Spare." },
+    ],
+    references: [{ key: "a", citation: "A. Author. A paper. 2026." }],
+  };
+  const tex = renderVenuePaperTex(paper, { documentclass: "\\documentclass[conference]{IEEEtran}", preamble: [] });
+  const at = (text) => {
+    const index = tex.indexOf(text);
+    assert.ok(index >= 0, text);
+    return index;
+  };
+  const order = [
+    "The problem.",
+    "\\setcounter{figure}{1}\n\\begin{figure*}[t]", "\\label{fig:2}",
+    "Figure~\\ref{fig:2}a shows the case first.",
+    "\\section{Results}",
+    "\\setcounter{figure}{0}\n\\begin{figure*}[t]", "\\label{fig:1}",
+    "Figure~\\ref{fig:1} gives the rates, and Figure~\\ref{fig:2}b the errors.",
+    "Nothing cites the third.",
+    // A figure no paragraph cites is still printed, after the text and before the references.
+    "\\setcounter{figure}{2}\n\\begin{figure}[t]", "\\label{fig:3}",
+    "\n\\clearpage\n\\begin{thebibliography}",
+  ].map(at);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  // Each figure is written once.
+  assert.equal(tex.match(/\\begin\{figure\*?\}/g).length, 3);
+});
+
+test("a sentence that cites a panel cites its figure", () => {
+  const cited = (text, figures) => figureCitationChecks({ sections: [{ text }], figures }).map((row) => row.passed);
+  const figures = [{ id: "1", path: "/a.png" }, { id: "yaw-case", path: "/b.png" }, { id: "fig-3", path: "/c.png" }];
+  assert.deepEqual(cited("Figure 1b shows the rates.", figures), [true, false, false]);
+  assert.deepEqual(cited("Figure 12 shows the rates, and Figure 1ab is a typo.", figures), [false, false, false]);
+  assert.deepEqual(cited("Figure 2a shows the case, as does fig-3c.", figures), [false, true, true]);
+  // A panel letter is read only behind a number: another word is not a citation.
+  assert.deepEqual(cited("The yaw-cases differ.", figures), [false, false, false]);
+});
+
+test("the published figure record keeps how the illustrator composed it", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "figure-record-"));
+  fs.mkdirSync(path.join(root, "state"), { recursive: true });
+  fs.writeFileSync(path.join(root, "state", "cyc-lab-director-hypothesis.json"), JSON.stringify({ status: "selected" }));
+  const dir = path.join(root, "lanes", "cyc", "followup-illustrator-1");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "prompt.txt"), "... set inventory_complete to true only when ...");
+  fs.writeFileSync(path.join(dir, "role-plan.json"), JSON.stringify({ action_type: "paper_figure_full_set" }));
+  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ extracted_json: {
+    status: "submitted",
+    inventory_complete: true,
+    figures: [
+      {
+        id: "1", path: "/figs/1.png", caption: "c", question: " what changes at the cut ", span: "TEXT", replaces: ["2", 3, ""],
+        panels: [
+          { letter: "a", shows: "the instance", kind: "schematic", axes: { x: "x (m)", y: "y (m)" }, source_tables: ["/t.csv"] },
+          { letter: "b", shows: "the rates" }, "c", null,
+        ],
+      },
+      { id: "old", path: "/figs/old.png", caption: "o", span: "poster", panels: "three" },
+    ],
+  } }));
+  const [composite, plain] = collectAuthoredDocument({ root, cycleId: "cyc" }).figures;
+  assert.equal(composite.question, "what changes at the cut");
+  assert.equal(composite.span, "text");
+  assert.deepEqual(composite.replaces, ["2", "3"]);
+  assert.deepEqual(composite.panels, [
+    { letter: "a", shows: "the instance", kind: "schematic", axes: { x: "x (m)", y: "y (m)" } },
+    { letter: "b", shows: "the rates" },
+  ]);
+  // A figure drawn before the contract asked is recorded as it was: no empty fields.
+  for (const key of ["question", "span", "panels", "replaces"]) assert.equal(key in plain, false, key);
+});
