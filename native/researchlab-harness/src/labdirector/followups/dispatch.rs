@@ -26,6 +26,25 @@ fn document_only_mode(paths: &AppPaths, cycle_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a follow-up is the author's: it asked for the author, or it asked
+/// for no role this dispatcher opens by name and its text is about the report
+/// or a draft. A role asked for by name keeps its work whatever the text says:
+/// an engineer's brief may mention a report, and an illustrator's the draft it
+/// draws for.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03: the illustrator's
+/// paper_figure_full_set action ("draw the complete figure set the new
+/// manuscript plans (..., draft followup-author-332)") opened
+/// followup-author-333, because the word "draft" sent every request but an
+/// engineer's to the author. The author lane would have run under a repair
+/// prompt, and the figure-set stage, which counts illustrator lanes, would
+/// have asked for it again on every pass.
+fn routes_to_author(preferred_role: &str, description: &str) -> bool {
+    preferred_role == "author"
+        || (!matches!(preferred_role, "engineer" | "illustrator")
+            && (description.contains("report") || description.contains("draft")))
+}
+
 fn is_document_action(action: &Value) -> bool {
     matches!(
         action.get("preferred_role").and_then(Value::as_str),
@@ -1074,12 +1093,7 @@ pub fn dispatch_followup_lanes(
                     "read-write-scoped",
                     "followup-chronicle-",
                 )
-            } else if preferred_role == "author"
-                // An engineer's brief may mention a report or a draft; the role
-                // it asked for is not an author's.
-                || (preferred_role != "engineer"
-                    && (description.contains("report") || description.contains("draft")))
-            {
+            } else if routes_to_author(preferred_role, description) {
                 (
                     "author",
                     "codex-agent",
@@ -1476,6 +1490,17 @@ pub fn dispatch_followup_lanes(
 #[cfg(test)]
 mod failed_literature_recovery_dispatch_tests {
     use super::*;
+
+    #[test]
+    fn a_role_asked_for_by_name_is_not_rerouted_by_the_words_of_its_task() {
+        let figure_set = "draw the complete figure set the new manuscript plans (full figure set k, draft followup-author-332)";
+        assert!(!routes_to_author("illustrator", figure_set), "the figure set is the illustrator's");
+        assert!(!routes_to_author("engineer", "rebuild the runner and report the draft log"));
+        assert!(routes_to_author("author", "cite the figure"));
+        assert!(routes_to_author("", "revise the report"), "an unaddressed request about the report is still the author's");
+        assert!(routes_to_author("lab-runner", "regenerate the draft tables"));
+        assert!(!routes_to_author("", "rerun the evaluation"));
+    }
     use tempfile::TempDir;
 
     fn test_paths(runtime_root: &Path) -> AppPaths {
