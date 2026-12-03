@@ -417,6 +417,18 @@ pub fn run_lane(paths: &AppPaths, contract_path: &Path) -> Result<HarnessResult>
             } else {
                 status
             };
+            // A lane does not edit the harness it runs in (source_guard).
+            match super::source_guard::restore_harness_source_after_lane(paths, &root, &contract.lane_id) {
+                Ok(restored) if !restored.is_empty() => {
+                    append_event(
+                        &events_path,
+                        "lane_modified_harness_source",
+                        json!({ "lane_id": contract.lane_id, "restored_paths": restored }),
+                    )?;
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("source guard for {}: {error}", contract.lane_id),
+            }
             write_json(
                 &run_state_path,
                 &json!({

@@ -813,7 +813,7 @@ pub(crate) fn build_codex_prompt(
     // partial submission reached the builder in a successfully completed lane.
     let document_submission_clause = match contract.role.as_str() {
         "author" => "\n\nSet the top-level JSON status to \"submitted\" for changes ready to enter document review, including a finished repair to one part of the paper. Use \"draft\" for provisional work. Draft text stays in the lane, and experiment requests reach the LabDirector with either status. For a focused repair, start from document_review_context.paper.paper_path and use the revision fields in the Output Contract. In numbers_manifest, record each reported quantity in its own entry with its source artifact and assertion.",
-        "illustrator" => "\n\nSet the top-level JSON status to \"submitted\" when the requested figure work is ready for review. Use \"draft\" for provisional figures. Draft images stay in the lane and leave the published inventory unchanged.",
+        "illustrator" => "\n\nSet the top-level JSON status to \"submitted\" when the figures you return are finished, even if other figures in the paper still need work: each returned figure replaces the published figure with the same id and the rest of the inventory stays, so keep a figure's published id (the ids in the current paper's figures, document_review_context.paper.paper_path) to replace it, use a new id only for a new figure, and list figures to drop in remove_figure_ids. Set inventory_complete to true only when figures is the whole intended set, which then replaces the published one. Use \"draft\" only for an image you have not opened and checked. Write generators, images and scratch files inside your lane directory: the harness's own source (src/, native/, tests/, drivers/, scripts/) is not yours to edit, and an edit to it is restored when the lane ends.",
         _ => "",
     };
     let figure_work_clause =
@@ -826,7 +826,7 @@ pub(crate) fn build_codex_prompt(
         } else if contract.role == "illustrator" && scoped_figure_repair {
             "\n\nThis is an individual repair. Return only the revised figure in figures, using the exact figure_id from planner_metadata.figure_repair_request as its id, or the assigned ID in the task for an older plan. The paper keeps the other figures in its current inventory.".to_string()
         } else if contract.role == "illustrator" {
-            "\n\nReturn the complete intended inventory in figures so the paper can insert it as a set.".to_string()
+            "\n\nReturn in figures each figure you finished, under its published id; the paper keeps the rest of its inventory. A complete new set goes with inventory_complete: true.".to_string()
         } else {
             String::new()
         };
@@ -1389,7 +1389,12 @@ mod prompt_dedupe_tests {
             .unwrap();
             let prompt = build_codex_prompt(&contract, None).unwrap();
             assert!(prompt.contains("top-level JSON status to \"submitted\""), "{role}");
-            assert!(prompt.contains("Use \"draft\" for provisional"), "{role}");
+            assert!(prompt.contains("Use \"draft\" "), "{role}");
+            if role == "illustrator" {
+                // MEASURED 2026-12-03: thirty drafts in a row while figures replaced the whole set.
+                assert!(prompt.contains("each returned figure replaces the published figure with the same id"));
+                assert!(prompt.contains("is not yours to edit"));
+            }
             if role == "author" {
                 assert!(prompt.contains("each reported quantity in its own entry"));
                 assert!(prompt.contains("preserve untouched sections"));

@@ -25,6 +25,7 @@ mod queue;
 mod research_api_policy;
 mod role_plan;
 mod runtime_drivers;
+mod source_guard;
 mod windows_sandbox_readiness;
 
 pub(crate) use auth::{auth_status, import_codex_auth};

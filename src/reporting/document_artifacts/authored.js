@@ -166,7 +166,31 @@ function foldAuthoredResults(entries) {
           });
           continue;
         }
+        // MEASURED ON cycle-a-20260919, 2026-12-03: thirty
+        // illustrator lanes in a row (170 to 198, three and a half hours)
+        // returned status "draft". Each redrew one or two figures well enough
+        // to submit, but a submission replaced the whole set, so each marked its
+        // single figure provisional rather than drop the others -- and the paper
+        // kept the same figures through fourteen guide reviews. A returned
+        // figure now replaces the published one with its id and the others
+        // stay; inventory_complete replaces the set, and remove_figure_ids
+        // takes figures out.
+        if (value.length && authored.inventory_complete !== true) {
+          const merged = new Map(asArray(folded.figures).filter((figure) => figure?.id).map((figure) => [figure.id, figure]));
+          for (const figure of value) if (figure?.id) merged.set(figure.id, figure);
+          for (const id of asArray(authored.remove_figure_ids)) merged.delete(id);
+          folded.figures = [...merged.values()];
+          published = true;
+          continue;
+        }
       }
+      if (key === "remove_figure_ids" && asArray(value).length) {
+        const removed = new Set(asArray(value));
+        folded.figures = asArray(folded.figures).filter((figure) => !removed.has(figure?.id));
+        published = true;
+        continue;
+      }
+      if (key === "inventory_complete") continue;
       if (supplied(key, value)) {
         folded[key] = value;
         published = true;
