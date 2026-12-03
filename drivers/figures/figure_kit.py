@@ -22,8 +22,9 @@ What the kit does (guide section, rule):
              size in the script is the printed size (8.7 P1).
   grid       every panel spans cells of one 3 x 3 grid; a panel spans at most
              2 x 2 cells, a full-width band only for content that is a row;
-             rows are equally tall unless an emphasis is recorded; margins and
-             gutters are fixed in inches (8.3 L1-L4).
+             rows are equally tall unless an emphasis is recorded, and no row
+             or column is under half the largest; margins and gutters are
+             fixed in inches (8.3 L1-L4).
   letters    set after layout: letters of a grid column share one x at the
              left end of the leftmost label text, letters of a grid row share
              one baseline (8.4 T1a, T2).
@@ -66,8 +67,10 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Rectangle
 from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
 
-KIT_VERSION = 1
+KIT_VERSION = 2
 GRID = 3
+# The smallest grid row or column, as a share of the largest (L1, L2).
+MIN_GRID_RATIO = 0.5
 POINTS_PER_INCH = 72.0
 TEX_POINTS_PER_INCH = 72.27
 
@@ -268,6 +271,12 @@ class Figure:
                 raise ValueError("ratios are three positive numbers, one per grid line")
             if len(set(ratios)) > 1 and not str(reason or "").strip():
                 raise ValueError(f"unequal {name}'why this row or column is larger' (8.3 L2, L4)")
+            # A row or column shrunk to a sliver turns the grid into a 2 x 3 or
+            # 2 x 2 one, and a panel that spans it into one that spans three.
+            if min(ratios) < MIN_GRID_RATIO * max(ratios):
+                raise ValueError(f"grid ratios {tuple(ratios)}: a row or column under half the largest is not a line of the "
+                                 "3 x 3 grid (8.3 L1); emphasis makes a row larger, it does not remove one - give the "
+                                 "panel the cells it needs, at most 2 x 2")
         self.key_rows, self.min_font_pt, self.dpi = key_rows, float(min_font_pt), int(dpi)
         self.row_ratios, self.col_ratios = tuple(row_ratios), tuple(col_ratios)
         self.emphasis, self.col_reason = emphasis, col_reason
@@ -916,6 +925,9 @@ def self_test():
         raises("shows", lambda: fig.panel("b", rows=(2, 3), cols=(0, 1), shows=" "), "say what it shows")
         raises("tall canvas", lambda: Figure("h", "Too tall?", width_in=7.0, height_in=6.0), "at most")
         raises("emphasis", lambda: Figure("h", "Rows?", width_in=7.0, row_ratios=(2, 1, 1)), "emphasis=")
+        raises("thin row", lambda: Figure("h", "Rows?", width_in=7.0, row_ratios=(1.1, 0.9, 0.1), emphasis="two rows"), "under half the largest")
+        raises("thin column", lambda: Figure("h", "Columns?", width_in=7.0, col_ratios=(0.8, 0.8, 2.2), col_reason="wide frame"), "under half the largest")
+        Figure("h", "Emphasis?", width_in=7.0, row_ratios=(1.4, 1, 1), emphasis="headline row", col_ratios=(1, 1, 2), col_reason="wide frame")
         raises("question", lambda: Figure("h", " ", width_in=7.0), "one question")
         raises("width", lambda: Figure("h", "Width?"), "printed width")
         fig = Figure("h", "From the venue?", canvas={"text_width_in": 7.16, "column_width_in": 3.5, "text_height_in": 9.6}, span="column")

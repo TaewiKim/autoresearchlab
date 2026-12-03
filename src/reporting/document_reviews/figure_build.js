@@ -64,7 +64,22 @@ function figureBuild(figure) {
   if (!digest) return { problem: "no image" };
   if (digest !== manifest.image.sha256) return { problem: "image changed after its checks ran" };
   if (manifest.supplementary) return { problem: "built as a supplementary figure" };
+  if (thinGridLine(manifest)) return { problem: "a grid row or column under half the largest" };
   return { manifest };
+}
+
+// Section 8.3, L1: one 3 x 3 grid, and no panel spans more than two rows or
+// two columns. MEASURED ON cycle-a-20260919, 2026-12-03
+// (followup-illustrator-218, kit version 1): two of three figures gave the
+// third row a ratio of 0.11 and 0.15 against 1.1, so that a panel spanning
+// "two rows" ran the full height. Kit version 2 refuses such a grid; a figure
+// an earlier kit built is read here.
+const MIN_GRID_RATIO = 0.5;
+function thinGridLine(manifest) {
+  return [manifest?.grid?.row_ratios, manifest?.grid?.col_ratios].some((ratios) => {
+    const values = asArray(ratios).map(Number).filter((value) => Number.isFinite(value) && value > 0);
+    return values.length > 1 && Math.min(...values) < MIN_GRID_RATIO * Math.max(...values) - 1e-9;
+  });
 }
 
 // The panels the kit laid out, when it built the figure; null otherwise.
@@ -90,7 +105,8 @@ function figureBuildReasons(paper) {
   return [`Section 8.7: ${figures.length === 1 ? `figure ${named} is not a checked build` : `figures ${named} are not checked builds`}`
     + ` of the figure kit; draw each with ${KIT_PATH}, whose finish() runs the guide's layout checks and writes the`
     + " manifest beside the image only when none fires, and return the record it gives (path, manifest, panels,"
-    + " layout_check)"];
+    + " layout_check); every row and column of its 3 x 3 grid is at least half the largest, and a panel spans at most"
+    + " 2 x 2 of them"];
 }
 
 module.exports = { KIT_PATH, figureBuild, builtPanelCount, unbuiltFigures, figureBuildReasons };

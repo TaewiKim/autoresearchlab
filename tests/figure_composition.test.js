@@ -215,6 +215,15 @@ test("a figure the kit did not build, or whose image changed after its checks, h
   const loose = image("loose.png");
   const spare = image("spare.png");
   writeFigureManifest(spare, { supplementary: true });
+  // A row or column shrunk to a sliver takes a panel past the two-cell span
+  // (section 8.3, L1): followup-illustrator-218 gave a third row 0.11 of 1.11.
+  const thin = image("thin.png");
+  writeFigureManifest(thin, { rowRatios: [1.11, 0.93, 0.11] });
+  assert.equal(figureBuild({ path: thin }).problem, "a grid row or column under half the largest");
+  writeFigureManifest(thin, { colRatios: [0.87, 0.87, 2.2] });
+  assert.equal(figureBuild({ path: thin }).problem, "a grid row or column under half the largest");
+  writeFigureManifest(thin, { rowRatios: [1.14, 0.89, 0.89], colRatios: [1, 1, 2] });
+  assert.equal(figureBuild({ path: thin }).problem, undefined);
   const paper = {
     target_venue: VENUE,
     figures: [
