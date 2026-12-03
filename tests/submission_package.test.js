@@ -77,6 +77,17 @@ test("the artifacts are the ones this manuscript cites, generators included", ()
     "the generator ships too: a figure is only rebuildable from the data if the script travels with it",
   );
   assert.equal(pkg.parts.artifacts.length, 2, "cited once, bundled once");
+
+  // A generator built on the figure kit imports it, so the kit ships with it.
+  const { writeFigureManifest } = require("./helpers/figure_manifest");
+  const built = makePaper(scratch());
+  writeFigureManifest(built.png);
+  const kit = path.resolve(__dirname, "..", "drivers", "figures", "figure_kit.py");
+  const withKit = buildSubmissionPackage({ root: path.dirname(path.dirname(built.paperPath)), cycleId: "cycle", paperPath: built.paperPath });
+  const shipped = withKit.parts.artifacts.find((item) => item.path === kit);
+  assert.ok(shipped && shipped.present, "the kit a generator imports");
+  assert.match(shipped.bundle_name, /^artifacts\/\d+-figure_kit\.py$/);
+  assert.equal(withKit.parts.artifacts.length, 3);
 });
 
 test("a cited artifact that is not on disk blocks the package", () => {

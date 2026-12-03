@@ -32,6 +32,10 @@ const path = require("path");
 const { ensureDir, writeJson } = require("../shared/json");
 const { figureSourceTables } = require("./figure_sources");
 const { fileSha256, renderAssetPath } = require("./document_reviews/guide_review");
+const { KIT_PATH, figureBuild } = require("./document_reviews/figure_build");
+
+// The figure kit ships with the harness (drivers/figures/figure_kit.py).
+const KIT_FILE = path.resolve(__dirname, "..", "..", KIT_PATH);
 
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -180,6 +184,10 @@ function citedArtifacts(paper) {
     // rebuildable from the data at any time, which is only true if the script
     // travels with the data.
     for (const item of splitPaths(generator)) cited.add(item);
+    // A generator built on the figure kit imports it (the kit wrote the
+    // figure's manifest): the script rebuilds the figure only if the kit
+    // travels with it.
+    if (text(figure?.manifest) || figureBuild(figure).manifest) cited.add(KIT_FILE);
   }
   for (const item of asArray(paper?.supplementary_material)) {
     for (const source of splitPaths(item?.source_artifact)) cited.add(source);
