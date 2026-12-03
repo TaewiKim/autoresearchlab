@@ -46,7 +46,7 @@ const { buildPaperReview, buildReportReview } = require("../src/reporting/docume
 const { pastWritingStages } = require("./helpers/writing_stage");
 const { refereesAccept } = require("./helpers/referee_reviews");
 const { writeFigureManifest, DESIGNED_SET, DRAWN_SET, DESIGNED_FIGURE } = require("./helpers/figure_manifest");
-const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, fullDraftKey } = require("../src/reporting/document_reviews/writing_rounds");
+const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, fullDraftKey, figureSetKey } = require("../src/reporting/document_reviews/writing_rounds");
 const { applyAuthoredDocument, collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { buildSubmissionPackage, citedArtifacts } = require("../src/reporting/submission_package");
 const { applyDirectorExperimentDecisions, recordExperimentRequests } = require("../src/reporting/experiment_requests");
@@ -1393,7 +1393,7 @@ test("an author can resolve a caption finding after the full figure set has been
   const lane = (laneId, actionType, age, payload, status = "completed") => {
     const finishedMs = now - age * MINUTE;
     const dir = addFinishedLane(cwd, { laneId, actionType, finishedMs, status });
-    const action = { type: actionType, writing_stage: { draft_key: key } };
+    const action = { type: actionType, writing_stage: { draft_key: actionType === FULL_FIGURE_SET_ACTION ? figureSetKey(key) : key } };
     const plan = path.join(dir, "role-plan.json");
     writeJson(plan, { ...JSON.parse(fs.readFileSync(plan)), source_brief_id: "paper-review",
       planner_metadata: { review_action: { review_action: action } } });

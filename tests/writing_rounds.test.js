@@ -6,7 +6,7 @@ const os = require("os");
 const fs = require("fs");
 
 const {
-  FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, STAGE_ATTEMPTS, fullDraftKey, paceWritingActions, writingStages,
+  FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, STAGE_ATTEMPTS, fullDraftKey, figureSetKey, paceWritingActions, writingStages,
 } = require("../src/reporting/document_reviews/writing_rounds");
 const { collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { guideReviewAssessment, renderedPaperHash } = require("../src/reporting/document_reviews/guide_review");
@@ -29,7 +29,11 @@ function lab() {
   // The role plan is shaped as the dispatcher writes it: the review's own action
   // sits under the queued action it was ranked as (labdirector/plan/task_graph.rs,
   // followups/dispatch.rs). `flat` is a plan written without that wrapper.
-  const lane = (name, { action, at, state = "completed", authored = null, brief = "paper-review", stageKey = key, minutes = 5, flat = false }) => {
+  const lane = (name, {
+    action, at, state = "completed", authored = null, brief = "paper-review",
+    // A figure set is drawn under the draft's key and the figure contract's.
+    stageKey = action === FULL_FIGURE_SET_ACTION ? figureSetKey(key) : key, minutes = 5, flat = false,
+  }) => {
     const dir = path.join(root, "lanes", "cyc", name);
     fs.mkdirSync(dir, { recursive: true });
     const reviewAction = { type: action, preferred_role: "author", writing_stage: { draft_key: stageKey } };
@@ -367,4 +371,27 @@ test("a writer can render its draft as the paper would print it, and nothing is 
   assert.equal(result.paper.title, "New");
   assert.equal(fs.readFileSync(publishedPath, "utf8"), before, "the published paper is untouched");
   assert.deepEqual(fs.readdirSync(papers), ["cyc-paper-v0001.json"]);
+});
+
+test("a figure set drawn under an earlier figure contract is drawn again from the same manuscript", () => {
+  // OWNER DECISION 2026-12-03: the figures are held to the presentation
+  // standard. followup-illustrator-218 drew its set before the standard, in
+  // fourteen minutes; the manuscript it drew for stands.
+  const { root, key, lane } = lab();
+  lane("followup-author-338", { action: FULL_DRAFT_ACTION, at: T0, authored: fullDraft(), minutes: 20 });
+  lane("followup-illustrator-218", { action: FULL_FIGURE_SET_ACTION, at: T0 + 25 * MIN, authored: fullSet, minutes: 14, stageKey: key });
+  const stages = writingStages({ root, cycleId: "cyc", now: T0 + 60 * MIN });
+  assert.equal(stages.stage, "full_figure_set");
+  assert.equal(stages.figure_key, figureSetKey(key));
+  assert.notEqual(stages.figure_key, key);
+  assert.equal(stages.figures.attempts, 0);
+  const due = pace(root, { available: true, round_anchor_ms: null, pending_blocker: "R14: no review yet" }, T0 + 60 * MIN);
+  // The reviews wait for the figures that are about to replace the ones in the paper.
+  assert.deepEqual(types(due), [FULL_FIGURE_SET_ACTION, "author_requested_experiment"]);
+  assert.equal(due.actions[0].writing_stage.draft_key, figureSetKey(key));
+  assert.equal(due.actions[0].writing_stage.draft_lane, "followup-author-338");
+  // Drawn under the current contract, the set goes to review; the draft is not written again.
+  lane("followup-illustrator-219", { action: FULL_FIGURE_SET_ACTION, at: T0 + 61 * MIN, authored: fullSet, minutes: 90 });
+  const after = pace(root, { available: true, round_anchor_ms: null, pending_blocker: "R14: no review yet" }, T0 + 160 * MIN);
+  assert.deepEqual(types(after), ["writing_guide_review", "author_requested_experiment"]);
 });

@@ -47,6 +47,16 @@ const FIGURE_CHECK_ACTION = "figure_claim_verification";
 // question and several panels each, drawn at the full text width
 // (runtime/codex_prompt.rs; writing guide section 8).
 const FULL_DRAFT_VERSION = 2;
+// Bump to have every cycle draw its figure set again, from the manuscript it
+// has, under a changed figure contract.
+// 2 (2026-12-03, owner decision): the figures are held to the presentation
+// standard (docs/presentation-standard.md): designed from a brief, drawn with
+// the paper's own style sheet on the top model, critiqued on the render.
+// MEASURED ON cycle-a-20260919, 2026-12-03: the set of
+// followup-illustrator-218 was drawn in fourteen minutes in the plotting
+// library's typeface; a repair round is asked to fix findings one by one, and
+// the whole set is what has to be designed again.
+const FULL_FIGURE_SET_VERSION = 2;
 const STAGE_ATTEMPTS = 3;
 // A lane with no final status that has written nothing for this long is not
 // running. The longest writing lane is 90 minutes and logs throughout.
@@ -177,6 +187,11 @@ function fullDraftKey({ root, cycleId }) {
   return crypto.createHash("sha256").update(`${FULL_DRAFT_VERSION}\n${identity}`).digest("hex").slice(0, 16);
 }
 
+// The key a full figure set is drawn under: the draft's, and the figure contract's.
+function figureSetKey(draftKey) {
+  return FULL_FIGURE_SET_VERSION === 1 ? draftKey : `${draftKey}-f${FULL_FIGURE_SET_VERSION}`;
+}
+
 // Where one stage stands: done by a published lane, open, due, or given up.
 function stageStatus(lanes, actionType, key, accepts) {
   const mine = lanes.filter((lane) => lane.action_type === actionType && lane.draft_key === key);
@@ -198,10 +213,12 @@ function writingStages({ root, cycleId, now = Date.now() }) {
   const lanes = writerLanes({ root, cycleId, now });
   const key = fullDraftKey({ root, cycleId });
   const draft = stageStatus(lanes.author, FULL_DRAFT_ACTION, key, (lane) => lane.has_sections);
-  const figures = stageStatus(lanes.illustrator, FULL_FIGURE_SET_ACTION, key, (lane) => lane.figure_count > 0);
+  const figureKey = figureSetKey(key);
+  const figures = stageStatus(lanes.illustrator, FULL_FIGURE_SET_ACTION, figureKey, (lane) => lane.figure_count > 0);
   const stage = !draft.settled ? "full_draft" : draft.done && !figures.settled ? "full_figure_set" : "review_rounds";
   return {
     key,
+    figure_key: figureKey,
     stage,
     draft,
     figures,
@@ -256,12 +273,12 @@ function fullFigureSetAction({ stages, actions, paperPath }) {
     target_rubric: "full_figure_set",
     required_for_gate: true,
     writing_stage: {
-      stage: "full_figure_set", draft_key: stages.key, attempt, current_paper_path: paperPath || null,
+      stage: "full_figure_set", draft_key: stages.figure_key, attempt, current_paper_path: paperPath || null,
       draft_lane: stages.draft.done?.lane_id || null,
     },
     blocker_reasons: knownFindings(actions, "illustrator"),
     description:
-      `draw the complete figure set the new manuscript plans (full figure set ${stages.key}, draft ${stages.draft.done?.lane_id || "unknown"}):`
+      `draw the complete figure set the new manuscript plans (full figure set ${stages.figure_key}, draft ${stages.draft.done?.lane_id || "unknown"}):`
       + " every figure in the manuscript's figure plan under its planned id, drawn from the verified result tables,"
       + " each opened and checked; this replaces the published figures",
   };
@@ -414,6 +431,6 @@ function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, st
 }
 
 module.exports = {
-  FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, FULL_DRAFT_VERSION, STAGE_ATTEMPTS,
-  fullDraftKey, paceWritingActions, writerLanes, writingStages,
+  FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, FULL_DRAFT_VERSION, FULL_FIGURE_SET_VERSION, STAGE_ATTEMPTS,
+  fullDraftKey, figureSetKey, paceWritingActions, writerLanes, writingStages,
 };
