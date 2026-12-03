@@ -45,6 +45,10 @@ What the kit does (guide section, rule):
   proof      proof() writes the render at 100% and in greyscale without
              failing, so that it can be looked at and critiqued before it is
              finished.
+  evidence   what each panel shows is counted on the render: the values its
+             marks stand for and the numbers printed on it. measure() returns
+             the counts and the manifest records them (presentation standard
+             F2, F4).
   output     finish() writes the PNG that was checked and the vector PDF the
              paper includes (live text, the same canvas).
   manifest   <name>.manifest.json: style, canvas, grid, panels, check counts
@@ -57,7 +61,8 @@ the common key; a title on a panel; text under the minimum size; a hyphen for
 a minus sign; a label or key on a data mark; text outside its box; the common
 key past the edge, over a panel or over two rows; axes the kit did not make
 (an inset is made with inset(), a colour bar with colorbar()); a mark in the
-plotting library's default colours; fewer than two panels.
+plotting library's default colours; a plot panel that shows no more than a
+sentence carries; fewer than two panels.
 
 `python figure_kit.py self-test` builds a clean figure and one violating
 figure per check and asserts that each check fires.
@@ -84,13 +89,13 @@ from cycler import cycler
 from matplotlib import colors as mcolors
 from matplotlib import font_manager
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.collections import LineCollection, PathCollection, PolyCollection
+from matplotlib.collections import LineCollection, PathCollection, PolyCollection, QuadMesh
 from matplotlib.figure import Figure as MplFigure
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Rectangle
 from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
 
-KIT_VERSION = 3
+KIT_VERSION = 4
 GRID = 3
 # The smallest grid row or column, as a share of the largest (L1, L2).
 MIN_GRID_RATIO = 0.5
@@ -120,8 +125,22 @@ CHECKS = (
     "text_past_figure_edge", "text_in_another_panel", "text_on_text", "panel_on_panel",
     "figure_level_text", "panel_title", "text_under_minimum", "hyphen_for_minus",
     "label_on_data", "text_outside_box", "key_placement", "key_rows", "unregistered_axes",
-    "library_default_colour", "panel_count",
+    "library_default_colour", "sparse_panel", "panel_count",
 )
+
+# What a sentence or a small table carries; a plot panel shows more
+# (presentation standard F2, F4 and section 4.2: "a large panel with two
+# points", "a mean without its units").
+#
+# MEASURED ON cycle-a-20260919, 2026-12-03 (followup-illustrator-219,
+# kit version 3, the top model with the design method): Figure 1c was three
+# frames of two points each on 11 square inches, drawn from a table of 1,104
+# paired rollouts in 46 fits that the generator had already loaded; 1d was
+# three frames of one interval each. The illustrator scored the density of
+# both at the bar in its own critique. A count on the render does not depend
+# on who is scoring.
+MIN_PANEL_VALUES = 12
+MIN_FRAME_VALUES = 4
 
 # ---------------------------------------------------------------- the paper's style sheet
 #
@@ -740,6 +759,7 @@ class Figure:
             raise ValueError("an inset lies inside its panel: bounds are fractions of the panel's Axes")
         box = ax.get_position()
         child = self.fig.add_axes([box.x0 + x * box.width, box.y0 + y * box.height, width * box.width, height * box.height])
+        child._kit_part = "inset"
         panel.axes.append(child)
         return child
 
@@ -752,6 +772,7 @@ class Figure:
             raise ValueError("the panel is too narrow for a colour bar; give it more cells")
         ax.set_position([box.x0, box.y0, box.width - width - pad - labels, box.height])
         bar_axes = self.fig.add_axes([box.x1 - labels - width, box.y0, width, box.height])
+        bar_axes._kit_part = "colorbar"
         panel.axes.append(bar_axes)
         bar = self.fig.colorbar(mappable, cax=bar_axes)
         bar.outline.set_linewidth(self.style["strokes_pt"]["axis"])
@@ -903,8 +924,111 @@ class Figure:
                 clouds.append((keep(_densify(vertices), patch), patch.get_linewidth() / 2 * scale))
         return clouds, [box for box in boxes if box is not None]
 
+    def _evidence(self, panel, renderer):
+        """What one panel shows, counted on the render (presentation standard F2, F4).
+
+        values: the distinct places its data marks take - a point, a vertex of
+        a curve, a bar, an end of an interval, a drawn shape, a cell of an
+        image or a mesh. A rule (axhline, axvline, a span, a straight dashed
+        line, anything unmarked in the style's reference colour) and a leader
+        are not data, and two marks on one spot are one. printed_numbers and
+        printed_words: the numbers and the words written inside the panel,
+        its axes apart.
+        """
+        grain = 0.5 * self.dpi / POINTS_PER_INCH
+        reference = mcolors.to_hex(PALETTE["reference"])
+        frames, inset_values, printed, words = [], 0, 0, 0
+
+        def is_reference(colours):
+            try:
+                rows = mcolors.to_rgba_array(colours)
+            except (ValueError, TypeError):
+                return False
+            return len(rows) > 0 and all(mcolors.to_hex(row[:3]) == reference for row in rows)
+
+        for ax in panel.axes:
+            part = getattr(ax, "_kit_part", None)
+            if part == "colorbar":
+                continue
+            clip = ax.get_window_extent(renderer)
+            places, cells = set(), 0
+
+            def note(points, artist):
+                points = np.asarray(points, dtype=float).reshape(-1, 2)
+                points = points[np.isfinite(points).all(axis=1)]
+                if artist.get_clip_on() and len(points):
+                    inside = ((points[:, 0] >= clip.x0 - 1) & (points[:, 0] <= clip.x1 + 1)
+                              & (points[:, 1] >= clip.y0 - 1) & (points[:, 1] <= clip.y1 + 1))
+                    points = points[inside]
+                places.update(map(tuple, np.round(points / grain).astype(int).tolist()))
+
+            for line in ax.lines:
+                if not line.get_visible() or line.get_gid() == LEADER:
+                    continue
+                drawn = line.get_linestyle() not in ("None", "", " ", "none")
+                marked = line.get_marker() not in (None, "None", "", " ", "none")
+                if not (drawn or marked):
+                    continue
+                vertices = line.get_transform().transform_path(line.get_path()).vertices
+                if not marked:
+                    straight = len(vertices) <= 2
+                    if is_reference(line.get_color()) or (straight and (line.get_transform() is not ax.transData
+                                                                        or line.get_linestyle() not in ("-", "solid"))):
+                        continue
+                note(vertices, line)
+            for collection in ax.collections:
+                if not collection.get_visible() or collection.get_gid() == LEADER:
+                    continue
+                if isinstance(collection, QuadMesh):
+                    values = collection.get_array()
+                    cells += int(np.size(values)) if values is not None else 0
+                    continue
+                offsets = np.ma.filled(np.ma.asarray(collection.get_offsets(), dtype=float), np.nan).reshape(-1, 2)
+                if isinstance(collection, PathCollection) or len(offsets) > 1:
+                    note(collection.get_offset_transform().transform(offsets), collection)
+                    continue
+                if isinstance(collection, LineCollection) and is_reference(collection.get_edgecolor()):
+                    continue
+                for path in collection.get_paths():
+                    note(collection.get_transform().transform_path(path).vertices, collection)
+            for patch in ax.patches:
+                if not patch.get_visible() or patch.get_gid() == LEADER or patch.get_data_transform() is not ax.transData:
+                    continue
+                if isinstance(patch, Rectangle):
+                    box = patch.get_window_extent(renderer)
+                    if box.width > 0 or box.height > 0:
+                        note([[(box.x0 + box.x1) / 2, box.y1], [(box.x0 + box.x1) / 2, box.y0]][:1 if box.height > 0 else 2], patch)
+                else:
+                    vertices = patch.get_transform().transform_path(patch.get_path()).vertices
+                    vertices = vertices[np.isfinite(vertices).all(axis=1)]
+                    if len(vertices):
+                        note([vertices.mean(axis=0)], patch)
+            for image in ax.images:
+                if image.get_visible():
+                    shape = np.shape(image.get_array())
+                    cells += int(shape[0] * shape[1]) if len(shape) >= 2 else 0
+            for text in ax.texts:
+                if _shown(text):
+                    printed += len(re.findall(r"\d[\d,]*(?:\.\d+)?", text.get_text()))
+                    words += len(re.findall(r"[^\W\d_]{2,}", text.get_text()))
+            if part == "inset":
+                inset_values += len(places) + cells
+            else:
+                frames.append(len(places) + cells)
+        shown = {"values": sum(frames) + inset_values, "printed_numbers": printed, "printed_words": words,
+                 "area_in2": round(panel.rect_in[2] * panel.rect_in[3], 2)}
+        if len(frames) > 1:
+            shown["frames"] = frames
+        return shown
+
+    def measure(self):
+        """What each panel shows, as the checks counted it: [{letter, kind, values, printed_numbers, printed_words, area_in2, frames}]."""
+        self.check()
+        return [{"letter": panel.letter, "kind": panel.kind, **self._shown[panel.letter]} for panel in self.panels]
+
     def _run_checks(self, renderer):
         found = {name: [] for name in CHECKS}
+        self._shown = {panel.letter: self._evidence(panel, renderer) for panel in self.panels}
         width_px, height_px = self.width_in * self.dpi, self.height_in * self.dpi
         page = Bbox.from_extents(-0.5, -0.5, width_px + 0.5, height_px + 0.5)
 
@@ -1031,6 +1155,23 @@ class Figure:
                 found["library_default_colour"].append(
                     f"panel {panel.letter} draws in {', '.join(used)}, the plotting library's default colour cycle; "
                     "every mark takes a colour of the paper's style sheet, one meaning per colour (8.5)")
+        for panel in self.panels:
+            # A drawn panel is judged by eye (F8); a supplementary figure may be one diagnostic.
+            if panel.kind == "schematic" or self.supplementary:
+                continue
+            shown = self._shown[panel.letter]
+            frames = shown.get("frames") if panel.facets else None
+            remedy = ("show the units behind each summary (every fit, seed, trial or rollout the sources hold) or the "
+                      "evidence itself (trajectories, traces, images), join it to the panel that shares its axes, or state "
+                      "the values in the text and give the area to evidence (presentation standard F2, F4)")
+            if shown["values"] < MIN_PANEL_VALUES:
+                found["sparse_panel"].append(
+                    f"panel {panel.letter} shows {shown['values']} value(s) on {shown['area_in2']:g} square inches, "
+                    f"which a sentence or a small table carries; a plot panel shows at least {MIN_PANEL_VALUES}: {remedy}")
+            elif frames and min(frames) < MIN_FRAME_VALUES:
+                found["sparse_panel"].append(
+                    f"panel {panel.letter} repeats its frame {len(frames)} times with as few as {min(frames)} value(s) "
+                    f"in a frame; a frame shows at least {MIN_FRAME_VALUES}: put the conditions on one axis, or {remedy}")
         if len(self.panels) < 2 and not self.supplementary:
             found["panel_count"].append("a main figure is a composite: one question answered by several lettered panels "
                                         "(8, 8.3 L1); a result that would stand alone is a panel of the figure whose question it answers")
@@ -1079,7 +1220,8 @@ class Figure:
 
         A proof is for looking at: it is written whether or not a check
         fires, and it is not a figure of the paper. `path` is the PNG;
-        <name>.grey.png is written beside it.
+        <name>.grey.png is written beside it. measure() gives what each
+        panel shows, counted on the same render.
         """
         from PIL import Image
 
@@ -1146,6 +1288,7 @@ class Figure:
                 x_label = next((ax.get_xlabel() for ax in labels if ax.get_xlabel()), "")
                 y_label = next((ax.get_ylabel() for ax in labels if ax.get_ylabel()), "")
                 entry["axes"] = {"x": x_label, "y": y_label}
+            entry["evidence"] = self._shown[panel.letter]
             panels.append(entry)
         manifest = {
             "kit": "figure_kit", "kit_version": KIT_VERSION,
@@ -1209,6 +1352,8 @@ def _clean_figure(tmp, **overrides):
     b.set_ylabel("pair")
     c = fig.panel("c", rows=(1, 2), cols=(2, 3), shows="a count per unit")
     c.barh(["one", "two", "three"], [3, 5, 2], color=PALETTE["baselines_pale"][0])
+    c.scatter([2.7, 2.9, 3.1, 3.3, 4.6, 4.9, 5.1, 5.4, 1.7, 1.9, 2.1, 2.3], ["one"] * 4 + ["two"] * 4 + ["three"] * 4,
+              s=5, color=PALETTE["ink"], zorder=3)
     c.set_xlabel("count")
     d = fig.multiples("d", rows=(2, 3), cols=(0, 2), shows="the frame per condition", ncols=3)
     for index, ax in enumerate(d[0]):
@@ -1275,6 +1420,11 @@ def self_test():
         manifest = json.loads((tmp / "clean.manifest.json").read_text(encoding="utf-8"))
         if manifest["image"]["sha256"] != _sha256(tmp / "clean.png") or len(manifest["panels"]) != 5:
             failures.append("the manifest does not describe the image it was written with")
+        counted = {panel["letter"]: panel["evidence"] for panel in manifest["panels"]}
+        if not (counted["a"]["values"] == 12 and counted["b"]["values"] == 20 and counted["c"]["values"] == 15
+                and counted["d"]["frames"] == [6, 6, 6] and counted["a"]["printed_numbers"] == 0
+                and [entry["values"] for entry in fig.measure()] == [entry["values"] for entry in counted.values()]):
+            failures.append(f"the manifest does not count what each panel shows: {counted}")
         if [panel["letter"] for panel in record["panels"]] != list("abcde") or record["span"] != "text":
             failures.append("the record does not list the panels")
         if not (tmp / "clean.pdf").is_file():
@@ -1390,9 +1540,40 @@ def self_test():
         ax = fig.panel("a", rows=(0, 2), cols=(0, 2), shows="a field")
         image = ax.imshow(np.arange(12.0).reshape(3, 4), cmap="viridis", aspect="auto")
         fig.colorbar(image, ax, label="value (unit)")
-        fig.panel("b", rows=(0, 2), cols=(2, 3), shows="a line").plot([0, 1], [0, 1])
+        fig.panel("b", rows=(0, 2), cols=(2, 3), shows="a line").plot(np.arange(12), np.arange(12) ** 0.5)
         if fig.check():
             failures.append(f"a registered colour bar fails: {fig.check()}")
+        if fig.measure()[0]["values"] != 12:
+            failures.append(f"a colour bar is counted as evidence: {fig.measure()[0]}")
+
+        # A panel that shows what a sentence carries: two points, an interval, a frame of two.
+        fig = Figure("e", "Does each panel earn its area?", width_in=7.0)
+        a = fig.panel("a", rows=(0, 1), cols=(0, 1), shows="two pooled rates")
+        a.plot([0, 100], [0, 100], linestyle="--", color=PALETTE["muted"], linewidth=0.7)
+        a.axhline(50, color=PALETTE["reference"], linewidth=0.5)
+        a.plot([100], [100], marker="o", color=PALETTE["accent"])
+        a.plot([100], [68], marker="s", color=PALETTE["baselines"][0])
+        a.text(40, 20, "757/1,104")
+        b = fig.panel("b", rows=(0, 1), cols=(1, 2), shows="one interval")
+        b.errorbar([31.4], [0.5], xerr=[[25.4], [25.4]], fmt="o", color=PALETTE["ink"], capsize=2)
+        c = fig.panel("c", rows=(0, 1), cols=(2, 3), shows="the 46 units behind the interval")
+        c.scatter(np.linspace(-20, 80, 46), np.linspace(0.1, 0.9, 46), s=6, color=PALETTE["accent"])
+        c.errorbar([31.4], [0.5], xerr=[[25.4], [25.4]], fmt="o", color=PALETTE["ink"], capsize=2)
+        d = fig.multiples("d", rows=(1, 2), cols=(0, 2), shows="three points per condition", ncols=4)
+        for ax in d[0]:
+            ax.plot([0, 1, 2], [1, 2, 1.5], marker="o", color=PALETTE["accent"])
+        e = fig.schematic("e", rows=(1, 2), cols=(2, 3), shows="the construction")
+        fig.box(e, 0.05, 0.25, 0.7, 0.3, "input")
+        sparse = fig.check().get("sparse_panel", [])
+        counts = {entry["letter"]: entry for entry in fig.measure()}
+        if not (len(sparse) == 3 and sparse[0].startswith("panel a shows 2 value(s)") and sparse[1].startswith("panel b shows 3 value(s)")
+                and sparse[2].startswith("panel d repeats its frame 4 times with as few as 3 value(s)")):
+            failures.append(f"sparse_panel: expected panels a, b and d, found {sparse}")
+        a.text(40, 8, "pooled over the 46 fits")
+        counts["a"] = fig.measure()[0]
+        if not (counts["a"]["printed_numbers"] == 3 and counts["a"]["printed_words"] == 4 and counts["c"]["values"] == 49
+                and counts["d"]["frames"] == [3, 3, 3, 3]):
+            failures.append(f"the count of a panel is wrong: {counts}")
         expect("library_default_colour", lambda fig, ax: ax["a"].plot([0, 5], [0.5, 0.6], color="tab:blue"))
         expect("library_default_colour", lambda fig, ax: ax["c"].barh(["four"], [1], color="tab:orange"))
 

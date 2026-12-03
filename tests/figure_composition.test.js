@@ -457,6 +457,39 @@ test("a figure is drawn with the paper's style sheet, and a set with one", () =>
   ]);
 });
 
+test("a plot panel shows more than a sentence carries, as the kit counted it on the render", () => {
+  const { figureBuild, figureBuildReasons, panelEvidence } = require("../src/reporting/document_reviews/figure_build");
+  const { image } = texLab();
+  const shown = image("shown.png");
+  writeFigureManifest(shown, { values: [46, 12] });
+  assert.equal(figureBuild({ path: shown }).problem, undefined);
+  assert.deepEqual(panelEvidence({ path: shown }), [
+    { letter: "a", kind: "plot", shows: "quantity 1", values: 46, printed_numbers: 1, area_in2: 4.1 },
+    { letter: "b", kind: "plot", shows: "quantity 2", values: 12, printed_numbers: 1, area_in2: 4.1 },
+  ]);
+  // followup-illustrator-219, Figure 1: two pooled rates per frame and one interval per frame.
+  const sparse = image("sparse.png");
+  writeFigureManifest(sparse, { panels: 3, values: [98, 6, 9] });
+  assert.equal(figureBuild({ path: sparse }).problem,
+    "panel b shows 6, panel c shows 9: a plot panel shows at least 12 values, 4 in each repeated frame");
+  assert.equal(panelEvidence({ path: sparse }), null);
+  // A figure an earlier kit built was never counted.
+  const earlier = image("uncounted.png");
+  writeFigureManifest(earlier, { values: null });
+  assert.equal(figureBuild({ path: earlier }).problem, "built before the kit counted what each panel shows");
+  assert.match(figureBuildReasons({ figures: [{ id: "1", path: sparse }] })[0],
+    /^Section 8\.7: figure 1 \(panel b shows 6, panel c shows 9: .*\) is not a checked build of the figure kit; .* a plot panel shows at least 12 values - the units behind a summary/);
+
+  // A drawn panel is judged by eye, and a repeated frame holds four values or more.
+  const manifestPath = writeFigureManifest(image("frames.png"), { values: [5, 12] });
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  manifest.panels[0].kind = "schematic";
+  Object.assign(manifest.panels[1], { facets: 4, evidence: { values: 12, frames: [3, 3, 3, 3], printed_numbers: 0, area_in2: 6 } });
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.equal(figureBuild({ path: manifest.image.path }).problem,
+    "panel b shows 3 in a frame: a plot panel shows at least 12 values, 4 in each repeated frame");
+});
+
 test("each figure is designed against alternatives and critiqued on its render before it is finished", () => {
   const { figureDesignReasons } = require("../src/reporting/document_reviews/figure_design");
   const { DESIGNED_SET, DESIGNED_FIGURE } = require("./helpers/figure_manifest");
@@ -574,6 +607,9 @@ test("the paper includes the vector file of each figure, and the reviewer gets i
   const request = asked.actions[0].guide_review_request;
   assert.equal(fs.readFileSync(request.figure_images[0].vector_path, "utf8"), vectorBytes);
   assert.equal(request.figure_images[1].vector_path, undefined);
+  // And what the kit counted in each panel of each figure.
+  assert.deepEqual(request.figure_images[0].panels.map(({ letter, values, printed_numbers: printed }) => [letter, values, printed]),
+    [["a", 40, 1], ["b", 40, 1]]);
   // The submission ships the file the .tex includes.
   const { buildSubmissionPackage } = require("../src/reporting/submission_package");
   const shipped = buildSubmissionPackage({ root, cycleId: "c", paperPath }).parts.manuscript

@@ -56,10 +56,15 @@ const FULL_DRAFT_VERSION = 2;
 // followup-illustrator-218 was drawn in fourteen minutes in the plotting
 // library's typeface; a repair round is asked to fix findings one by one, and
 // the whole set is what has to be designed again.
-const FULL_FIGURE_SET_VERSION = 2;
+// 3 (2026-12-03): a plot panel shows more than a sentence carries (figure kit
+// version 4 counts the values each panel shows). MEASURED: five of the ten
+// panels of followup-illustrator-219 showed four to nine values each, and a
+// set an earlier kit built carries no count.
+const FULL_FIGURE_SET_VERSION = 3;
 const STAGE_ATTEMPTS = 3;
 // A lane with no final status that has written nothing for this long is not
-// running. The longest writing lane is 90 minutes and logs throughout.
+// running. The longest writing lane (the full figure set) is 120 minutes and
+// logs throughout.
 const OPEN_LANE_QUIET_MS = 2 * 60 * 60 * 1000;
 // After a day of silence a lane without a final status will not write one.
 const DEAD_LANE_QUIET_MS = 24 * 60 * 60 * 1000;

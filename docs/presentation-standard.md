@@ -149,6 +149,16 @@ A figure is never finished because its build succeeded. Checks for overlap,
 clipping and type size find faults; they do not find a figure that is correct
 and says nothing.
 
+One part of density is counted, because whoever drew a figure scores it kindly.
+The figure kit counts on the render the values each panel's marks show (a
+point, a vertex of a curve, a bar, an end of an interval, a cell of an image)
+and the numbers printed on it, and refuses a plot panel that shows fewer than
+twelve values, or fewer than four in a repeated frame: a sentence or a small
+table carries that. The remedy is never padding. Show the units behind the
+summary or the evidence itself, join the panel to one that shares its axes, or
+leave the values to the text. The count is a floor and not a score: a panel can
+pass it and still be a 2.
+
 ### 4.2 What a first reader takes for carelessness
 
 Any one of these places a figure at 2, whatever else it does well: the plotting

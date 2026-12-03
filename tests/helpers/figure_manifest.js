@@ -42,12 +42,13 @@ const STYLE = { declared: true, type_family: "TeX Gyre Heros", sha256: "a".repea
 
 function writeFigureManifest(imagePath, {
   panels = 2, supplementary = false, rowRatios = [1, 1, 1], colRatios = [1, 1, 1], style = STYLE, vector = false,
+  values = 40,
 } = {}) {
   const image = path.resolve(imagePath);
   const manifestPath = path.join(path.dirname(image), `${path.basename(image, path.extname(image))}.manifest.json`);
   fs.writeFileSync(manifestPath, JSON.stringify({
     kit: "figure_kit",
-    kit_version: 3,
+    kit_version: 4,
     span: "text",
     supplementary,
     ...(style && { style }),
@@ -55,6 +56,8 @@ function writeFigureManifest(imagePath, {
     grid: { rows: 3, cols: 3, row_ratios: rowRatios, col_ratios: colRatios },
     panels: Array.from({ length: panels }, (_, index) => ({
       letter: "abcdefghi"[index], rows: [0, 1], cols: [index % 3, (index % 3) + 1], shows: `quantity ${index + 1}`, kind: "plot",
+      // What the kit counted on the render; `values: null` is a build of an earlier kit.
+      ...(values !== null && { evidence: { values: Array.isArray(values) ? values[index] : values, printed_numbers: 1, area_in2: 4.1 } }),
     })),
     image: { path: image, sha256: createHash("sha256").update(fs.readFileSync(image)).digest("hex") },
     ...(vector && { pdf: vectorFile(image, vector) }),

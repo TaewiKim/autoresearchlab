@@ -73,7 +73,50 @@ function figureBuild(figure) {
   // plotting library's own typeface and the kit's one palette passed every
   // check here; the owner judged them far under a selective venue's level.
   if (manifest.style?.declared !== true) return { problem: "drawn without the paper's style sheet" };
+  const sparse = sparsePanels(manifest);
+  if (sparse) return { problem: sparse };
   return { manifest };
+}
+
+// Presentation standard F2 and F4: a plot panel shows more than a sentence or
+// a small table carries. MEASURED ON cycle-a-20260919, 2026-12-03
+// (followup-illustrator-219, kit version 3, the top model with the design
+// method): five of ten panels showed 4 to 9 values each (pooled rates, one
+// interval, counts) from tables of 1,104 paired rollouts in 46 fits, and the
+// lane scored their density at the bar in its own critique. Kit version 4
+// counts the values a panel's marks show on the render, refuses such a panel
+// and records the counts; a figure an earlier kit built carries none and is
+// built again.
+const MIN_PANEL_VALUES = 12;
+const MIN_FRAME_VALUES = 4;
+function sparsePanels(manifest) {
+  const panels = asArray(manifest?.panels);
+  if (!panels.length || !panels.every((panel) => Number.isFinite(Number(panel?.evidence?.values)) && panel.evidence.values !== null)) {
+    return "built before the kit counted what each panel shows";
+  }
+  const sparse = panels
+    .filter((panel) => panel.kind !== "schematic")
+    .map((panel) => {
+      const values = Number(panel.evidence.values);
+      const frames = panel.facets ? asArray(panel.evidence.frames).map(Number).filter(Number.isFinite) : [];
+      if (values < MIN_PANEL_VALUES) return `${panel.letter} shows ${values}`;
+      if (frames.length && Math.min(...frames) < MIN_FRAME_VALUES) return `${panel.letter} shows ${Math.min(...frames)} in a frame`;
+      return null;
+    })
+    .filter(Boolean);
+  return sparse.length
+    ? `panel ${sparse.join(", panel ")}: a plot panel shows at least ${MIN_PANEL_VALUES} values, ${MIN_FRAME_VALUES} in each repeated frame`
+    : null;
+}
+
+// What the kit counted in each panel of a built figure, for the review of the
+// paper's presentation: [{ letter, kind, shows, values, printed_numbers, printed_words, area_in2, frames }].
+function panelEvidence(figure) {
+  const { manifest } = figureBuild(figure);
+  if (!manifest) return null;
+  return asArray(manifest.panels).map((panel) => ({
+    letter: panel.letter, kind: panel.kind, shows: panel.shows, ...panel.evidence,
+  }));
 }
 
 // The vector file the kit wrote with the image it checked: the paper includes
@@ -147,7 +190,12 @@ function figureBuildReasons(paper) {
     + " family, sizes, strokes and palette the venue and the field fix); its finish() runs the guide's layout checks and writes the"
     + " manifest beside the image only when none fires, and return the record it gives (path, manifest, panels,"
     + " layout_check); every row and column of its 3 x 3 grid is at least half the largest, and a panel spans at most"
-    + " 2 x 2 of them"];
+    + ` 2 x 2 of them; a plot panel shows at least ${MIN_PANEL_VALUES} values - the units behind a summary (every fit, seed,`
+    + " trial or rollout the sources hold) or the evidence itself, not the summary alone (presentation standard F2, F4) -"
+    + " and what a sentence carries is stated in the text"];
 }
 
-module.exports = { KIT_PATH, figureBuild, builtPanelCount, unbuiltFigures, figureBuildReasons, kitVector, mixedStyleReasons };
+module.exports = {
+  KIT_PATH, figureBuild, builtPanelCount, unbuiltFigures, figureBuildReasons, kitVector, mixedStyleReasons, panelEvidence,
+  MIN_PANEL_VALUES,
+};

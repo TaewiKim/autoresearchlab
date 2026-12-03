@@ -25,6 +25,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { panelEvidence } = require("./figure_build");
 
 const GUIDE_PATH = "docs/writing-guide/how_to_write_a_paper_v15.md";
 // OWNER DECISION 2026-12-03: writing and figures that would not carry the paper
@@ -177,9 +178,13 @@ function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
     files.push([name, reference ? renderAssetPath(paperPath, reference) : image, sha256]);
     // The vector file the paper includes travels with the bundle's .tex.
     if (vector) files.push([vector, renderAssetPath(paperPath, vector), vectorSha]);
+    // What the figure kit counted in each panel (the values its marks show,
+    // the numbers printed on it): the reviewer scores density with it.
+    const panels = panelEvidence({ path: image });
     return { id, path: path.join(bundle, name), embedded_path: image, sha256,
       ...(reference && { tex_reference: reference }),
-      ...(vector && { vector_path: path.join(bundle, vector) }) };
+      ...(vector && { vector_path: path.join(bundle, vector) }),
+      ...(panels && { panels }) };
   });
   if (!fs.existsSync(bundle)) {
     fs.mkdirSync(parent, { recursive: true });
