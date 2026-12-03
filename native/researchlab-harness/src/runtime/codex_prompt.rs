@@ -271,7 +271,7 @@ pub(crate) const REVIEW_ROUND_RUBRIC: &str = "review_round";
 /// The whole-paper stage tasks (src/reporting/document_reviews/writing_rounds.js).
 /// `{lane_dir}` and `{cycle_id}` are filled in for the lane.
 pub(crate) const AUTHOR_FULL_DRAFT_CLAUSE: &str = "\n\nWRITE THE WHOLE PAPER (THIS LANE'S TASK; OWNER DECISION 2026-12-03). You are not repairing a manuscript. You are writing this cycle's paper from its evidence, from the first sentence to the last reference, and what you submit REPLACES the manuscript: a field you leave out is left out of the paper. Return the complete manuscript (title, abstract, every section, references, the figure plan) and every declaration the Output Contract requires. You have 90 minutes of wall clock for this lane; use them on the paper. The published paper (document_review_context.paper.paper_path) is material you may read, not a base to edit, and planner_metadata.blocker_reasons lists what reviewers found in it so the new paper does not repeat it.\n\nWork in this order.\n1. Read your part of the writing guide in full.\n2. Read the evidence catalog's catalog_md in full (planner_metadata.evidence_catalog), then open the result tables of the strong runs you will use. Build the claim-evidence ledger from the whole catalog (rules 5a and 5b): the central claim, and for each supporting claim the strong verified runs that measure it, set its scope, or exclude its nearest rival explanation. A paper that reports one contrast while the catalog holds other strong, agreeing runs that bear on the same claim - another architecture, coverage level or support distance, a control that excludes a rival explanation - has left its evidence out.\n3. Decide the venue (Stage 0) and read its length limit. Write the full paper that venue prints: the problem with a worked instance, the related work positioned against the admitted references, methods a reader could re-run, each result with its number, denominator and interval, the alternative explanations and the runs that exclude them, and the discussion. Length comes from evidence and argument, never from filler; a manuscript far under the venue's limit while strong verified runs go unreported is unfinished.\n4. Plan the figures as a storyboard in manuscript.figures (writing guide section 8). A conference paper carries three or four main figures and each one is a composite: it answers ONE question of the argument - what the problem is on a real instance and how large the headline effect is; whether the effect holds across conditions; why it arises; what excludes the rival explanation - in three or four lettered panels, each panel a quantity no other panel shows, each data panel a row of conditions rather than one point. Figure 1 draws the mechanism on one recorded instance and carries the headline number beside it. A result that would stand as a figure of one panel is a panel of the figure whose question it answers, and two figures that answer the same question are one figure; fewer than three figures is right when the evidence fills fewer. Give one entry per figure: the id the text cites (\"1\", \"2\", ... in the order the text cites them), question, the caption (a bold title phrase, then each panel by its letter), and panels, each with its letter, what it shows with the quantities it plots, and in source_tables the result table or tables it is drawn from. In the text, cite the panel a sentence rests on by its letter (\"Figure 2b\"). The illustrator composes and draws exactly this storyboard in the next lane and reads nothing else from you, so a panel you do not plan is not drawn.\n5. Write your reply JSON to draft.json in your lane directory ({lane_dir}) and render it: `node scripts/preview_paper.js --cycle {cycle_id} --draft {lane_dir}/draft.json --action paper_full_draft`. It prints the PDF path, the page count and the words per section. OPEN the PDF and read every page as the reviewer will (guide R14): a section that reads thin, a number without its denominator, a placeholder, a path, a term used before it is defined, a heading the template added. Fix draft.json and render again until the pages are the paper you mean. The figures in this preview are the previous set until the illustrator's lane has run; judge the text and where each figure is cited.\n6. Return the final JSON - the content of draft.json - with status \"submitted\". An experiment you would want is a request in additional_experiments_requested beside the complete paper written at the strength in hand (rule 1c), never a reason to return less than the paper. Return \"blocked\" only when the catalog holds no strong verified run for any claim, and say so.";
-pub(crate) const ILLUSTRATOR_FULL_FIGURE_SET_CLAUSE: &str = "\n\nDRAW THE WHOLE FIGURE SET (THIS LANE'S TASK; OWNER DECISION 2026-12-03). The manuscript has just been written again in full by {draft_lane}. That lane's reply is {draft_result}: under extracted_json it holds manuscript.figures, the storyboard (for each figure its id, the question it answers, its caption and its panels with their source tables), and manuscript.sections, the text that cites each figure and panel. Open it first. Draw EVERY figure of that storyboard under the id it gives, as one composite with the panels it lists. Where the storyboard gives a figure a single panel, or spreads one question over two figures, compose them: one figure under the first id with the other plots as its panels, and in that figure's replaces the ids it took in, so the text that cites them still finds the figure. What you return replaces the published figure set: figures is the whole set, with inventory_complete true. You have 60 minutes of wall clock for this lane.\n\n1. Read your part of the writing guide in full, then the manuscript text, so each figure carries the claim the text makes where it cites it.\n2. Draw each figure with its own generator script inside your lane directory ({lane_dir}), from the result tables the plan names (and the evidence catalog's tables where the plan is silent). Draw each composite at the venue's full text width (both columns of a two-column class) on one grid, on a canvas no taller than six tenths of its width (the reference canvas is 7.0 x 4.1 in) so that it prints at the top of a page with the text that reads it underneath, and with the text inside the image at the size it will print, 6 pt or more. Do not use, call or edit the harness's figure deck.\n3. OPEN every image you produce and check it against the guide's figure rules before it goes in the reply: scaled, labelled axes; a key for every mark; the claim's quantities plotted; nothing on the image that the guide forbids.\n4. Render the paper with your figures: write your reply JSON to draft.json in your lane directory and run `node scripts/preview_paper.js --cycle {cycle_id} --draft {lane_dir}/draft.json --role illustrator --action paper_figure_full_set`. Open the PDF and look at each figure in place, at printed size. Redraw whatever cannot be read there, and render again.\n5. Return the final JSON with status \"submitted\". A planned figure whose data no verified run holds is a gap in coverage_check, not a reason to return no figures.";
+pub(crate) const ILLUSTRATOR_FULL_FIGURE_SET_CLAUSE: &str = "\n\nDRAW THE WHOLE FIGURE SET (THIS LANE'S TASK; OWNER DECISION 2026-12-03). The manuscript has just been written again in full by {draft_lane}. That lane's reply is {draft_result}: under extracted_json it holds manuscript.figures, the storyboard (for each figure its id, the question it answers, its caption and its panels with their source tables), and manuscript.sections, the text that cites each figure and panel. Open it first. Draw EVERY figure of that storyboard under the id it gives, as one composite with the panels it lists. Where the storyboard gives a figure a single panel, or spreads one question over two figures, compose them: one figure under the first id with the other plots as its panels, and in that figure's replaces the ids it took in, so the text that cites them still finds the figure. What you return replaces the published figure set: figures is the whole set, with inventory_complete true. You have 60 minutes of wall clock for this lane.\n\n1. Read your part of the writing guide in full, then the manuscript text, so each figure carries the claim the text makes where it cites it.\n2. Draw each figure with its own generator script inside your lane directory ({lane_dir}), from the result tables the plan names (and the evidence catalog's tables where the plan is silent). Draw each composite at the venue's full text width (both columns of a two-column class) on one grid, on a canvas no taller than six tenths of its width so that it prints at the top of a page with the text that reads it underneath, and with the text inside the image at the size it will print, 6 pt or more. Do not use, call or edit the harness's figure deck.\n3. OPEN every image you produce and check it against the guide's figure rules before it goes in the reply: scaled, labelled axes; a key for every mark; the claim's quantities plotted; nothing on the image that the guide forbids.\n4. Render the paper with your figures: write your reply JSON to draft.json in your lane directory and run `node scripts/preview_paper.js --cycle {cycle_id} --draft {lane_dir}/draft.json --role illustrator --action paper_figure_full_set`. Open the PDF and look at each figure in place, at printed size. Redraw whatever cannot be read there, and render again.\n5. Return the final JSON with status \"submitted\". A planned figure whose data no verified run holds is a gap in coverage_check, not a reason to return no figures.";
 
 /// The stage a paper-review action carries. The dispatcher stores the review's
 /// own action one level down, under the queued action it was ranked as
@@ -614,41 +614,10 @@ pub(crate) fn writing_guide_clause(role: &str, cwd: &Path) -> String {
         return String::new();
     }
     let other = if role == "author" { "the illustrator (docs/writing-guide/illustrator.md) owns the figures" } else { "the author (docs/writing-guide/author.md) writes the prose" };
-    let reference = reference_figures_clause(role, cwd);
     format!(
         "
 
-WRITING GUIDE (OWNER, MANDATORY). Read {file} in full before you write anything, and work to it: {other}. It governs the paper's content, and where a rule in this prompt disagrees with it, the guide wins; this prompt's Output Contract still governs the JSON shape of your reply. Above all: the paper never describes the research process (R10), and it carries only strong results that agree with its one claim (R6) - check both after every pass. Record in self_check which of the guide's checks you ran.{reference}"
-    )
-}
-
-/// The figures of the owner's own paper, kept beside the guide that was written
-/// from it (docs/writing-guide/reference/: the four images, their captions and
-/// storyboards, and the scripts that drew them). Private like the guide, so the
-/// clause is added only where the directory is present.
-///
-/// MEASURED ON cycle-a-20260919, 2026-12-03 (paper v0215): the paper's
-/// four figures were each drawn at one column's width; two of them were a
-/// single panel lettered "a" and answered the same question, and two panels of
-/// the first held one point each. The reference paper's four figures are each a
-/// composite at the full text width with three or four panels and one question.
-/// The guide's section 8 says so in words, the writing-guide reviewer gave all
-/// four figures "yes", and every remark about composition was filed as minor.
-///
-/// OWNER DECISION 2026-12-03: the figures are held to the reference paper's.
-pub(crate) fn reference_figures_clause(role: &str, cwd: &Path) -> String {
-    const DIR: &str = "docs/writing-guide/reference";
-    if !cwd.join(DIR).join("README.md").is_file() {
-        return String::new();
-    }
-    let task = match role {
-        "illustrator" => "Open the four images and read captions.md before you design a figure, and start your figure code from scripts/lib.py (its canvas, grid, panel letters and build-failing checks) as README.md describes.",
-        "author" => "Open the four images and read captions.md before you plan manuscript.figures: each storyboard there names one question and the panels that answer it, and the figures you plan are drawn to that standard.",
-        "gatekeeper" => "Open the four images and read captions.md before you judge this paper's figures, and hold the set to that standard of composition.",
-        _ => return String::new(),
-    };
-    format!(
-        "\n\nREFERENCE FIGURES (OWNER). {DIR}/ holds the four main figures of the owner's own paper as printed, with their captions, storyboards and scripts (README.md lists them). They are the standard of composition this paper's figures are held to: composites at the full text width, one question each, three or four panels each, a worked instance beside the measured headline in Figure 1, a row of conditions in every data panel. {task} Take the composition and the checks; take none of that paper's content."
+WRITING GUIDE (OWNER, MANDATORY). Read {file} in full before you write anything, and work to it: {other}. It governs the paper's content, and where a rule in this prompt disagrees with it, the guide wins; this prompt's Output Contract still governs the JSON shape of your reply. Above all: the paper never describes the research process (R10), and it carries only strong results that agree with its one claim (R6) - check both after every pass. Record in self_check which of the guide's checks you ran."
     )
 }
 
@@ -1070,7 +1039,7 @@ pub(crate) fn build_codex_prompt(
                 "{GATEKEEPER_FIGURE_VERIFICATION_CLAUSE}\n\nUse planner_metadata.figure_verification_request for the assigned figure. Read review_inputs.image.path and each path in review_inputs.source_tables. The original image_path and source_tables identify provenance. In the verdict, set review_evidence.image_sha256 and review_evidence.source_sha256 (an array in request order) to SHA-256 hashes you compute from those pinned files. A mismatch with the request means the audit could not be bound to the assigned inputs. Write figure-verifications.json inside your own lane with a top-level figure_verifications array containing that verdict. The paper review reads this lane file after completion."
             )
         } else if contract.role == "gatekeeper" && target_rubric == "writing_guide" {
-            format!("{GATEKEEPER_WRITING_GUIDE_CLAUSE}{}", reference_figures_clause("gatekeeper", &contract.cwd))
+            GATEKEEPER_WRITING_GUIDE_CLAUSE.to_string()
         } else if let Some(clause) = referee_review_clause(target_rubric).filter(|_| contract.role == "gatekeeper") {
             clause
         } else if !writing_stage_clause(contract, role_plan, action_type).is_empty() {
@@ -1703,8 +1672,8 @@ mod prompt_dedupe_tests {
         assert_eq!(codex_timeout_seconds(&contract_for("illustrator"), Some(&compose)), 2_400);
         assert_eq!(codex_timeout_seconds(&contract_for("author"), Some(&compose)), 1_200);
 
-        // OWNER DECISION 2026-12-03: figures composed as the reference paper's
-        // are. MEASURED ON cycle-a-20260919 (paper v0215): four
+        // OWNER DECISION 2026-12-03: main figures are composites (writing guide
+        // section 8). MEASURED ON cycle-a-20260919 (paper v0215): four
         // figures at one column's width, two of them a single panel lettered
         // "a" on the same question; the plan asked for "one entry for every
         // figure the argument needs" and the set was drawn "in the venue's
@@ -1718,7 +1687,7 @@ mod prompt_dedupe_tests {
         assert!(figures.contains("as one composite with the panels it lists"));
         assert!(figures.contains("in that figure's replaces the ids it took in"));
         assert!(figures.contains("at the venue's full text width (both columns of a two-column class)"));
-        assert!(figures.contains("no taller than six tenths of its width (the reference canvas is 7.0 x 4.1 in)"));
+        assert!(figures.contains("no taller than six tenths of its width"));
         assert!(!figures.contains("in the venue's column"));
         assert!(figures.contains("COMPOSE THE SET: ONE QUESTION PER FIGURE, SEVERAL PANELS PER QUESTION (MANDATORY"));
         assert!(figures.contains("The paper review holds a main figure that has fewer than two panels."));
@@ -1801,18 +1770,6 @@ mod prompt_dedupe_tests {
         let illustrator = writing_guide_clause("illustrator", dir.path());
         assert!(illustrator.contains("docs/writing-guide/illustrator.md") && illustrator.contains("author"));
         assert_eq!(writing_guide_clause("analyst", dir.path()), "");
-        // The reference paper's figures go with the guide, where they are in the tree.
-        assert!(!author.contains("REFERENCE FIGURES") && !illustrator.contains("REFERENCE FIGURES"));
-        assert_eq!(reference_figures_clause("gatekeeper", dir.path()), "");
-        std::fs::create_dir_all(dir.path().join("docs/writing-guide/reference")).unwrap();
-        std::fs::write(dir.path().join("docs/writing-guide/reference/README.md"), "reference").unwrap();
-        let illustrator = writing_guide_clause("illustrator", dir.path());
-        assert!(illustrator.contains("REFERENCE FIGURES (OWNER). docs/writing-guide/reference/ holds the four main figures"));
-        assert!(illustrator.contains("start your figure code from scripts/lib.py"));
-        assert!(illustrator.contains("take none of that paper's content"));
-        assert!(writing_guide_clause("author", dir.path()).contains("before you plan manuscript.figures"));
-        assert!(reference_figures_clause("gatekeeper", dir.path()).contains("hold the set to that standard of composition"));
-        assert_eq!(reference_figures_clause("analyst", dir.path()), "");
         // The contracts no longer ask for what the guide forbids.
         assert!(!AUTHOR_OUTPUT_CONTRACT.contains("LIMITATIONS SECTION IS REQUIRED"));
         assert!(AUTHOR_OUTPUT_CONTRACT.contains("NO LIMITATIONS SECTION"));

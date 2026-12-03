@@ -259,9 +259,8 @@ function figureCitationChecks(paper) {
 // MEASURED ON cycle-a-20260919, 2026-12-03 (paper v0215): four
 // figures, two of them a single panel lettered "a" that answered the same
 // question (the increase of the success gap, once as a distribution and once
-// by yaw magnitude), each set in one column. The owner's own paper carries four
-// figures of three or four panels each, one question apiece. The writing-guide
-// reviewer gave all four figures "yes".
+// by yaw magnitude), each set in one column. The writing-guide reviewer gave
+// all four figures "yes".
 //
 // Counted from the panels the illustrator declares; whether the image shows
 // them is the reviewer's to check (the writing-guide review opens every image).

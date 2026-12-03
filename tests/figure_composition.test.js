@@ -10,9 +10,8 @@ const { renderVenuePaperTex } = require("../src/reporting/document_artifacts/ven
 const { figureCitationChecks, figureCompositionReasons } = require("../src/reporting/document_reviews/guide_checks");
 const { paperFigureRubricFollowupActions } = require("../src/reporting/document_reviews/requests");
 
-// OWNER DECISION 2026-12-03: the figures are held to the owner's own paper,
-// whose four figures are each a composite at the full text width that answers
-// one question in three or four panels (docs/writing-guide/reference/).
+// OWNER DECISION 2026-12-03: a main figure is a composite at the full text
+// width that answers one question in several panels (writing guide section 8).
 //
 // MEASURED ON cycle-a-20260919, 2026-12-03 (paper v0215): four
 // figures, each set in one column of a two-column class; figures 2 and 3 were

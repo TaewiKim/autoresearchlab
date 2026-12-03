@@ -45,7 +45,7 @@ const FIGURE_CHECK_ACTION = "figure_claim_verification";
 // Bump to have every cycle write its paper again under a changed stage contract.
 // 2 (2026-12-03): the figure plan is a storyboard of composite figures, one
 // question and several panels each, drawn at the full text width
-// (runtime/codex_prompt.rs; docs/writing-guide/reference/).
+// (runtime/codex_prompt.rs; writing guide section 8).
 const FULL_DRAFT_VERSION = 2;
 const STAGE_ATTEMPTS = 3;
 // A lane with no final status that has written nothing for this long is not
