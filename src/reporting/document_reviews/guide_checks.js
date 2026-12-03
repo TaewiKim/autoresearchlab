@@ -464,6 +464,17 @@ function pageLimitReasons(paper) {
     reasons.push(`Section 8.8 (Space): ${oversize} ${oversize === 1 ? "float is" : "floats are"} taller than the page in the compiled paper;`
       + " a figure and its caption fit on one page");
   }
+  // OWNER DECISION 2026-12-04: a paper has no blank space. The compiled pages
+  // are measured (document_artifacts/page_blank.js); the last page ends where
+  // the paper ends and is not.
+  const columns = { left: "its left column", right: "its right column", page: "its text area" };
+  for (const blank of Array.isArray(build.blank_space) ? build.blank_space : []) {
+    if (!blank || !Number.isInteger(blank.page) || !(blank.blank_fraction > 0)) continue;
+    reasons.push(`Section 8.8 (Space): page ${blank.page} of the compiled paper leaves ${Math.round(blank.blank_fraction * 100)}% of`
+      + ` ${columns[blank.column] || columns.page} empty; a paper has no blank space before its last page:`
+      + " open the PDF at that page and close the gap with what the page holds (a figure that leaves the rest of its page"
+      + " empty is recomposed to the height the page gives it; text is never padded to fill space)");
+  }
   return reasons;
 }
 

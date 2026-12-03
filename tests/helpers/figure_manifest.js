@@ -42,18 +42,20 @@ const STYLE = { declared: true, type_family: "TeX Gyre Heros", sha256: "a".repea
 
 function writeFigureManifest(imagePath, {
   panels = 2, supplementary = false, rowRatios = [1, 1, 1], colRatios = [1, 1, 1], style = STYLE, vector = false,
-  values = 40,
+  values = 40, aligned = true,
 } = {}) {
   const image = path.resolve(imagePath);
   const manifestPath = path.join(path.dirname(image), `${path.basename(image, path.extname(image))}.manifest.json`);
   fs.writeFileSync(manifestPath, JSON.stringify({
     kit: "figure_kit",
-    kit_version: 4,
+    kit_version: aligned ? 5 : 4,
     span: "text",
     supplementary,
     ...(style && { style }),
     canvas: { width_in: 7.14, height_in: 4.14, dpi: 400 },
     grid: { rows: 3, cols: 3, row_ratios: rowRatios, col_ratios: colRatios },
+    // The lines the kit measured the frames on; a build of an earlier kit has none.
+    ...(aligned && { alignment: { frames: panels, tolerance_in: 0.01, x_lines_in: [0.52, 2.4], y_lines_in: [0.38, 1.5] } }),
     panels: Array.from({ length: panels }, (_, index) => ({
       letter: "abcdefghi"[index], rows: [0, 1], cols: [index % 3, (index % 3) + 1], shows: `quantity ${index + 1}`, kind: "plot",
       // What the kit counted on the render; `values: null` is a build of an earlier kit.

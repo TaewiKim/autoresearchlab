@@ -75,8 +75,19 @@ function figureBuild(figure) {
   if (manifest.style?.declared !== true) return { problem: "drawn without the paper's style sheet" };
   const sparse = sparsePanels(manifest);
   if (sparse) return { problem: sparse };
+  // OWNER DECISION 2026-12-04: the figures are laid out on the grid, and the
+  // x and y axes of the panels line up. MEASURED ON
+  // cycle-a-20260919, 2026-12-03 (followup-illustrator-225, kit
+  // version 4): Figure 1 placed six frames with inset() at fractions typed by
+  // hand and Figure 3 shrank two frames with set_position; no two neighbouring
+  // x axes of Figure 1 lay on one line, and every check passed. Kit version 5
+  // refuses a frame off the lines of the grid and records the lines the
+  // frames lie on; a figure an earlier kit built records none and is built
+  // again.
+  if (!(Number(manifest.alignment?.frames) >= 1)) return { problem: UNALIGNED };
   return { manifest };
 }
+const UNALIGNED = "built before the kit held every frame to the lines of the grid (kit version 5)";
 
 // Presentation standard F2 and F4: a plot panel shows more than a sentence or
 // a small table carries. MEASURED ON cycle-a-20260919, 2026-12-03
@@ -212,7 +223,10 @@ function figureBuildReasons(paper) {
     + " layout_check); every row and column of its 3 x 3 grid is at least half the largest, and a panel spans at most"
     + ` 2 x 2 of them; a plot panel shows at least ${MIN_PANEL_VALUES} values - the units behind a summary (every fit, seed,`
     + " trial or rollout the sources hold) or the evidence itself, not the summary alone (presentation standard F2, F4) -"
-    + " and what a sentence carries is stated in the text"];
+    + " and what a sentence carries is stated in the text; every frame takes its rectangle from the grid, so that the"
+    + " x axes of frames side by side and the y axes of frames one above the other lie on one line - a panel of several"
+    + " frames is divided with frames() or multiples(), and no frame is placed with inset(), set_position or a fixed"
+    + " aspect that leaves its cell part empty (presentation standard F3)"];
 }
 
 module.exports = {

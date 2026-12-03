@@ -3,6 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
+const { pageBlankSpace } = require("./page_blank");
 
 function readJsonIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -142,8 +143,13 @@ function buildPaperPdf(paperTexPath, { templateDir = null } = {}) {
   // pdflatex breaks its terminal lines at 79 characters.
   const unbroken = lastOutput.replace(/\r?\n/g, "");
   const pages = /Output written on .*?\((\d+) pages?, \d+ bytes\)/.exec(unbroken);
-  // Written by the venue renderer where the body ends (venue_tex.js).
-  const bodyPages = /^RESEARCHLAB-BODY-PAGES=(\d+)\.$/m.exec(lastOutput);
+  // Written by the venue renderer at the end of the text and in every float
+  // (venue_tex.js BODY_PAGE_MARK): the body ends on the last page one names.
+  const bodyMarks = [...lastOutput.matchAll(/^RESEARCHLAB-BODY-PAGES=(\d+)\.$/gm)].map((mark) => Number(mark[1]));
+  const bodyPages = bodyMarks.length ? Math.max(...bodyMarks) : null;
+  // The pages that leave space empty (page_blank.js); null when the pages
+  // cannot be rendered on this machine.
+  const blankSpace = fs.existsSync(pdfPath) ? pageBlankSpace(pdfPath) : null;
   return {
     paper_pdf_path: fs.existsSync(pdfPath) ? pdfPath : null,
     paper_pdf_build: {
@@ -152,7 +158,8 @@ function buildPaperPdf(paperTexPath, { templateDir = null } = {}) {
       engine: pdflatex,
       passes: 2,
       ...(pages ? { pages: Number(pages[1]) } : {}),
-      ...(bodyPages ? { body_pages: Number(bodyPages[1]) } : {}),
+      ...(bodyPages ? { body_pages: bodyPages } : {}),
+      ...(blankSpace ? { blank_space: blankSpace } : {}),
       floats_too_large: (unbroken.match(/Float too large for page/g) || []).length,
       bytes: fs.existsSync(pdfPath) ? fs.statSync(pdfPath).size : 0,
       log_tail: lastOutput.split(/\r?\n/).slice(-8),

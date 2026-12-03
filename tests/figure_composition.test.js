@@ -144,7 +144,7 @@ test("a figure is printed where the text first cites it, under its number in the
     "Nothing cites the third.",
     // A figure no paragraph cites is still printed, after the text and before the references.
     "\\setcounter{figure}{2}\n\\begin{figure}[t]", "\\label{fig:3}",
-    "\n\\clearpage\n\\typeout{RESEARCHLAB-BODY-PAGES=",
+    "\n\\nobreak\\write16{RESEARCHLAB-BODY-PAGES=",
   ].map(at);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   // Each figure is written once.
@@ -396,6 +396,11 @@ test("the body of the compiled paper ends within the venue's page limit", (t) =>
   ]);
 
   const { paperRubric } = require("../src/reporting/document_reviews");
+  // OWNER DECISION 2026-12-04: a paper has no blank space.
+  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 8 }, build(6, { blank_space: [] }))), []);
+  const blank = pageLimitReasons(paper({ body_page_limit: 8 }, build(6, { blank_space: [{ page: 5, column: "right", blank_fraction: 0.62 }] })));
+  assert.equal(blank.length, 1);
+  assert.match(blank[0], /^Section 8\.8 \(Space\): page 5 of the compiled paper leaves 62% of its right column empty; a paper has no blank space before its last page/);
   const rubric = paperRubric(paper({ body_page_limit: 8 }, build(9)));
   const item = rubric.find(({ name }) => name === "venue_page_limit");
   assert.deepEqual([item.score, item.blocking, item.reasons.length], [80, true, 1]);
@@ -410,11 +415,15 @@ test("the body of the compiled paper ends within the venue's page limit", (t) =>
     figures: [{ id: "1", path: image("one.png"), caption: "Rates." }],
     references: [{ id: "ref-1", citation: "A. Author. A title. 2026." }],
   }, { documentclass: "\\documentclass{article}", preamble: [] });
-  assert.match(tex, /\n\\clearpage\n\\typeout\{RESEARCHLAB-BODY-PAGES=\\the\\numexpr\\value\{page\}-1\\relax\.\}\n\\begin\{thebibliography\}/);
+  // OWNER DECISION 2026-12-04: no blank space; the references follow the text.
+  assert.match(tex, /\n\\nobreak\\write16\{RESEARCHLAB-BODY-PAGES=\\the\\value\{page\}\.\}\n\\begin\{thebibliography\}/);
+  assert.doesNotMatch(tex, /\\clearpage|\\newpage/);
   const texPath = path.join(dir, "paper.tex");
   fs.writeFileSync(texPath, [
     "\\documentclass{article}", "\\begin{document}", "One.\\newpage Two.\\newpage Three.",
-    "\\clearpage", "\\typeout{RESEARCHLAB-BODY-PAGES=\\the\\numexpr\\value{page}-1\\relax.}",
+    // The references follow the text on its last page; a float that LaTeX
+    // sets on a later page than the end of the text still counts as body.
+    "\\nobreak\\write16{RESEARCHLAB-BODY-PAGES=\\the\\value{page}.}",
     "\\begin{thebibliography}{9}\\bibitem{a} A. Author. A title. 2026.\\end{thebibliography}", "\\end{document}", "",
   ].join("\n"));
   const built = buildPaperPdf(texPath);
@@ -422,8 +431,63 @@ test("the body of the compiled paper ends within the venue's page limit", (t) =>
   assert.equal(built.paper_pdf_build.passed, true);
   assert.deepEqual(
     [built.paper_pdf_build.pages, built.paper_pdf_build.body_pages, built.paper_pdf_build.floats_too_large],
-    [4, 3, 0],
+    [3, 3, 0],
   );
+  // Each of the first two pages holds one word: both are reported, and the
+  // last page is not measured. (The pages are read only where poppler is.)
+  if (built.paper_pdf_build.blank_space) {
+    assert.deepEqual(built.paper_pdf_build.blank_space.map((blank) => blank.page).filter((page, at, all) => all.indexOf(page) === at), [1, 2]);
+    assert.ok(built.paper_pdf_build.blank_space.every((blank) => blank.blank_fraction > 0.8));
+  }
+  // A float page after the end of the text is a page of the body.
+  fs.writeFileSync(texPath, [
+    "\\documentclass{article}", "\\begin{document}", "One.\\newpage Two.",
+    "\\begin{figure}[p]A float.\\write16{RESEARCHLAB-BODY-PAGES=\\the\\value{page}.}\\end{figure}",
+    "\\nobreak\\write16{RESEARCHLAB-BODY-PAGES=\\the\\value{page}.}",
+    "\\begin{thebibliography}{9}\\bibitem{a} A. Author. A title. 2026.\\end{thebibliography}", "\\end{document}", "",
+  ].join("\n"));
+  const floated = buildPaperPdf(texPath).paper_pdf_build;
+  assert.deepEqual([floated.pages, floated.body_pages], [3, 3]);
+});
+
+// OWNER DECISION 2026-12-04: a paper has no blank space. MEASURED ON
+// cycle-a-20260919, 2026-12-03: page 5 of the 20:47 render held two
+// lines of text above an empty page.
+test("the pages of the compiled paper are read for blank space", () => {
+  const { blankSpaceOfPages } = require("../src/reporting/document_artifacts/page_blank");
+  const [width, height] = [300, 400];
+  // A page of two columns of text lines; `rows` gives each column's last line.
+  const page = ({ left = 380, right = 380, wide = null } = {}) => {
+    const data = Buffer.alloc(width * height, 255);
+    const line = (y, x0, x1) => data.fill(0, y * width + x0, y * width + x1 + 1);
+    for (let y = 20; y <= 380; y += 4) {
+      if (wide && y >= wide[0] && y <= wide[1]) {
+        line(y, 20, 279);
+        continue;
+      }
+      if (y <= left) line(y, 20, 145);
+      if (y <= right) line(y, 155, 279);
+    }
+    return { width, height, data };
+  };
+  // Full pages, and a short last page: nothing to report.
+  assert.deepEqual(blankSpaceOfPages([page(), page(), page({ left: 60, right: 0 })]), []);
+  // A figure across both columns above full columns of text is a full page.
+  assert.deepEqual(blankSpaceOfPages([page({ wide: [20, 120] }), page()]), []);
+  // The 20:47 render: two lines in the left column of a page before the last.
+  assert.deepEqual(blankSpaceOfPages([page(), page({ left: 24, right: 0 }), page()]), [
+    { page: 2, column: "left", blank_fraction: 0.99 },
+    { page: 2, column: "right", blank_fraction: 1 },
+  ]);
+  // A column that stops two thirds of the way down.
+  assert.deepEqual(blankSpaceOfPages([page({ right: 250 }), page()]), [{ page: 1, column: "right", blank_fraction: 0.37 }]);
+  // The space around a heading or a float is spacing.
+  const spaced = page();
+  spaced.data.fill(255, 200 * width, 222 * width);
+  assert.deepEqual(blankSpaceOfPages([spaced, page()]), []);
+  // One page, or a page that could not be read: nothing is claimed.
+  assert.deepEqual(blankSpaceOfPages([page({ left: 24, right: 0 })]), []);
+  assert.deepEqual(blankSpaceOfPages([null, page()]), []);
 });
 
 // OWNER DECISION 2026-12-03: the figures are held to the level of a selective
@@ -513,6 +577,13 @@ test("a plot panel shows more than a sentence carries, as the kit counted it on 
   const earlier = image("uncounted.png");
   writeFigureManifest(earlier, { values: null });
   assert.equal(figureBuild({ path: earlier }).problem, "built before the kit counted what each panel shows");
+  // OWNER DECISION 2026-12-04: every frame lies on the lines of the grid. A
+  // figure a kit before version 5 built was never measured for it.
+  const unaligned = image("unaligned.png");
+  writeFigureManifest(unaligned, { aligned: false });
+  assert.equal(figureBuild({ path: unaligned }).problem, "built before the kit held every frame to the lines of the grid (kit version 5)");
+  assert.match(figureBuildReasons({ figures: [{ id: "2", path: unaligned }] })[0],
+    /^Section 8\.7: figure 2 \(built before the kit held every frame to the lines of the grid \(kit version 5\)\) is not a checked build .* the x axes of frames side by side and the y axes of frames one above the other lie on one line/);
   assert.match(figureBuildReasons({ figures: [{ id: "1", path: sparse }] })[0],
     /^Section 8\.7: figure 1 \(panel b shows 6, panel c shows 9: .*\) is not a checked build of the figure kit; .* a plot panel shows at least 12 values - the units behind a summary/);
 

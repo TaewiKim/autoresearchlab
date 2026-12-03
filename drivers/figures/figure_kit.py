@@ -10,6 +10,8 @@ script holds only what is particular to its figure: the data and the marks.
     canvas = venue_canvas_from_paper("/path/to/paper.json")   # the venue's printed widths
     fig = Figure("2", "Does the gap open at the cut?", canvas=canvas, span="text", key_rows=1)
     a = fig.panel("a", rows=(0, 2), cols=(0, 2), shows="success against the cut, every recipe")
+    # or, for a panel that holds frames of different content:
+    #   drawn, trace = fig.frames("a", rows=(0, 2), cols=(0, 2), shows="...", nrows=1, ncols=2, width_ratios=(3, 2))[0]
     b = fig.panel("b", rows=(0, 1), cols=(2, 3), shows="the gap per fit pair")
     c = fig.panel("c", rows=(1, 2), cols=(2, 3), shows="terminal error per recipe")
     d = fig.panel("d", rows=(2, 3), cols=(0, 3), shows="the reset ladder", band=True)
@@ -35,6 +37,14 @@ What the kit does (guide section, rule):
              rows are equally tall unless an emphasis is recorded, and no row
              or column is under half the largest; margins and gutters are
              fixed in inches (8.3 L1-L4).
+  alignment  every frame takes its rectangle from the grid, so the x axes of
+             frames that stand side by side lie on one line and the y axes
+             of frames that stand one above the other lie on one line. A
+             panel that holds several frames is divided with multiples()
+             (the same frame repeated) or frames() (frames of different
+             content, with ratios and spans): the divisions share their
+             lines. A frame is never placed by hand. drawing(ax) turns a
+             frame into a drawing surface in inches (8.3 L3).
   letters    set after layout: letters of a grid column share one x at the
              left end of the leftmost label text, letters of a grid row share
              one baseline (8.4 T1a, T2).
@@ -62,7 +72,9 @@ a minus sign; a label or key on a data mark; text outside its box; the common
 key past the edge, over a panel or over two rows; axes the kit did not make
 (an inset is made with inset(), a colour bar with colorbar()); a mark in the
 plotting library's default colours; a plot panel that shows no more than a
-sentence carries; fewer than two panels.
+sentence carries; fewer than two panels; a frame whose edges are off the
+lines of the grid, or a plot that does not fill its cell; frames whose axes
+nearly line up and do not.
 
 `python figure_kit.py self-test` builds a clean figure and one violating
 figure per check and asserts that each check fires.
@@ -95,8 +107,25 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Rectangle
 from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
 
-KIT_VERSION = 4
+KIT_VERSION = 5
 GRID = 3
+# Alignment (8.3 L3; presentation standard F3: "panels align to shared edges").
+#
+# OWNER DECISION 2026-12-04: the figures are laid out on the grid, and the x
+# and y axes of the panels line up.
+#
+# MEASURED ON cycle-a-20260919, 2026-12-03 (followup-illustrator-225,
+# kit version 4): Figure 1 placed six frames with inset() at fractions typed by
+# hand - inset(a, [.465 + .295 * j, .15, .21, .69]), inset(c, [x, .19, .429,
+# .255]) on a panel whose own axes were hidden - beside a panel divided with
+# multiples(), and drew three of them at a fixed aspect that shrank them inside
+# those rectangles. No two of the neighbouring x axes lay on one line. Every
+# check passed: none read where a frame was.
+#
+# An edge is on a line of the grid within ALIGN_TOL_IN. Two frames whose edges
+# are closer than ALIGN_NEAR_IN and not on one line were meant to line up.
+ALIGN_TOL_IN = 0.01
+ALIGN_NEAR_IN = 0.20
 # The smallest grid row or column, as a share of the largest (L1, L2).
 MIN_GRID_RATIO = 0.5
 POINTS_PER_INCH = 72.0
@@ -125,7 +154,7 @@ CHECKS = (
     "text_past_figure_edge", "text_in_another_panel", "text_on_text", "panel_on_panel",
     "figure_level_text", "panel_title", "text_under_minimum", "hyphen_for_minus",
     "label_on_data", "text_outside_box", "key_placement", "key_rows", "unregistered_axes",
-    "library_default_colour", "sparse_panel", "panel_count",
+    "library_default_colour", "sparse_panel", "panel_count", "axes_off_grid", "axes_misaligned",
 )
 
 # What a sentence or a small table carries; a plot panel shows more
@@ -651,6 +680,13 @@ class Figure:
             raise ValueError("the margins and gutters leave no room for the panels on this canvas")
         self._col_w = [inner_w * ratio / sum(self.col_ratios) for ratio in self.col_ratios]
         self._row_h = [inner_h * ratio / sum(self.row_ratios) for ratio in self.row_ratios]
+        # The lines of the grid, in inches from the figure's lower-left corner:
+        # the edges of the nine cells, and the edges of every division that
+        # multiples(), frames() or colorbar() makes inside a panel.
+        self._guides = {"x": set(), "y": set()}
+        self._alignment = None
+        for index in range(GRID):
+            self._guide(self._rect_in((index, index + 1), (index, index + 1)))
 
     # ------------------------------------------------------------ panels
 
@@ -661,6 +697,11 @@ class Figure:
         top = self.height_in - self.margins_in["top"] - sum(self._row_h[:r0]) - r0 * self.gaps_in["row"]
         height = sum(self._row_h[r0:r1]) + (r1 - r0 - 1) * self.gaps_in["row"]
         return (x, top - height, width, height)
+
+    def _guide(self, rect_in):
+        x, y, width, height = rect_in
+        self._guides["x"].update((x, x + width))
+        self._guides["y"].update((y, y + height))
 
     def _claim(self, letter, rows, cols, shows, kind, band):
         expected = "abcdefghi"[len(self.panels)] if len(self.panels) < 9 else None
@@ -728,6 +769,7 @@ class Figure:
         for row in range(nrows):
             for col in range(ncols):
                 rect = (x + col * (cell_w + col_gap), y + height - (row + 1) * cell_h - row * row_gap, cell_w, cell_h)
+                self._guide(rect)
                 ax = self._axes(rect)
                 if first is None:
                     first = ax
@@ -742,6 +784,87 @@ class Figure:
                 panel.axes.append(ax)
         return grid
 
+    def frames(self, letter, rows, cols, *, shows, nrows=1, ncols=2, height_ratios=None, width_ratios=None,
+               gap_in=None, spans=None, kind="plot", band=False):
+        """Frames of different content inside one panel, on a grid of the panel's own.
+
+        The panel's rectangle is divided into nrows x ncols cells
+        (height_ratios and width_ratios give their shares; gap_in is
+        (row gap, column gap) in inches, by default the figure's own
+        gutters, so that a panel of two rows divided in two meets the rows
+        beside it). Every frame's edges lie on lines its neighbours share.
+
+        Returns an nrows x ncols array of Axes, each with its own limits and
+        labels. With spans=[((r0, r1), (c0, c1)), ...] - half-open cell
+        ranges of the panel's grid - it returns one Axes per span, in order.
+        kind="schematic" is a drawn panel; drawing(ax) turns one frame into a
+        drawing surface. For the same frame repeated across conditions use
+        multiples(), which shares the limits.
+        """
+        height_ratios = tuple(height_ratios or (1,) * nrows)
+        width_ratios = tuple(width_ratios or (1,) * ncols)
+        if nrows < 1 or ncols < 1 or len(height_ratios) != nrows or len(width_ratios) != ncols or min(height_ratios + width_ratios) <= 0:
+            raise ValueError(f"panel {letter}: one positive ratio per row (height_ratios) and per column (width_ratios)")
+        if spans is None:
+            cells = [((row, row + 1), (col, col + 1)) for row in range(nrows) for col in range(ncols)]
+        else:
+            cells, taken = [], set()
+            for span in spans:
+                try:
+                    (r0, r1), (c0, c1) = span
+                except (TypeError, ValueError):
+                    raise ValueError("spans are half-open cell ranges of the panel's grid, e.g. ((0, 2), (0, 1))") from None
+                if not (0 <= r0 < r1 <= nrows and 0 <= c0 < c1 <= ncols):
+                    raise ValueError(f"panel {letter}: span {span} is outside its {nrows} x {ncols} grid")
+                held = {(row, col) for row in range(r0, r1) for col in range(c0, c1)}
+                if held & taken:
+                    raise ValueError(f"panel {letter}: span {span} takes cells another frame holds")
+                taken |= held
+                cells.append(((r0, r1), (c0, c1)))
+            if not cells:
+                raise ValueError(f"panel {letter}: spans names no frame")
+        panel = self._claim(letter, rows, cols, shows, kind, band)
+        x, y, width, height = panel.rect_in
+        row_gap, col_gap = gap_in if gap_in is not None else (self.gaps_in["row"], self.gaps_in["col"])
+        free_w, free_h = width - (ncols - 1) * col_gap, height - (nrows - 1) * row_gap
+        widths = [free_w * ratio / sum(width_ratios) for ratio in width_ratios]
+        heights = [free_h * ratio / sum(height_ratios) for ratio in height_ratios]
+        if min(widths) <= 0.3 or min(heights) <= 0.25:
+            raise ValueError(f"panel {letter}: {nrows} x {ncols} frames do not fit; give the panel more cells or smaller gaps")
+
+        def rect(span):
+            (r0, r1), (c0, c1) = span
+            left = x + sum(widths[:c0]) + c0 * col_gap
+            top = y + height - sum(heights[:r0]) - r0 * row_gap
+            tall = sum(heights[r0:r1]) + (r1 - r0 - 1) * row_gap
+            return (left, top - tall, sum(widths[c0:c1]) + (c1 - c0 - 1) * col_gap, tall)
+
+        for row in range(nrows):
+            for col in range(ncols):
+                self._guide(rect(((row, row + 1), (col, col + 1))))
+        made = []
+        for span in cells:
+            ax = self._axes(rect(span))
+            if kind == "schematic":
+                self.drawing(ax)
+            panel.axes.append(ax)
+            made.append(ax)
+        if spans is not None:
+            return made
+        grid = np.empty((nrows, ncols), dtype=object)
+        for index, ax in enumerate(made):
+            grid[index // ncols, index % ncols] = ax
+        return grid
+
+    def drawing(self, ax):
+        """Turn a frame into a drawing surface: its data units are inches from its lower-left corner, and it has no axes."""
+        self._panel_of(ax)
+        box = ax.get_position(original=True)
+        ax.set_xlim(0, box.width * self.width_in)
+        ax.set_ylim(0, box.height * self.height_in)
+        ax.set_axis_off()
+        return ax
+
     def _panel_of(self, ax):
         for panel in self.panels:
             if any(ax is own for own in panel.axes):
@@ -749,9 +872,12 @@ class Figure:
         raise ValueError("this Axes is not a panel of the figure")
 
     def inset(self, ax, bounds):
-        """An inset inside a panel: `bounds` is (x, y, width, height) as fractions of the panel's Axes.
+        """An inset inside a plot: `bounds` is (x, y, width, height) as fractions of the plot's Axes.
 
         It belongs to its panel, so its text is checked like the panel's own.
+        An inset lies in the free space of a plot whose axes are drawn. It is
+        not a way to place frames: on an Axes without axes it is a frame like
+        any other and must lie on the lines of the grid, which frames() gives.
         """
         panel = self._panel_of(ax)
         x, y, width, height = (float(value) for value in bounds)
@@ -760,6 +886,7 @@ class Figure:
         box = ax.get_position()
         child = self.fig.add_axes([box.x0 + x * box.width, box.y0 + y * box.height, width * box.width, height * box.height])
         child._kit_part = "inset"
+        child._kit_parent = ax
         panel.axes.append(child)
         return child
 
@@ -771,6 +898,7 @@ class Figure:
         if box.width - width - pad - labels <= 0.3 * box.width:
             raise ValueError("the panel is too narrow for a colour bar; give it more cells")
         ax.set_position([box.x0, box.y0, box.width - width - pad - labels, box.height])
+        self._guides["x"].add((box.x0 + box.width - width - pad - labels) * self.width_in)
         bar_axes = self.fig.add_axes([box.x1 - labels - width, box.y0, width, box.height])
         bar_axes._kit_part = "colorbar"
         panel.axes.append(bar_axes)
@@ -1021,6 +1149,107 @@ class Figure:
             shown["frames"] = frames
         return shown
 
+    def _layout_frames(self):
+        """Every Axes that sets a rectangle on the page, with its drawn edges in inches.
+
+        A colour bar belongs to its plot, and an inset that lies inside a
+        plot whose axes are drawn is in that plot's free space: neither is a
+        frame of the layout. An "inset" on an Axes without axes, or one that
+        lies outside the frame it was made on, is.
+        """
+        slack = ALIGN_TOL_IN / min(self.width_in, self.height_in)
+        frames = []
+        for panel in self.panels:
+            for index, ax in enumerate(panel.axes):
+                if getattr(ax, "_kit_part", None) == "colorbar" or not ax.get_visible():
+                    continue
+                drawn, given = ax.get_position(), ax.get_position(original=True)
+                parent = getattr(ax, "_kit_parent", None)
+                if parent is not None and parent.axison:
+                    host = parent.get_position()
+                    if (drawn.x0 >= host.x0 - slack and drawn.x1 <= host.x1 + slack
+                            and drawn.y0 >= host.y0 - slack and drawn.y1 <= host.y1 + slack):
+                        continue
+                size = (drawn.width * self.width_in, drawn.height * self.height_in)
+                cell = (given.width * self.width_in, given.height * self.height_in)
+                frames.append({
+                    "name": f"panel {panel.letter}" if len(panel.axes) == 1 else f"frame {index + 1} of panel {panel.letter}",
+                    "edges": {"left": drawn.x0 * self.width_in, "right": drawn.x1 * self.width_in,
+                              "bottom": drawn.y0 * self.height_in, "top": drawn.y1 * self.height_in},
+                    "given": {"left": given.x0 * self.width_in, "right": given.x1 * self.width_in,
+                              "bottom": given.y0 * self.height_in, "top": given.y1 * self.height_in},
+                    "size": size, "cell": cell,
+                    # Drawn at a fixed aspect, the frame is smaller than the rectangle it was given.
+                    "locked": abs(size[0] - cell[0]) > ALIGN_TOL_IN or abs(size[1] - cell[1]) > ALIGN_TOL_IN,
+                    # A picture or a drawing has no axes to line up; a plot has.
+                    "picture": not ax.axison or ax.name != "rectilinear",
+                    "placed": parent is not None,
+                })
+        return frames
+
+    def _alignment_checks(self, found):
+        frames = self._layout_frames()
+
+        def away(side, value):
+            lines = self._guides["x" if side in ("left", "right") else "y"]
+            return min((abs(value - line) for line in lines), default=math.inf)
+
+        how = ("every frame takes its rectangle from the grid: divide a panel with frames() or multiples(), whose "
+               "divisions share their lines, and never place a frame by hand (inset() on an Axes without axes, "
+               "set_position, subplots_adjust, tight_layout) (8.3 L3)")
+        for frame in frames:
+            frame["on"] = {side for side, value in frame["edges"].items() if away(side, value) <= ALIGN_TOL_IN}
+            name = frame["name"]
+            # The rectangle the frame was given, whatever it then drew in it.
+            distance = {side: away(side, value) for side, value in frame["given"].items()}
+            off = [side for side in ("left", "right", "bottom", "top") if distance[side] > ALIGN_TOL_IN]
+            if off:
+                worst = max(off, key=lambda side: distance[side])
+                found["axes_off_grid"].append(
+                    f"{name}{' (placed with inset())' if frame['placed'] else ''}: its {', '.join(off)} "
+                    f"edge{'s lie' if len(off) > 1 else ' lies'} off the lines of the grid "
+                    f"(the {worst} edge by {distance[worst]:.2f} in); {how}")
+            elif not frame["locked"]:
+                continue
+            elif not frame["picture"]:
+                found["axes_off_grid"].append(
+                    f"{name} is drawn at a fixed aspect and takes {frame['size'][0]:.2f} x {frame['size'][1]:.2f} in of its "
+                    f"{frame['cell'][0]:.2f} x {frame['cell'][1]:.2f} in cell, so its axes lie on no line another frame shares; "
+                    "a plot fills its cell: set_aspect(..., adjustable='datalim') keeps the aspect and widens the limits, "
+                    "aspect='auto' fills the cell with an image, or give the cell the shape of the data with "
+                    "frames(width_ratios=..., height_ratios=...) (8.3 L3)")
+            elif not (frame["on"] & {"left", "right"}) or not (frame["on"] & {"bottom", "top"}):
+                found["axes_off_grid"].append(
+                    f"{name}: a picture at a fixed aspect floats inside its cell ({frame['size'][0]:.2f} x {frame['size'][1]:.2f} in "
+                    f"of {frame['cell'][0]:.2f} x {frame['cell'][1]:.2f} in), with an edge on no line of the grid; give the cell the "
+                    "picture's shape with frames(width_ratios=..., height_ratios=...), or anchor the picture to the line its "
+                    "neighbours share (ax.set_anchor('NW'), or another corner or side) (8.3 L3)")
+        # Frames that stand side by side share the lines of their x axes; frames
+        # that stand one above the other share the lines of their y axes.
+        for index, first in enumerate(frames):
+            for second in frames[index + 1:]:
+                a, b = first["edges"], second["edges"]
+                beside = min(a["top"], b["top"]) - max(a["bottom"], b["bottom"]) > ALIGN_TOL_IN
+                stacked = min(a["right"], b["right"]) - max(a["left"], b["left"]) > ALIGN_TOL_IN
+                if beside == stacked:
+                    # One holds the other (a panel and the frames placed on it), or they stand apart.
+                    continue
+                for side in (("bottom", "top") if beside else ("left", "right")):
+                    # The free edge of a picture drawn at a fixed aspect follows the picture.
+                    if any(frame["locked"] and side not in frame["on"] for frame in (first, second)):
+                        continue
+                    gap = abs(a[side] - b[side])
+                    if ALIGN_TOL_IN < gap < ALIGN_NEAR_IN:
+                        axis = {"bottom": "x axes", "top": "top edges", "left": "y axes", "right": "right edges"}[side]
+                        found["axes_misaligned"].append(
+                            f"{first['name']} and {second['name']} stand {'side by side' if beside else 'one above the other'} "
+                            f"with their {axis} {gap:.2f} in apart; frames that nearly line up lie on one line: give the two "
+                            "divisions the same gaps and ratios, or make the difference a difference of the grid (8.3 L3)")
+        lines = lambda side: sorted({round(frame["edges"][side], 3) for frame in frames})
+        self._alignment = {"frames": len(frames), "tolerance_in": ALIGN_TOL_IN,
+                           "x_lines_in": sorted(set(lines("left")) | set(lines("right"))),
+                           "y_lines_in": sorted(set(lines("bottom")) | set(lines("top")))}
+
     def measure(self):
         """What each panel shows, as the checks counted it: [{letter, kind, values, printed_numbers, printed_words, area_in2, frames}]."""
         self.check()
@@ -1172,6 +1401,7 @@ class Figure:
                 found["sparse_panel"].append(
                     f"panel {panel.letter} repeats its frame {len(frames)} times with as few as {min(frames)} value(s) "
                     f"in a frame; a frame shows at least {MIN_FRAME_VALUES}: put the conditions on one axis, or {remedy}")
+        self._alignment_checks(found)
         if len(self.panels) < 2 and not self.supplementary:
             found["panel_count"].append("a main figure is a composite: one question answered by several lettered panels "
                                         "(8, 8.3 L1); a result that would stand alone is a panel of the figure whose question it answers")
@@ -1300,6 +1530,8 @@ class Figure:
             "grid": {"rows": GRID, "cols": GRID, "margins_in": self.margins_in, "gaps_in": self.gaps_in,
                      "row_ratios": list(self.row_ratios), "emphasis": self.emphasis,
                      "col_ratios": list(self.col_ratios), "col_reason": self.col_reason},
+            # The lines the frames lie on, as the alignment checks measured them.
+            "alignment": self._alignment,
             "panels": panels,
             "key": {"entries": self._key_count, "rows": int(math.ceil(self._key_count / self._key_ncol))} if self._key else None,
             "checks": {name: 0 for name in CHECKS},
@@ -1429,6 +1661,11 @@ def self_test():
             failures.append("the record does not list the panels")
         if not (tmp / "clean.pdf").is_file():
             failures.append("no PDF beside the PNG")
+        # Seven frames (a, b, c, three of d, e) on the lines of the grid.
+        aligned = manifest.get("alignment") or {}
+        if not (aligned.get("frames") == 7 and aligned.get("tolerance_in") == ALIGN_TOL_IN
+                and len(aligned.get("y_lines_in", [])) == 6 and len(aligned.get("x_lines_in", [])) == 8):
+            failures.append(f"the manifest does not record the lines the frames lie on: {aligned}")
         # Letters of a grid column share one x; letters of a grid row share one baseline (T2).
         spots = {text.get_text(): text.get_position() for text in fig._letters}
         if not (abs(spots["a"][0] - spots["d"][0]) < 1e-9 and abs(spots["b"][0] - spots["c"][0]) < 1e-9
@@ -1454,6 +1691,91 @@ def self_test():
         expect("text_outside_box", lambda fig, ax: fig.box(ax["e"], 0.1, 0.02, 0.3, 0.12, "text that cannot fit this box"))
         expect("unregistered_axes", lambda fig, ax: ax["a"].twinx())
         expect("unregistered_axes", lambda fig, ax: fig.fig.add_axes([0.4, 0.4, 0.1, 0.1]))
+
+        # Alignment: a frame moved by hand, a plot at a fixed aspect that does
+        # not fill its cell, and frames placed with inset() on a hidden panel.
+        def nudged(fig, ax):
+            box = ax["b"].get_position()
+            ax["b"].set_position([box.x0, box.y0 + 0.02, box.width, box.height - 0.02])
+        off = expect("axes_off_grid", nudged).get("axes_off_grid", [""])
+        if not off[0].startswith("panel b: its bottom edge lies off the lines of the grid (the bottom edge by 0.0"):
+            failures.append(f"axes_off_grid: wrong message: {off}")
+        # The frames of d stand beside e: an x axis lifted off their line.
+        def lifted(fig, ax):
+            box = ax["e"].get_position()
+            ax["e"].set_position([box.x0, box.y0 + 0.02, box.width, box.height - 0.02])
+        apart = expect("axes_misaligned", lifted).get("axes_misaligned", [""])
+        if not apart[0].startswith("frame 1 of panel d and panel e stand side by side with their x axes 0.0"):
+            failures.append(f"axes_misaligned: wrong message: {apart}")
+        locked = expect("axes_off_grid", lambda fig, ax: ax["b"].set_aspect("equal", adjustable="box")).get("axes_off_grid", [""])
+        if "is drawn at a fixed aspect" not in locked[0]:
+            failures.append(f"axes_off_grid: a plot at a fixed aspect: wrong message: {locked}")
+        def by_hand(fig, ax):
+            for index in range(2):
+                placed = fig.inset(ax["e"], (0.03 + 0.5 * index, 0.12, 0.42, 0.7))
+                placed.plot([0, 1, 2], [0, 1, 0.5], color=PALETTE["accent"])
+                placed.tick_params(labelbottom=False, labelleft=False)
+        placed = expect("axes_off_grid", by_hand).get("axes_off_grid", [""])
+        if not placed[0].startswith("frame 2 of panel e (placed with inset()): its left, right, bottom, top edges lie off"):
+            failures.append(f"axes_off_grid: frames placed with inset(): {placed}")
+        # A plot shrunk by hand with a second frame set beside it as its "inset".
+        def beside(fig, ax):
+            box = ax["b"].get_position()
+            side = fig.inset(ax["b"], (0.7, 0, 0.3, 1))
+            side.plot([0, 1, 2], [0, 1, 0.5], color=PALETTE["accent"])
+            side.tick_params(labelbottom=False, labelleft=False)
+            ax["b"].set_position([box.x0, box.y0, 0.6 * box.width, box.height])
+        shrunk = expect("axes_off_grid", beside).get("axes_off_grid", [])
+        if not (len(shrunk) == 2 and shrunk[0].startswith("frame 1 of panel b: its right edge lies off")
+                and shrunk[1].startswith("frame 2 of panel b (placed with inset()): its left edge lies off")):
+            failures.append(f"axes_off_grid: a plot shrunk beside its inset: {shrunk}")
+        # The same aspect with the limits widened fills the cell and passes.
+        fig, axes = _clean_figure(tmp)
+        axes["b"].set_aspect("equal", adjustable="datalim")
+        if fig.check():
+            failures.append(f"a plot at a fixed aspect that fills its cell fails: {fig.check()}")
+
+        # frames(): frames of different content on the panel's own grid, with a
+        # span, a drawing and a picture anchored to a line its neighbours share.
+        def framed(**options):
+            fig = Figure("f", "Do frames share their lines?", width_in=7.0)
+            drawn, trace, wide = fig.frames("a", rows=(0, 2), cols=(0, 2), shows="an instance and its traces", nrows=2, ncols=2,
+                                            width_ratios=(3, 2), spans=[((0, 1), (0, 1)), ((0, 1), (1, 2)), ((1, 2), (0, 2))],
+                                            **options)
+            fig.drawing(drawn)
+            fig.box(drawn, 0.1, 0.2, 0.7, 0.3, "state")
+            trace.plot(np.arange(14), np.sin(np.arange(14) / 2.0), color=PALETTE["accent"])
+            wide.plot(np.arange(14), np.cos(np.arange(14) / 2.0), color=PALETTE["accent"])
+            b = fig.panel("b", rows=(0, 1), cols=(2, 3), shows="a field")
+            c = fig.panel("c", rows=(1, 2), cols=(2, 3), shows="a line")
+            c.plot(np.arange(14), np.arange(14) ** 0.5, color=PALETTE["accent"])
+            return fig, b
+        fig, b = framed()
+        b.plot(np.arange(14), np.arange(14) ** 0.5, color=PALETTE["accent"])
+        if fig.check():
+            failures.append(f"frames on the panel's grid fail: {fig.check()}")
+        if fig._alignment["frames"] != 5:
+            failures.append(f"the frames of a divided panel are not counted: {fig._alignment}")
+        # A square picture in a wide cell: centred it floats, anchored it does not.
+        fig, b = framed()
+        b.imshow(np.arange(16.0).reshape(4, 4), cmap="viridis")
+        b.set_axis_off()
+        floating = fig.check().get("axes_off_grid", [""])
+        if "a picture at a fixed aspect floats inside its cell" not in floating[0]:
+            failures.append(f"axes_off_grid: a floating picture: {floating}")
+        b.set_anchor("NW")
+        if fig.check():
+            failures.append(f"an anchored picture fails: {fig.check()}")
+        # Two divisions with different gaps: the inner x axes nearly line up.
+        fig, b = framed(gap_in=(0.45, 0.58))
+        b.plot(np.arange(14), np.arange(14) ** 0.5, color=PALETTE["accent"])
+        near = fig.check().get("axes_misaligned", [])
+        if not (near and "stand side by side with their" in near[0] and "0.05 in apart" in near[0]):
+            failures.append(f"axes_misaligned: divisions with different gaps: {near}")
+        fig = Figure("f", "Frame rules?", width_in=7.0)
+        raises("frame ratios", lambda: fig.frames("a", rows=(0, 1), cols=(0, 2), shows="x", ncols=2, width_ratios=(1, 2, 3)), "one positive ratio")
+        raises("frame span", lambda: fig.frames("a", rows=(0, 1), cols=(0, 2), shows="x", spans=[((0, 2), (0, 1))]), "outside its 1 x 2 grid")
+        raises("frame overlap", lambda: fig.frames("a", rows=(0, 1), cols=(0, 2), shows="x", spans=[((0, 1), (0, 2)), ((0, 1), (1, 2))]), "another frame holds")
 
         # A number printed inside its own mark and a leader line are not violations when tagged.
         fig, axes = _clean_figure(tmp)

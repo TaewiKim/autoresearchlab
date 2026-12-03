@@ -1309,14 +1309,16 @@ test("submitted manuscript repairs survive body edits and reach the independent 
   assert.match(tex, /\\section\{Data and Code Availability\}[\s\S]+regenerate\.py/);
   assert.match(tex, /\\section\{AI Use Disclosure\}\s+AI was used for editing/);
   assert.ok(tex.includes("\\caption{\\textbf{Matched starts.} a, Comparison of paired terminal outcomes"));
-  // Each float is written before the paragraph that first cites it, and the
-  // floats are flushed before the reference list.
+  // Each float is written before the paragraph that first cites it. Nothing
+  // breaks the page before the reference list (OWNER DECISION 2026-12-04: a
+  // paper has no blank space).
   for (const id of ["rates", "distribution"]) {
     const float = tex.indexOf(`\\label{fig:${id}}`);
     assert.ok(float > 0 && float < tex.indexOf(`Figure~\\ref{fig:${id}}`), id);
-    assert.ok(tex.indexOf("\\end{figure}", float) < tex.indexOf("\\clearpage"), id);
+    assert.ok(tex.indexOf("\\end{figure}", float) < tex.indexOf("\\begin{thebibliography}"), id);
   }
-  assert.match(tex, /\n\\clearpage\n\\typeout\{RESEARCHLAB-BODY-PAGES=[^\n]*\n\\begin\{thebibliography\}/);
+  assert.match(tex, /\n\\nobreak\\write16\{RESEARCHLAB-BODY-PAGES=[^\n]*\n\\begin\{thebibliography\}/);
+  assert.doesNotMatch(tex, /\\clearpage|\\newpage/);
   assert.ok(tex.includes("\\cite{study0}") && tex.includes("\\bibitem{study0} Lee K.")
     && tex.includes("Figure~\\ref{fig:rates}") && tex.includes("Figure~\\ref{fig:distribution}"));
   const repaired = review();

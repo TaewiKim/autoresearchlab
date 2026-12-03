@@ -74,6 +74,12 @@ function loadsPackage(preamble, name) {
 // cites it ({ label: paragraph }), and `probe` adds the labels that
 // float_placement.js reads the compiled pages from; a paper's own TeX is
 // rendered without the probe.
+// One line on pdflatex's terminal naming the page this mark is set on. A
+// \write is carried out when its page is shipped out, so the mark breaks no
+// page; buildPaperPdf (figures.js) takes the last page any mark names as the
+// page the body ends on.
+const BODY_PAGE_MARK = "\\write16{RESEARCHLAB-BODY-PAGES=\\the\\value{page}.}";
+
 function renderVenuePaperTex(paper, template, recordFigure = () => {}, { floatAt = null, probe = false } = {}) {
   const anonymous = /double.?anonymous|double.?blind/i.test(String(paper?.target_venue?.format?.anonymity || ""));
   const abstract = paper?.abstract || {};
@@ -141,6 +147,11 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}, { floatAt
           ? `\\textbf{${latexEscape(boldOpening[1])}}${latexEscape(boldOpening[2])}`
           : latexEscape(caption)}}`,
         `\\label{${label}}`,
+        // The page this float is set on, written when that page is shipped
+        // out: a float LaTeX moved past the end of the text still counts as
+        // body (BODY_PAGE_MARK above). A paper without references is all
+        // body, and nothing is marked.
+        ...(referenceEntries.length ? [BODY_PAGE_MARK] : []),
         `\\end{${float}}`,
       ].join("\n")];
     }));
@@ -271,12 +282,19 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}, { floatAt
     "\\end{abstract}",
     ...sections,
     ...figures,
-    // Flush floats before the bibliography so their order matches the text,
-    // and report where the body ends: the venue's page limit counts the body
+    // Report the page the body ends on: the venue's page limit counts the body
     // (writing guide section 8.8; figures.js buildPaperPdf reads the line,
-    // guide_checks.js pageLimitReasons checks it).
+    // guide_checks.js pageLimitReasons checks it). The line is written when
+    // that page is shipped out, so the references follow the text on the same
+    // page.
+    //
+    // OWNER DECISION 2026-12-04: a paper has no blank space; the references do
+    // not start a page of their own. MEASURED ON cycle-a-20260919,
+    // 2026-12-03: the count was taken after a \clearpage, and the 20:47 render
+    // had two lines of text on page 5 above an empty page, with the references
+    // alone on page 6.
     ...(references.length
-      ? ["\\clearpage", "\\typeout{RESEARCHLAB-BODY-PAGES=\\the\\numexpr\\value{page}-1\\relax.}"]
+      ? [`\\nobreak${BODY_PAGE_MARK}`]
       : []),
     references.length ? ["\\begin{thebibliography}{99}", ...references, "\\end{thebibliography}"].join("\n") : "",
     "\\end{document}",
