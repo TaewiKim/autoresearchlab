@@ -233,7 +233,7 @@ function readGuideReview({ root, cycleId, paperHash, texSha = null, bundleVersio
     } catch {
       mtime = 0;
     }
-    reviews.push({ lane_id: name, mtime, review });
+    reviews.push({ lane_id: name, mtime, review, request });
   }
   reviews.sort((a, b) => b.mtime - a.mtime);
   return reviews[0] || null;
@@ -269,6 +269,22 @@ function guideAvailable(root) {
 function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
   if (!paper || !guideAvailable(root)) return { items: [], actions: [], request: null, review: null, pending_blocker: null };
   const request = guideReviewRequest({ root, cycleId, paper, paperPath });
+  if (request) {
+    // OWNER DECISION 2026-12-03: the reviewer checks the previous review's
+    // blocking findings one by one, and only new blocking findings are added.
+    const previous = readGuideReview({ root, cycleId, paperHash: request.paper_hash, anyRevision: true });
+    if (previous) {
+      request.previous_review_lane = previous.lane_id;
+      request.previous_violations = outstandingFindings(previous).slice(0, MAX_PREVIOUS_VIOLATIONS).map((item, index) => ({
+        id: `P${index + 1}`,
+        rule: String(item.rule || "guide").slice(0, 80),
+        owner: ownerOf(item),
+        where: String(item.where || "").slice(0, 200),
+        quote: String(item.quote || item.text || "").slice(0, 300),
+        fix: String(item.fix || "").slice(0, 300),
+      }));
+    }
+  }
   if (!request) return {
     items: [], actions: [], request: null, review: null,
     pending_blocker: "R14: the published TeX, PDF or embedded figures differ from the render manifest",
@@ -313,27 +329,68 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath }) {
   return { request, ...itemsFromReview(found), actions: [], pending_blocker: null };
 }
 
-// Rubric items from one review. `earlier` marks findings carried from the review
-// of a previous render while the current one waits for its own review.
-function itemsFromReview(found, { earlier = false } = {}) {
-  const review = found.review;
-  const violations = asArray(review.violations).slice();
+const MAX_PREVIOUS_VIOLATIONS = 60;
+
+const isMinor = (item) => String(item?.severity || "").toLowerCase() === "minor";
+
+// Every finding of one review, figure findings included, with its severity.
+// A review written before severities existed marks nothing minor.
+function reviewFindings(review) {
+  const violations = asArray(review.violations).map((item) => (typeof item === "object" && item ? item : { quote: String(item) }));
   for (const figure of asArray(review.figures)) {
-    for (const item of asArray(figure?.violations)) {
-      violations.push({ ...(typeof item === "object" ? item : { quote: String(item) }), owner: "illustrator", where: figure?.figure_id || item?.where });
-    }
-    if (String(figure?.verdict || "").toLowerCase() !== "yes" && !asArray(figure?.violations).length) {
+    const items = asArray(figure?.violations).map((item) => (typeof item === "object" && item ? item : { quote: String(item) }));
+    for (const item of items) violations.push({ ...item, owner: "illustrator", where: figure?.figure_id || item?.where });
+    if (String(figure?.verdict || "").toLowerCase() !== "yes" && !items.length) {
       violations.push({ rule: "section 8.8", owner: "illustrator", where: figure?.figure_id, quote: `figures-only verdict "${figure?.verdict || "none"}"` });
     }
   }
-  const failedWithoutReasons = String(review.verdict || "").toLowerCase() !== "pass" && violations.length === 0;
+  return violations;
+}
+
+// The blocking findings a review leaves open: its new blocking violations and
+// every previous finding it did not find fixed. A previous finding it did not
+// check stays open -- the reviewer was handed each one to check.
+// MEASURED ON cycle-a-20260919, 2026-12-02/03: forty reviews in ten
+// hours each found 35 to 85 violations, two reviews of one render differed by
+// 21, and every review scored both guide items at 0: each reviewer re-read the
+// paper from scratch and named whatever it noticed, so no revision could pass.
+function outstandingFindings(found) {
+  const open = reviewFindings(found.review).filter((item) => !isMinor(item));
+  const checks = new Map(asArray(found.review.prior_checks).filter((check) => check?.id).map((check) => [String(check.id), check]));
+  for (const previous of asArray(found.request?.previous_violations)) {
+    const check = checks.get(String(previous.id));
+    if (String(check?.status || "").toLowerCase() === "fixed" || isMinor(check)) continue;
+    open.push({ ...previous, carried: true });
+  }
+  return open;
+}
+
+// Rubric items from one review: only blocking findings count against the paper;
+// minor ones are counted in the review summary for the writers to take or leave.
+// `earlier` marks findings carried from the review of a previous render while
+// the current one waits for its own review.
+function itemsFromReview(found, { earlier = false } = {}) {
+  const review = found.review;
+  const all = reviewFindings(review);
+  const violations = outstandingFindings(found);
+  const minor = all.filter(isMinor);
+  const failedWithoutReasons = String(review.verdict || "").toLowerCase() !== "pass" && all.length === 0
+    && !asArray(found.request?.previous_violations).length;
   const prefix = earlier ? `[review of an earlier render, ${found.lane_id}] ` : "";
-  const byOwner = (owner) => violations.filter((item) => ownerOf(item) === owner).map((item) => prefix + violationText(item));
+  const byOwner = (owner) => violations.filter((item) => ownerOf(item) === owner)
+    .map((item) => prefix + (item.carried ? "[unfixed from the previous review] " : "") + violationText(item));
   const score = (reasons) => (reasons.length ? Math.max(0, 100 - reasons.length * 10) : failedWithoutReasons ? 60 : 100);
   const text = byOwner("author");
   const figures = byOwner("illustrator");
   return {
-    review: { lane_id: found.lane_id, verdict: review.verdict || null, violation_count: violations.length, earlier_render: earlier },
+    review: {
+      lane_id: found.lane_id, verdict: review.verdict || null, violation_count: violations.length,
+      blocking_count: violations.length, minor_count: minor.length,
+      previous_checked: asArray(found.request?.previous_violations).length,
+      previous_unfixed: violations.filter((item) => item.carried).length,
+      minor: minor.slice(0, 20).map(violationText),
+      earlier_render: earlier,
+    },
     items: [
       {
         name: "writing_guide_text",

@@ -27,15 +27,16 @@ function lab({ guide = true } = {}) {
   return { root, paper, paperPath };
 }
 
-function review(root, lane, paperHash, guideReview) {
+function review(root, lane, paperHash, guideReview, { request = {}, mtime = null } = {}) {
   const dir = path.join(root, "lanes", "c", lane);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "role-plan.json"), JSON.stringify({
     action_type: "writing_guide_review",
-    planner_metadata: { review_action: { guide_review_request: { paper_hash: paperHash } } },
+    planner_metadata: { review_action: { guide_review_request: { paper_hash: paperHash, ...request } } },
   }));
   fs.writeFileSync(path.join(dir, "final-status.json"), JSON.stringify({ status: "completed" }));
   fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ extracted_json: { guide_review: guideReview } }));
+  if (mtime) fs.utimesSync(path.join(dir, "result.json"), new Date(mtime), new Date(mtime));
 }
 
 test("a revision with no guide review is not passed, and asks for one", () => {
@@ -122,4 +123,66 @@ test("while the current render waits, the newest earlier review's findings reach
   assert.match(text.reasons[0], /^\[review of an earlier render, followup-gatekeeper-2299\] R1 \(Title\)/);
   assert.equal(figures.reasons.length, 1);
   assert.equal(assessment.review.earlier_render, true);
+});
+
+// OWNER DECISION 2026-12-03: the reviewer checks the previous review's findings
+// and adds only blocking ones. MEASURED 2026-12-02/03: forty reviews in ten
+// hours found 35 to 85 violations each and scored both guide items at 0.
+test("the next review gets the previous review's open blocking findings to check", () => {
+  const { root, paper, paperPath } = lab();
+  review(root, "followup-gatekeeper-2384", "0000000000000000", {
+    verdict: "fail",
+    violations: [
+      { rule: "R1", owner: "author", where: "Title", quote: "t", fix: "name the method" },
+      { rule: "R17", owner: "author", where: "Intro", quote: "very", fix: "drop", severity: "minor" },
+    ],
+    figures: [{ figure_id: "f1", verdict: "no", violations: [{ rule: "R18", quote: "no key", severity: "blocking" }] }],
+  });
+  const request = guideReviewAssessment({ root, cycleId: "c", paper, paperPath }).actions[0].guide_review_request;
+  assert.equal(request.previous_review_lane, "followup-gatekeeper-2384");
+  assert.deepEqual(request.previous_violations.map((item) => [item.id, item.rule, item.owner]),
+    [["P1", "R1", "author"], ["P2", "R18", "illustrator"]], "a minor finding is not carried");
+});
+
+test("only blocking findings hold the paper: fixed and minor ones do not, unfixed and unchecked ones do", () => {
+  const { root, paper, paperPath } = lab();
+  const previous = [
+    { id: "P1", rule: "R1", owner: "author", where: "Title", quote: "t", fix: "name the method" },
+    { id: "P2", rule: "R18", owner: "illustrator", where: "f1", quote: "no key", fix: "add a key" },
+    { id: "P3", rule: "R5", owner: "author", where: "Methods", quote: "code", fix: "define" },
+    { id: "P4", rule: "R27", owner: "author", where: "Abstract", quote: "words", fix: "cut" },
+  ];
+  review(root, "followup-gatekeeper-2390", renderedPaperHash(paper, paperPath), {
+    verdict: "fail",
+    violations: [
+      { rule: "R6", owner: "author", where: "Results", quote: "a weak contrast", fix: "remove", severity: "blocking" },
+      { rule: "R17", owner: "author", where: "Intro", quote: "very", fix: "drop", severity: "minor" },
+    ],
+    figures: [{ figure_id: "f1", verdict: "yes", violations: [{ rule: "T2", quote: "tight spacing", severity: "minor" }] }],
+    prior_checks: [
+      { id: "P1", status: "fixed" },
+      { id: "P2", status: "unfixed", severity: "blocking" },
+      { id: "P4", status: "unfixed", severity: "minor" },
+    ],
+  }, { request: { previous_violations: previous } });
+  const assessment = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  const [text, figures] = assessment.items;
+  assert.deepEqual(text.reasons.map((reason) => reason.replace(/ \(.*$/, "")),
+    ["R6", "[unfixed from the previous review] R5"], "a new blocking finding, and P3 which was not checked");
+  assert.deepEqual(figures.reasons, ["[unfixed from the previous review] R18 (f1): no key -- fix: add a key"]);
+  assert.equal(assessment.review.minor_count, 2);
+  assert.equal(assessment.review.previous_unfixed, 2);
+});
+
+test("a review with only minor findings and every previous finding fixed passes", () => {
+  const { root, paper, paperPath } = lab();
+  review(root, "followup-gatekeeper-2391", renderedPaperHash(paper, paperPath), {
+    verdict: "pass",
+    violations: [{ rule: "R17", owner: "author", where: "Intro", quote: "very", fix: "drop", severity: "minor" }],
+    figures: [{ figure_id: "f1", verdict: "yes", violations: [] }],
+    prior_checks: [{ id: "P1", status: "fixed" }],
+  }, { request: { previous_violations: [{ id: "P1", rule: "R1", owner: "author", quote: "t" }] } });
+  const assessment = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  assert.deepEqual(assessment.items.map((item) => [item.score, item.blocking]), [[100, false], [100, false]]);
+  assert.equal(assessment.review.minor_count, 1);
 });
