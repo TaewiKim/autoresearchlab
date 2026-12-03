@@ -191,3 +191,81 @@ test("the published figure record keeps how the illustrator composed it", () => 
   // A figure drawn before the contract asked is recorded as it was: no empty fields.
   for (const key of ["question", "span", "panels", "replaces"]) assert.equal(key in plain, false, key);
 });
+
+// The guide's layout checks fail the build (section 8.7). The harness ships
+// them as drivers/figures/figure_kit.py, and the paper review reads the
+// manifest the kit writes beside an image it checked.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03 (followup-illustrator-216):
+// the lane wrote its own layout helper in a 19-minute lane and reported its own
+// layout_check as zeros; nothing the harness read was measured by anything else.
+const { figureBuildReasons, figureBuild } = require("../src/reporting/document_reviews/figure_build");
+const { writeFigureManifest } = require("./helpers/figure_manifest");
+
+test("a figure the kit did not build, or whose image changed after its checks, holds the paper", () => {
+  const { image } = texLab();
+  const built = image("built.png");
+  writeFigureManifest(built, { panels: 3 });
+  const changed = image("changed.png");
+  writeFigureManifest(changed);
+  fs.writeFileSync(changed, "another image");
+  const loose = image("loose.png");
+  const spare = image("spare.png");
+  writeFigureManifest(spare, { supplementary: true });
+  const paper = {
+    target_venue: VENUE,
+    figures: [
+      // The kit's panels count, whatever the record declares.
+      { id: "1", path: built },
+      { id: "2", path: changed, panels: [panel("a", "x"), panel("b", "y")] },
+      { id: "3", path: loose, panels: [panel("a", "x"), panel("b", "y")] },
+      { id: "4", path: spare, panels: [panel("a", "x"), panel("b", "y")] },
+      { id: "planned" },
+    ],
+  };
+  assert.equal(figureBuild(paper.figures[0]).manifest.panels.length, 3);
+  assert.deepEqual(figureCompositionReasons({ figures: [paper.figures[0]] }), []);
+  const reasons = figureBuildReasons(paper);
+  assert.equal(reasons.length, 1);
+  assert.match(reasons[0], /^Section 8\.7: figures 2 \(image changed after its checks ran\), 3 \(no manifest\), 4 \(built as a supplementary figure\) are not checked builds of the figure kit; draw each with drivers\/figures\/figure_kit\.py/);
+
+  const { paperRubric } = require("../src/reporting/document_reviews");
+  const item = paperRubric(paper).find(({ name }) => name === "figure_build_checks");
+  assert.deepEqual([item.blocking, item.score, item.illustration_reasons], [true, 25, reasons]);
+  assert.deepEqual(
+    paperFigureRubricFollowupActions([item]).map((action) => [action.preferred_role, action.target_rubric]),
+    [["illustrator", "figure_build_checks"]],
+  );
+  const clear = paperRubric({ target_venue: VENUE, figures: [paper.figures[0]] }).find(({ name }) => name === "figure_build_checks");
+  assert.deepEqual([clear.blocking, clear.score, clear.reasons], [false, 100, []]);
+  const deck = { ...paper, target_venue: { ...VENUE, format: { figure_submission: "figure_deck" } } };
+  assert.equal(paperRubric(deck).find(({ name }) => name === "figure_build_checks").blocking, false);
+
+  // The record keeps where the manifest is.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "figure-manifest-"));
+  fs.mkdirSync(path.join(root, "state"), { recursive: true });
+  fs.writeFileSync(path.join(root, "state", "cyc-lab-director-hypothesis.json"), JSON.stringify({ status: "selected" }));
+  const dir = path.join(root, "lanes", "cyc", "followup-illustrator-1");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "prompt.txt"), "... set inventory_complete to true only when ...");
+  fs.writeFileSync(path.join(dir, "role-plan.json"), JSON.stringify({ action_type: "paper_figure_full_set" }));
+  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({ extracted_json: {
+    status: "submitted", inventory_complete: true,
+    figures: [{ id: "1", path: built, caption: "c", manifest: ` ${built.replace(/\.png$/, ".manifest.json")} ` }],
+  } }));
+  const [recorded] = collectAuthoredDocument({ root, cycleId: "cyc" }).figures;
+  assert.equal(recorded.manifest, built.replace(/\.png$/, ".manifest.json"));
+});
+
+test("every check of the figure kit fires on a figure that breaks it", (t) => {
+  const { spawnSync } = require("child_process");
+  const kit = path.join(__dirname, "..", "drivers", "figures", "figure_kit.py");
+  const python = [process.env.RESEARCHLAB_FIGURE_PYTHON, "/opt/envs/research/bin/python", "python3", "python"]
+    .filter(Boolean)
+    .find((candidate) => spawnSync(candidate, ["-c", "import matplotlib, numpy"], { stdio: "ignore" }).status === 0);
+  if (!python) return t.skip("no Python with matplotlib on this host");
+  // Run from the kit's own directory: a stray module beside the caller must not shadow the standard library.
+  const run = spawnSync(python, [kit, "self-test"], { cwd: path.dirname(kit), encoding: "utf8", timeout: 240000 });
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /"failures": 0\}/);
+});

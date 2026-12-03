@@ -1,0 +1,96 @@
+"use strict";
+
+// What the figure kit measured when it built a figure.
+//
+// The writing guide's figure protocol (section 8.3 to 8.7) asks for a 3 x 3
+// grid, aligned panel letters and checks that fail the build. The harness
+// ships them as drivers/figures/figure_kit.py; its finish() writes
+// <image>.manifest.json beside the image only when no check fires, with the
+// canvas, the panels and the SHA-256 of the image it checked.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03 (followup-illustrator-216):
+// the lane wrote its own 13 KB layout helper in a 19-minute lane, drew every
+// figure at one column's width and reported its own layout_check as zeros; two
+// of its four figures were a single panel. Nothing the harness read was
+// measured by anything but the lane that drew the figure.
+//
+// The paper review therefore reads the manifest, and holds a figure that has
+// none or whose image is no longer the one that was checked.
+
+const fs = require("fs");
+const path = require("path");
+const { createHash } = require("crypto");
+
+const KIT = "figure_kit";
+const KIT_PATH = "drivers/figures/figure_kit.py";
+
+function asArray(value) {
+  return Array.isArray(value) ? value : value == null ? [] : [value];
+}
+
+const digests = new Map();
+function sha256Of(filePath) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return null;
+  }
+  const key = `${filePath}|${stat.size}|${stat.mtimeMs}`;
+  if (!digests.has(key)) {
+    if (digests.size > 256) digests.clear();
+    digests.set(key, createHash("sha256").update(fs.readFileSync(filePath)).digest("hex"));
+  }
+  return digests.get(key);
+}
+
+function manifestPathOf(figure) {
+  if (typeof figure?.manifest === "string" && figure.manifest.trim()) return path.resolve(figure.manifest.trim());
+  const image = path.resolve(String(figure.path));
+  return path.join(path.dirname(image), `${path.basename(image, path.extname(image))}.manifest.json`);
+}
+
+// { manifest } when the kit built this very image; otherwise { problem }.
+function figureBuild(figure) {
+  if (!figure?.path) return { problem: "no image" };
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPathOf(figure), "utf8"));
+  } catch {
+    return { problem: "no manifest" };
+  }
+  if (manifest?.kit !== KIT || !manifest?.image?.sha256) return { problem: "no manifest" };
+  const digest = sha256Of(path.resolve(String(figure.path)));
+  if (!digest) return { problem: "no image" };
+  if (digest !== manifest.image.sha256) return { problem: "image changed after its checks ran" };
+  if (manifest.supplementary) return { problem: "built as a supplementary figure" };
+  return { manifest };
+}
+
+// The panels the kit laid out, when it built the figure; null otherwise.
+function builtPanelCount(figure) {
+  const { manifest } = figureBuild(figure);
+  return manifest ? asArray(manifest.panels).length : null;
+}
+
+// One reason names every figure whose build is unverified (as
+// guide_checks.js figureCompositionReasons does for composition).
+function unbuiltFigures(paper) {
+  return asArray(paper?.figures)
+    .map((figure, index) => ({ figure, id: figure?.id || `figure-${index + 1}` }))
+    .filter(({ figure }) => figure?.path)
+    .map(({ figure, id }) => ({ id, problem: figureBuild(figure).problem }))
+    .filter(({ problem }) => problem);
+}
+
+function figureBuildReasons(paper) {
+  const figures = unbuiltFigures(paper);
+  if (!figures.length) return [];
+  const named = figures.map(({ id, problem }) => `${id} (${problem})`).join(", ");
+  return [`Section 8.7: ${figures.length === 1 ? `figure ${named} is not a checked build` : `figures ${named} are not checked builds`}`
+    + ` of the figure kit; draw each with ${KIT_PATH}, whose finish() runs the guide's layout checks and writes the`
+    + " manifest beside the image only when none fires, and return the record it gives (path, manifest, panels,"
+    + " layout_check)"];
+}
+
+module.exports = { KIT_PATH, figureBuild, builtPanelCount, unbuiltFigures, figureBuildReasons };

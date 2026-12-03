@@ -328,6 +328,9 @@ function figureComposition(figure) {
   const span = text(figure?.span)?.toLowerCase();
   const replaces = asArray(figure?.replaces).map((id) => text(String(id ?? ""))).filter(Boolean);
   return {
+    // Written by the figure kit beside the image it checked
+    // (src/reporting/document_reviews/figure_build.js).
+    ...(text(figure?.manifest) ? { manifest: text(figure.manifest) } : {}),
     ...(text(figure?.question) ? { question: text(figure.question) } : {}),
     ...(span === "text" || span === "column" ? { span } : {}),
     ...(panels.length ? { panels } : {}),

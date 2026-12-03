@@ -45,6 +45,7 @@ const { buildGateReview } = require("../src/reporting/gate_review");
 const { buildPaperReview, buildReportReview } = require("../src/reporting/document_reviews");
 const { pastWritingStages } = require("./helpers/writing_stage");
 const { refereesAccept } = require("./helpers/referee_reviews");
+const { writeFigureManifest } = require("./helpers/figure_manifest");
 const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, fullDraftKey } = require("../src/reporting/document_reviews/writing_rounds");
 const { applyAuthoredDocument, collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { buildSubmissionPackage, citedArtifacts } = require("../src/reporting/submission_package");
@@ -560,8 +561,13 @@ test("document review advances when figure verdicts read the pinned inputs", (t)
   const seeds = file("per_seed_neighborhood_contrasts.csv", "seed,contrast\n1,0.31\n");
   const generator = file("draw.py", "# fixture\n");
   const rankedPlot = Buffer.alloc(8192, 1);
+  const builtImage = (name, contents) => {
+    const image = file(name, contents);
+    writeFigureManifest(image);
+    return image;
+  };
   const figures = ["yaw-cut-rates", "yaw-gap-distribution", "yaw-boundary-schematic"].map((id) => ({
-    id, path: file(`${id}.png`, rankedPlot), source_tables: [seeds, primary], generator,
+    id, path: builtImage(`${id}.png`, rankedPlot), source_tables: [seeds, primary], generator,
     caption: "Comparisons across fixed starts.",
     claim_carried: "The comparison holds each physical start and checkpoint fixed and displays paired terminal-success outcomes for every eligible start.",
     ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 },
@@ -638,6 +644,8 @@ test("document review advances when figure verdicts read the pinned inputs", (t)
   assert.ok(restored.recommended_followup_actions.some((action) =>
     action.figure_repair_request?.figure_id === rates.figure_id));
   fs.writeFileSync(rates.image_path, Buffer.alloc(8192, 3));
+  // The repair is a build of the figure kit: a new image, and the manifest of its checks.
+  writeFigureManifest(rates.image_path);
   const repaired = review().figure_verification_requests.find(({ figure_id }) => figure_id === rates.figure_id);
   lane(2400, repaired, { review_evidence: figureReviewEvidence(repaired) });
   lane(2401, schematic, { review_evidence: figureReviewEvidence(schematic) });
@@ -1034,6 +1042,7 @@ test("completed document drafts leave submitted work available for the paper gat
   const figures = ["yaw-cut-rates", "yaw-gap-distribution", "yaw-boundary-schematic"].map((id, i) => {
     const image = path.join(root, `${id}.png`);
     fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
+    writeFigureManifest(image);
     return { id, path: image, source_tables: [source], generator, caption: "Comparison on matched starts.",
       claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });
@@ -1180,6 +1189,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
   const figures = ["rates", "distribution", "schematic"].map((id, i) => {
     const image = path.join(root, `${id}.png`);
     fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
+    writeFigureManifest(image);
     return { id, path: image, source_tables: [source], generator, caption: "**Matched starts.** The outcomes are paired.",
       claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });
@@ -1365,6 +1375,7 @@ test("an author can resolve a caption finding after the full figure set has been
   const figures = ["rates", "distribution", "3", "4"].map((id, i) => {
     const image = path.join(root, `${id}.png`);
     fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
+    writeFigureManifest(image);
     return { id, path: image, source_tables: [source], generator, caption: i === 0 ? oldCaption : "Paired outcomes.",
       claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });

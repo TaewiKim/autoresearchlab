@@ -7,6 +7,8 @@
 // the guide forbids (§7, R6, R11, R28). Only the checks the guide itself states
 // as greppable or countable are made here; each reason names its rule.
 
+const { builtPanelCount } = require("./figure_build");
+
 function asArray(value) {
   return Array.isArray(value) ? value : value == null ? [] : [value];
 }
@@ -262,14 +264,17 @@ function figureCitationChecks(paper) {
 // by yaw magnitude), each set in one column. The writing-guide reviewer gave
 // all four figures "yes".
 //
-// Counted from the panels the illustrator declares; whether the image shows
-// them is the reviewer's to check (the writing-guide review opens every image).
+// Counted from the panels the figure kit laid out when it built the image
+// (figure_build.js), and from the panels the illustrator declares where the
+// kit did not build it; whether the image shows them is the reviewer's to
+// check (the writing-guide review opens every image).
 function uncomposedFigures(paper) {
   return asArray(paper?.figures)
     .map((figure, index) => ({
       path: figure?.path,
       id: figure?.id || `figure-${index + 1}`,
-      panels: asArray(figure?.panels).filter((panel) => panel && typeof panel === "object").length,
+      panels: builtPanelCount(figure)
+        ?? asArray(figure?.panels).filter((panel) => panel && typeof panel === "object").length,
     }))
     .filter((figure) => figure.path && figure.panels < 2);
 }

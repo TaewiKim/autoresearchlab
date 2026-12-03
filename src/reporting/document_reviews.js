@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const { guideChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures } = require("./document_reviews/guide_checks");
+const { figureBuildReasons, unbuiltFigures } = require("./document_reviews/figure_build");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
 const { paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
 const { paceWritingActions, writingStages } = require("./document_reviews/writing_rounds");
@@ -655,6 +656,8 @@ function paperRubric(paper) {
   const composedOnTheFigure = venueUsesDirectFigureInsertion(paper);
   const uncomposed = composedOnTheFigure ? uncomposedFigures(paper).length : 0;
   const composition = composedOnTheFigure ? figureCompositionReasons(paper) : [];
+  const unbuilt = composedOnTheFigure ? unbuiltFigures(paper).length : 0;
+  const build = composedOnTheFigure ? figureBuildReasons(paper) : [];
   return [
     scoreItem(
       "title_abstract_framing",
@@ -696,6 +699,13 @@ function paperRubric(paper) {
       // One figure that is not a composite holds the paper, whatever the average.
       blocking: composition.length > 0,
       illustration_reasons: composition,
+    },
+    {
+      ...scoreItem("figure_build_checks", Math.max(0, 100 - unbuilt * 25), build),
+      // The guide's layout checks fail the build (section 8.7): a figure they
+      // did not run on is not in the paper yet, whatever the average.
+      blocking: build.length > 0,
+      illustration_reasons: build,
     },
     scoreItem(
       "data_code_availability",
