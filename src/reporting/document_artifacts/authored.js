@@ -124,6 +124,17 @@ function supplied(key, value) {
   return true;
 }
 
+// The lane's prompt names inventory_complete only since figures merge by id;
+// an explicit inventory_complete: false is a merge whatever the prompt said.
+function offeredFigureMerge(resultPath, authored) {
+  if (authored.inventory_complete === false) return true;
+  try {
+    return fs.readFileSync(path.join(path.dirname(resultPath), "prompt.txt"), "utf8").includes("inventory_complete");
+  } catch {
+    return false;
+  }
+}
+
 function foldAuthoredResults(entries) {
   const folded = {};
   const manuscript = {};
@@ -175,7 +186,11 @@ function foldAuthoredResults(entries) {
         // figure now replaces the published one with its id and the others
         // stay; inventory_complete replaces the set, and remove_figure_ids
         // takes figures out.
-        if (value.length && authored.inventory_complete !== true) {
+        // Only a lane whose contract offered the merge submits a partial set.
+        // MEASURED 2026-12-03: merging every earlier submission by id turned
+        // the three-figure paper into a forty-eight-figure one, because each
+        // submission before the merge was offered was meant as the whole set.
+        if (value.length && authored.inventory_complete !== true && offeredFigureMerge(entry.path, authored)) {
           const merged = new Map(asArray(folded.figures).filter((figure) => figure?.id).map((figure) => [figure.id, figure]));
           for (const figure of value) if (figure?.id) merged.set(figure.id, figure);
           for (const id of asArray(authored.remove_figure_ids)) merged.delete(id);
