@@ -434,6 +434,7 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs =
       request,
       review: carried ? carried.review : null,
       items: carried ? carried.items : [],
+      suggestions: carried ? carried.suggestions : null,
       pending_blocker: reason,
       actions: [{
         type: REVIEW_ACTION,
@@ -577,7 +578,13 @@ function itemsFromReview(found, { earlier = false } = {}) {
   const score = (reasons) => (reasons.length ? Math.max(0, 100 - reasons.length * 10) : failedWithoutReasons ? 60 : 100);
   const text = byOwner("author");
   const figures = byOwner("illustrator");
+  // "For the writers to take or leave" needs the writers to be told
+  // (referee_review.js suggestionsOf has the measurement): each minor finding
+  // rides with the round of the writer who would make it.
+  const minorFor = (owner) => minor.filter((item) => ownerOf(item) === owner).slice(0, 20)
+    .map((item) => `${prefix}writing-guide review, minor: ${violationText(item)}`);
   return {
+    suggestions: { author: minorFor("author"), illustrator: minorFor("illustrator") },
     review: {
       lane_id: found.lane_id, verdict: review.verdict || null, violation_count: violations.length,
       blocking_count: violations.length, minor_count: minor.length,

@@ -72,6 +72,7 @@ const DEAD_LANE_QUIET_MS = 24 * 60 * 60 * 1000;
 const INDEX_VERSION = 2;
 const UNPUBLISHED = new Set(["draft", "partial", "incomplete", "blocked", "declined_pending_experiment"]);
 const MAX_KNOWN_FINDINGS = 40;
+const MAX_SUGGESTIONS = 20;
 
 function asArray(value) {
   return Array.isArray(value) ? value : value == null ? [] : [value];
@@ -336,7 +337,23 @@ function mergedRoundAction(due) {
   return merged;
 }
 
+// What the reviewers suggested and did not require goes out with a round that
+// is going out anyway: suggested_revisions beside the round's blocker_reasons,
+// which the writer's prompt lists apart from the findings (native:
+// runtime/codex_prompt.rs review_suggestions_clause). A suggestion opens no
+// round and holds nothing, so a role with no finding gets no lane for it.
+function withSuggestions(action, suggestions) {
+  const seen = new Set();
+  for (const item of asArray(suggestions)) {
+    if (typeof item === "string" && item.trim()) seen.add(item.trim());
+  }
+  return seen.size ? { ...action, suggested_revisions: [...seen].slice(0, MAX_SUGGESTIONS) } : action;
+}
+
 // Which of the review's actions go out now.
+//
+// `suggestions` is {author, illustrator}: what those reviews suggested to each
+// writer without requiring it.
 //
 // `actions` is everything the paper review would ask for; `guideReview` is the
 // state of the paper's independent reviews (referee_review.js paperReviewState;
@@ -345,7 +362,7 @@ function mergedRoundAction(due) {
 // review of the paper as it stands finished, `pending_blocker` whether the
 // current render still waits for a review of its own, `in_progress` whether
 // some of that render's reviews are already in.
-function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, stages = null, now = Date.now() }) {
+function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, stages = null, suggestions = null, now = Date.now() }) {
   const state = stages || writingStages({ root, cycleId, now });
   const isReview = (action) => REVIEW_ACTIONS.has(action?.type);
   // A figure is checked against its sources once nobody is about to redraw it:
@@ -421,7 +438,7 @@ function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, st
     // round for both. With the render unchanged there is nothing to review, and
     // the findings stay with the writer.
     if (round.abandoned && pending) continue;
-    out.push(mergedRoundAction(due));
+    out.push(withSuggestions(mergedRoundAction(due), suggestions?.[role]));
     waiting = true;
     redrawing ||= role === "illustrator";
   }

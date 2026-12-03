@@ -972,8 +972,16 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     .concat(refereeReview.actions)
     .concat(adoptedExperimentFollowupActions({ root, cycleId }))
     .concat(undecided.actions);
+  // What the reviews of this render suggested to each writer without requiring
+  // it: the presentation reviewer's minor findings and the referees' SHOULD and
+  // COULD. They ride with a round that opens for a finding and open none.
+  const suggestions = Object.fromEntries(["author", "illustrator"].map((role) => [
+    role, [...(guideReview.suggestions?.[role] || []), ...(refereeReview.suggestions?.[role] || [])],
+  ]));
   const paced = staged
-    ? paceWritingActions({ root, cycleId, paperPath, actions: everyAction, guideReview: independentReviews, stages: staged })
+    ? paceWritingActions({
+      root, cycleId, paperPath, actions: everyAction, guideReview: independentReviews, stages: staged, suggestions,
+    })
     : { actions: everyAction, review_requested: guideReview.actions.length + refereeReview.actions.length > 0, summary: null };
   const actions = paced.actions;
   const pass = subgates.paperGate.passed && reviewPending.length === 0 && stageBlocker.length === 0;

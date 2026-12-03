@@ -278,3 +278,46 @@ test("nobody rewrites a render while its reviews are still coming in", () => {
   // And where the referee review does not run, the guide review paces alone.
   assert.equal(paperReviewState({ ...guide, pending_blocker: "R14: no review" }, { active: false, pending_blocker: null, current_reviews: 0 }).in_progress, false);
 });
+
+// MEASURED ON cycle-a-20260919, 2026-12-03: the experiments referee
+// suggested in reviews 2436 and 2440 that the mirrored interval be labelled
+// nominal, the novelty referee asked for one citation in 2439 and 2442, and no
+// writer was sent either. Presentation review 2441 held the paper on the first.
+test("what a referee suggests without requiring it rides with the writer's round", () => {
+  const { root, assess, answer } = lab();
+  const asked = assess("h1").actions;
+  answer("followup-gatekeeper-3001", asked[0], T0, review({
+    should: ["cite the task-matched study in Related Work", { text: "give Figure 1c's count legend more room", owner: "illustrator" }],
+    could: ["name the README heading in the Results pointer", " "],
+  }));
+  answer("followup-gatekeeper-3002", asked[1], T0 + MIN, review({ should: ["label the mirrored interval nominal"], could: [] }));
+  const done = assess("h1");
+  assert.equal(done.pending_blocker, null);
+  assert.deepEqual(done.items.map((item) => [item.blocking, item.score]), [[false, 100], [false, 100]], "a suggestion holds nothing");
+  assert.deepEqual(done.suggestions, {
+    author: [
+      "referee (novelty and significance) SHOULD: cite the task-matched study in Related Work",
+      "referee (novelty and significance) COULD: name the README heading in the Results pointer",
+      "referee (experiments and statistics) SHOULD: label the mirrored interval nominal",
+    ],
+    illustrator: ["referee (novelty and significance) SHOULD: give Figure 1c's count legend more room"],
+  });
+
+  // The author has a finding to answer, the illustrator has none: one round,
+  // with the author's suggestions beside its findings, and no lane for the
+  // illustrator's.
+  pastWritingStages(root, "cyc", T0 - 600 * MIN);
+  const guide = { available: true, request: { paper_hash: "h1" }, pending_blocker: null, round_anchor_ms: T0 + 2 * MIN };
+  const finding = { type: "paper_high_impact_followup", preferred_role: "author", target_rubric: "writing_guide_text", blocker_reasons: ["W5: nominal"] };
+  const pace = (actions) => paceWritingActions({
+    root, cycleId: "cyc", paperPath: "/p.json", actions, guideReview: paperReviewState(guide, done),
+    suggestions: { author: done.suggestions.author.concat(done.suggestions.author[0]), illustrator: done.suggestions.illustrator },
+    now: T0 + 6 * MIN,
+  });
+  const round = pace([finding]).actions;
+  assert.deepEqual(round.map((action) => action.preferred_role), ["author"]);
+  assert.deepEqual(round[0].blocker_reasons, ["W5: nominal"]);
+  assert.deepEqual(round[0].suggested_revisions, done.suggestions.author, "each once");
+  assert.equal(finding.suggested_revisions, undefined, "the review's own action is not changed");
+  assert.deepEqual(pace([]).actions, [], "a suggestion opens no round");
+});

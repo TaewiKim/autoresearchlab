@@ -356,6 +356,53 @@ fn review_round_clause(contract: &LaneContract, role_plan: Option<&Value>) -> Op
     ))
 }
 
+/// What the reviews suggested to this writer without requiring it
+/// (src/reporting/document_reviews/writing_rounds.js withSuggestions): the
+/// referees' SHOULD and COULD and the presentation reviewer's minor findings,
+/// listed apart from the findings the lane was opened for.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03: none of them reached a
+/// writer. The experiments referee suggested labelling the mirrored interval
+/// nominal in reviews 2436 and 2440; presentation review 2441 held the paper on
+/// it two writer rounds later.
+fn review_suggestions_clause(contract: &LaneContract, role_plan: Option<&Value>) -> String {
+    if !matches!(contract.role.as_str(), "author" | "illustrator") {
+        return String::new();
+    }
+    let Some(queued) = role_plan
+        .and_then(|plan| plan.get("planner_metadata"))
+        .and_then(|metadata| metadata.get("review_action"))
+    else {
+        return String::new();
+    };
+    let suggestions = [queued.get("review_action"), Some(queued)]
+        .into_iter()
+        .flatten()
+        .find_map(|action| action.get("suggested_revisions").and_then(Value::as_array))
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .filter(|item| !item.trim().is_empty())
+                .enumerate()
+                .map(|(index, item)| format!("S{}. {}", index + 1, item.trim()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if suggestions.is_empty() {
+        return String::new();
+    }
+    let scope = if contract.role == "illustrator" {
+        "A suggestion is no reason to redraw a figure or a panel it does not name."
+    } else {
+        "A suggestion is no reason to rewrite a passage it does not name, to state a claim beyond its evidence, or to ask for an experiment. A reference you add is verified like every other reference of the paper."
+    };
+    format!(
+        "\n\nWHAT THE REVIEWERS SUGGESTED AND DID NOT REQUIRE ({count}). The suggestions below come from the same reviews as your findings: what a referee listed under SHOULD or COULD, and what the presentation reviewer marked minor. None of them holds the paper. Your findings come first. Then read each suggestion against the paper as your revision leaves it, make the ones that leave it better for its reader, and leave the rest as they are. A reviewer who suggests a change twice and sees it ignored tends to require it the third time. {scope}\n\n{list}",
+        count = suggestions.len(),
+        list = suggestions.join("\n"),
+    )
+}
+
 fn writing_stage_clause(contract: &LaneContract, role_plan: Option<&Value>, action_type: &str) -> String {
     if let Some(clause) = review_round_clause(contract, role_plan) {
         return clause;
@@ -422,6 +469,13 @@ fn writer_context_diet(mut plan: Value, role: &str, action_type: &str) -> Value 
         }
         if let Some(metadata) = obj.get_mut("planner_metadata").and_then(Value::as_object_mut) {
             metadata.remove("cycle_memory_context");
+            // Listed once, in review_suggestions_clause.
+            if let Some(queued) = metadata.get_mut("review_action").and_then(Value::as_object_mut) {
+                queued.remove("suggested_revisions");
+                if let Some(inner) = queued.get_mut("review_action").and_then(Value::as_object_mut) {
+                    inner.remove("suggested_revisions");
+                }
+            }
             if let Some(context) = metadata.get_mut("document_review_context") {
                 trim_review(context);
             }
@@ -776,13 +830,13 @@ MUST is what you would require before acceptance and the writers can do with wha
 
 A MUST never orders a new experiment. Owner decision 2026-12-02: the paper states its claims at the strength in hand, and whether more runs happen is the director's decision through the experiment-request ledger. What only new data could settle goes in experiment_gaps with what it would settle; it is recorded for the owner and does not hold the paper. Score the paper as it is, gaps included, as a referee would.
 
-SHOULD and COULD are improvements a referee would suggest. They do not hold the paper.
+SHOULD and COULD are improvements a referee would suggest. They do not hold the paper. They go to the writers beside the findings of the round, to make or to leave, so write each one so that a writer can act on it without this review, and name whether the author or the illustrator would make it. Do not repeat as a suggestion what the paper already does.
 
 CHECK THE PREVIOUS REVIEW FIRST. The request's previous_musts, when present, are the MUST findings the last review of your angle left open, each with an id. Check each against this render and return it in prior_checks as {"id": "P2", "status": "fixed|unfixed"}: fixed when the problem is no longer in the paper, however the writers resolved it, or when the passage is gone; unfixed only when the same problem is still printed. Do not repeat a previous finding as a new MUST. When the request names a previous_review_lane, this paper has already been refereed on your angle and revised to that review: a new MUST is then a problem the revision introduced, or one you would reject the paper for whoever had read it before. A judgement the previous referee let stand is not reopened as a MUST; it can be a SHOULD. MEASURED ON cycle-a-20260919, 2026-12-02/03: forty reviews of one paper in ten hours each named 35 to 85 new findings, and no revision could pass.
 
 Use the request's snapshot paths: they are the bytes this review is bound to. Measure the SHA-256 of the .tex (and the PDF) you read. If a digest differs from the request or a file is unreadable, say so in your summary and write no review file.
 
-Your response schema has no slot for this, so WRITE it to referee-review.json in this lane directory, as {"paper_hash": the request's paper_hash, "angle": the request's angle, "review_evidence": {"tex_sha256": the observed TeX digest, "pdf_sha256": the observed PDF digest or null}, "referee_review": {"summary": "...", "strengths": ["..."], "weaknesses": ["most serious first"], "must": [{"where": "section, paragraph, table or figure id", "issue": "what is wrong", "evidence": "the file, row or passage you checked", "fix": "what the writers change", "owner": "author|illustrator"}], "should": ["..."], "could": ["..."], "experiment_gaps": [{"gap": "what the paper cannot show with the data in hand", "would_settle": "the run that would settle it"}], "recomputed": [{"claim": "the number as printed", "source": "the data file", "paper_value": "...", "recomputed_value": "...", "agrees": true}], "prior_checks": [{"id": "P1", "status": "fixed|unfixed"}], "score": 6, "confidence": 4, "recommendation": "accept|weak_accept|weak_reject|reject"}}, and say in your summary that you wrote it. A review with no file clears nothing for anyone."#;
+Your response schema has no slot for this, so WRITE it to referee-review.json in this lane directory, as {"paper_hash": the request's paper_hash, "angle": the request's angle, "review_evidence": {"tex_sha256": the observed TeX digest, "pdf_sha256": the observed PDF digest or null}, "referee_review": {"summary": "...", "strengths": ["..."], "weaknesses": ["most serious first"], "must": [{"where": "section, paragraph, table or figure id", "issue": "what is wrong", "evidence": "the file, row or passage you checked", "fix": "what the writers change", "owner": "author|illustrator"}], "should": [{"text": "...", "owner": "author|illustrator"}], "could": [{"text": "...", "owner": "author|illustrator"}], "experiment_gaps": [{"gap": "what the paper cannot show with the data in hand", "would_settle": "the run that would settle it"}], "recomputed": [{"claim": "the number as printed", "source": "the data file", "paper_value": "...", "recomputed_value": "...", "agrees": true}], "prior_checks": [{"id": "P1", "status": "fixed|unfixed"}], "score": 6, "confidence": 4, "recommendation": "accept|weak_accept|weak_reject|reject"}}, and say in your summary that you wrote it. A review with no file clears nothing for anyone."#;
 
 pub(crate) const REFEREE_NOVELTY_ANGLE: &str = "YOUR ANGLE: NOVELTY AND SIGNIFICANCE. Is the contribution new against the published record, and does it matter to this venue's readers? Find the closest prior work: read the paper's own references and the cycle's literature records, and search the recent literature where the claim's novelty depends on it. Say what a reader learns that they did not know; whether the claim is stated as a property with an experiment that separates it from the alternatives (R22); whether the related work positions the claim against the closest work accurately; and whether the paper's scope and depth are what this venue publishes -- compare its length, its number of experiments and the breadth of its evaluation with the venue's limit and its accepted papers. Leave `recomputed` empty: the other referee recomputes the numbers.";
 
@@ -1135,6 +1189,7 @@ pub(crate) fn build_codex_prompt(
         } else {
             String::new()
         };
+    let figure_work_clause = format!("{figure_work_clause}{}", review_suggestions_clause(contract, role_plan));
     let gatekeeper_focus_clause = if contract.role == "gatekeeper" && !target_rubric.is_empty() {
         format!(
             "\nYou are one reviewer in a multi-reviewer gate. Your primary review focus is `{}` under `{}`. Score that rubric directly and score coupled rubrics only if they are necessary to justify your verdict.",
@@ -1791,6 +1846,32 @@ mod prompt_dedupe_tests {
         assert!(!repair.contains("ANSWER THE WHOLE REVIEW ROUND"));
         let reviewer = build_codex_prompt(&contract_for("gatekeeper"), Some(&round("writing_guide_review", Value::Null))).unwrap();
         assert!(!reviewer.contains("ANSWER THE WHOLE REVIEW ROUND"));
+
+        // What the reviewers suggested without requiring it is listed apart
+        // from the findings, once, for a round and for one finding's own lane.
+        let suggested = |action: &str, rubric: &str| json!({
+            "action_type": action,
+            "planner_metadata": {
+                "target_rubric": rubric,
+                "review_action": {"type": action, "review_action": {
+                    "type": action, "target_rubric": rubric,
+                    "blocker_reasons": ["W5 (Results): the mirrored interval is not called nominal", "R27 (Methods): short sentences"],
+                    "suggested_revisions": ["referee (novelty and significance) SHOULD: cite the task-matched study in Related Work", " "],
+                }},
+            },
+        });
+        for rubric in ["review_round", "writing_guide_text"] {
+            let author = build_codex_prompt(&contract_for("author"), Some(&suggested("paper_high_impact_followup", rubric))).unwrap();
+            assert!(author.contains("WHAT THE REVIEWERS SUGGESTED AND DID NOT REQUIRE (1)."), "{rubric}");
+            assert!(author.contains("S1. referee (novelty and significance) SHOULD: cite the task-matched study in Related Work"), "{rubric}");
+            assert_eq!(author.matches("cite the task-matched study").count(), 1, "{rubric}");
+            assert!(author.contains("A reference you add is verified"), "{rubric}");
+        }
+        let drawn = build_codex_prompt(&contract_for("illustrator"), Some(&suggested("figure_submission_discipline_followup", "review_round"))).unwrap();
+        assert!(drawn.contains("no reason to redraw a figure or a panel it does not name"));
+        assert!(!answer.contains("WHAT THE REVIEWERS SUGGESTED"));
+        let reader = build_codex_prompt(&contract_for("gatekeeper"), Some(&suggested("writing_guide_review", "writing_guide"))).unwrap();
+        assert!(!reader.contains("WHAT THE REVIEWERS SUGGESTED"));
 
         use crate::runtime::codex_timeout_seconds;
         assert_eq!(codex_timeout_seconds(&contract_for("author"), Some(&plan(FULL_DRAFT_ACTION))), 5_400);

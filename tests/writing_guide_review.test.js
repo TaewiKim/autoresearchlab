@@ -213,6 +213,10 @@ test("a review with only minor findings and every previous finding fixed passes"
   const assessment = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
   assert.deepEqual(assessment.items.map((item) => [item.score, item.blocking]), [[100, false], [100, false]]);
   assert.equal(assessment.review.minor_count, 1);
+  // "For the writers to take or leave": the writer who would make it is told.
+  assert.deepEqual(assessment.suggestions, {
+    author: ["writing-guide review, minor: R17 (Intro): very -- fix: drop"], illustrator: [],
+  });
 });
 
 // OWNER DECISION 2026-12-03: writing and figures that would not carry the paper

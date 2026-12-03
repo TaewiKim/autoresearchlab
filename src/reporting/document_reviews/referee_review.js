@@ -51,6 +51,8 @@ const INDEX_VERSION = 1;
 // A referee is asked for at most eight; a few more are still read.
 const MAX_MUSTS = 12;
 const MAX_PREVIOUS_MUSTS = 30;
+// SHOULD and COULD together, per referee.
+const MAX_SUGGESTIONS = 10;
 
 function asArray(value) {
   return Array.isArray(value) ? value : value == null ? [] : [value];
@@ -194,6 +196,28 @@ function mustsOf(lane, angle) {
       fix: clip(must.fix, 300),
     };
   }).filter((must) => must.issue);
+}
+
+// What one referee suggested without requiring it: SHOULD and COULD, each
+// with who would make it. A referee writes them as sentences, or as {text,
+// owner}; a sentence is the author's.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03: the referees' SHOULD and
+// COULD were counted in the paper review and sent to nobody. The novelty
+// referee asked for the same citation in reviews 2439 and 2442, and the
+// experiments referee asked in 2436 and again in 2440 for the mirrored
+// interval to be labelled nominal; presentation review 2441 then held the
+// paper on exactly that (W5, blocking), two writer rounds later.
+function suggestionsOf(lane, angle) {
+  const out = [];
+  for (const [kind, list] of [["SHOULD", lane.review.should], ["COULD", lane.review.could]]) {
+    for (const item of asArray(list)) {
+      const said = typeof item === "object" && item ? item : { text: item };
+      const text = clip(said.text || said.suggestion || said.issue || said.fix, 500);
+      if (text) out.push({ owner: ownerOf(said), text: `referee (${angle.label}) ${kind}: ${text}` });
+    }
+  }
+  return out.slice(0, MAX_SUGGESTIONS);
 }
 
 const statusOf = (check) => String(check?.status || "").toLowerCase().replace(/[\s-]+/g, "_");
@@ -378,6 +402,8 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
   // and this render's referee found unfixed counts.
   const unchecked = missing.length > 0 || metaPending;
   const reasons = { author: [], illustrator: [] };
+  // Not reasons: they hold nothing and open no round (writing_rounds.js).
+  const suggestions = { author: [], illustrator: [] };
   const referees = [];
   let openCount = 0;
   for (const { angle, current, earlier } of states) {
@@ -388,6 +414,7 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
       : outstandingMusts(earlier, angle, reviewOf(lanes, META_ACTION, earlier.render));
     const prefix = current ? "" : `[referee review of an earlier render, ${earlier.lane_id}] `;
     for (const must of open) reasons[must.owner].push(mustText(must, angle, prefix));
+    for (const said of suggestionsOf(lane, angle)) suggestions[said.owner].push(prefix + said.text);
     openCount += open.length;
     referees.push(refereeSummary(angle, lane, { earlier: !current, open }));
   }
@@ -446,6 +473,7 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
     current_reviews: states.length - missing.length + (meta ? 1 : 0),
     pending_blocker: pendingBlocker,
     actions,
+    suggestions,
     items: referees.length ? [
       {
         name: "referee_review_text", score: scoreOf(reasons.author), reasons: reasons.author,
