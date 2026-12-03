@@ -70,7 +70,11 @@ function loadsPackage(preamble, name) {
   return preamble.some((line) => line.startsWith("\\usepackage") && new RegExp(`[{,]\\s*${name}\\s*[,}]`).test(line));
 }
 
-function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
+// `floatAt` writes a float at an earlier paragraph than the one that first
+// cites it ({ label: paragraph }), and `probe` adds the labels that
+// float_placement.js reads the compiled pages from; a paper's own TeX is
+// rendered without the probe.
+function renderVenuePaperTex(paper, template, recordFigure = () => {}, { floatAt = null, probe = false } = {}) {
   const anonymous = /double.?anonymous|double.?blind/i.test(String(paper?.target_venue?.format?.anonymity || ""));
   const abstract = paper?.abstract || {};
   const abstractText = String(abstract.summary || "").trim()
@@ -141,6 +145,9 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
       ].join("\n")];
     }));
   const citedLabels = [];
+  const wideLabels = new Set(figureEntries.filter(({ figure }) => figure.span === "text").map(({ label }) => label));
+  const probeCited = new Set();
+  let inBody = false;
   const renderText = (value) => String(value || "")
     .split(/(\[[\w:-]+\]|\b(?:Figure|Fig\.)[ \t]+[\w-]+(?::[\w-]+)*)/g)
     .map((token, index) => {
@@ -151,8 +158,12 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
       }
       const [, prefix, target] = /^(Figure|Fig\.)[ \t]+(.+)$/.exec(token);
       const reference = figureReference(target);
-      if (reference) citedLabels.push(reference.label);
-      return reference ? `${prefix}~\\ref{${reference.label}}${reference.panel}` : latexEscape(token);
+      if (!reference) return latexEscape(token);
+      citedLabels.push(reference.label);
+      // The page of the first citation in the body, for the probe.
+      const first = probe && inBody && figureBlocks.has(reference.label) && !probeCited.has(reference.label);
+      if (first) probeCited.add(reference.label);
+      return `${prefix}~\\ref{${reference.label}}${reference.panel}${first ? `\\label{rlcite:${reference.label}}` : ""}`;
     }).join("");
   // A figure floats from the paragraph that first cites it, as in a paper set
   // by hand, so it prints beside the text that reads it and the figures are
@@ -162,7 +173,14 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
   // render after it): every float was written after the last section, so
   // three pages of text carried no figure, all four figures filled page four,
   // and the Introduction's first citation was "Figure 4a".
-  const placed = new Set();
+  //
+  // A figure at the text width prints no earlier than the top of the page
+  // after the one it is written on, so the paragraph of first citation is the
+  // latest place to write it and often a page late: float_placement.js
+  // measures the compiled pages and passes an earlier paragraph in `floatAt`.
+  const paragraphs = [];
+  const slot = (index) => `\u0000${index}\u0000`;
+  inBody = true;
   const bodyParagraphs = (text) => String(text || "")
     .split(/\n\s*\n/)
     .map((item) => item.trim())
@@ -170,13 +188,12 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
     .map((item) => {
       citedLabels.length = 0;
       const rendered = renderText(item);
-      const floats = [...new Set(citedLabels)].filter((label) => figureBlocks.has(label) && !placed.has(label));
-      for (const label of floats) placed.add(label);
-      return floats.map((label) => figureBlocks.get(label)).concat(rendered).join("\n\n");
+      paragraphs.push({ rendered, labels: [...new Set(citedLabels)].filter((label) => figureBlocks.has(label)) });
+      return slot(paragraphs.length - 1);
     })
     .join("\n\n");
   const authored = asArray(paper?.authored_sections).length ? asArray(paper.authored_sections) : asArray(paper?.sections);
-  const sections = authored.length
+  const sectionSlots = authored.length
     ? authored.map((section) => `\\section{${latexEscape(section.heading || "Section")}}\n${bodyParagraphs(section.text || section.body || "")}`)
     : [
         ["Introduction", paper?.introduction],
@@ -184,13 +201,37 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
         ["Results", paper?.results],
         ["Discussion", paper?.discussion],
       ].map(([heading, body]) => `\\section{${heading}}\n${asArray(body).map((text) => bodyParagraphs(text)).filter(Boolean).join("\n\n")}`);
+  inBody = false;
+  // Each float goes before one paragraph: the one that first cites it, or the
+  // earlier one asked for. Floats print in the order they are written, so a
+  // float is never written before one that is cited before it.
+  const firstCite = new Map();
+  paragraphs.forEach(({ labels }, index) => labels.forEach((label) => {
+    if (!firstCite.has(label)) firstCite.set(label, index);
+  }));
+  const floatsBefore = new Map();
+  const probeFacts = [];
+  let floor = 0;
+  for (const [label, cite] of firstCite) {
+    const asked = floatAt && Object.prototype.hasOwnProperty.call(floatAt, label) ? Number(floatAt[label]) : cite;
+    const position = Math.max(floor, Number.isInteger(asked) && asked >= 0 && asked < cite ? asked : cite);
+    floor = position;
+    floatsBefore.set(position, [...(floatsBefore.get(position) || []), label]);
+    probeFacts.push(`% RESEARCHLAB-FLOAT ${label} cite=${cite} at=${position} wide=${wideLabels.has(label) ? 1 : 0}`);
+  }
+  const sections = sectionSlots.map((section) => section.replace(/\u0000(\d+)\u0000/g, (_, number) => {
+    const index = Number(number);
+    return (floatsBefore.get(index) || []).map((label) => figureBlocks.get(label))
+      .concat(`${probe ? `\\leavevmode\\label{rlp:${index}}%\n` : ""}${paragraphs[index].rendered}`)
+      .join("\n\n");
+  }));
   const disclosure = [paper?.ai_use_disclosure?.writing, paper?.ai_use_disclosure?.code]
     .filter((value) => typeof value === "string" && value.trim());
   if (disclosure.length && !authored.some(({ heading }) => /\bAI[- ]use\b/i.test(heading))) {
     sections.push(`\\section{AI Use Disclosure}\n${disclosure.map(latexEscape).join("\n\n")}`);
   }
   // A figure no paragraph cites is still printed, after the text.
-  const figures = [...figureBlocks].filter(([label]) => !placed.has(label)).map(([, block]) => block);
+  const figures = [...figureBlocks].filter(([label]) => !firstCite.has(label)).map(([, block]) => block);
   const references = referenceEntries.map(({ item, key }) => {
     const citation = String(item?.citation || "").trim();
     const doi = item?.doi ? ` doi:${latexEscape(item.doi)}` : "";
@@ -206,11 +247,21 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}) {
   const extraPackages = ["graphicx", "url"]
     .filter((name) => !loadsPackage(template.preamble, name))
     .map((name) => `\\usepackage{${name}}`);
+  // A link is drawn on screen with a coloured frame unless the venue's
+  // preamble says otherwise; the frame is not part of the printed page.
+  // MEASURED ON cycle-a-20260919, 2026-12-03: red and green boxes
+  // around every citation and figure reference in the rendered pages
+  // (followup-gatekeeper-2424, W8).
+  const framedLinks = template.preamble.some((line) => line.startsWith("\\usepackage") && /[{,]\s*hyperref\s*[,}]/.test(line)
+    && !/hidelinks|colorlinks|pdfborder/.test(line))
+    && !template.preamble.some((line) => /\\hypersetup\s*\{[^}]*(hidelinks|colorlinks|pdfborder)/.test(line));
   return [
     template.documentclass,
     "\\pdfsuppressptexinfo=-1",
     ...template.preamble,
     ...extraPackages,
+    ...(framedLinks ? ["\\hypersetup{pdfborder={0 0 0}}"] : []),
+    ...(probe ? probeFacts : []),
     `\\title{${latexEscape(paper?.title || "")}}`,
     `\\author{${anonymous ? "Anonymous" : latexEscape(paper?.authors_line || "")}}`,
     "\\begin{document}",

@@ -30,6 +30,7 @@ const {
   renderPaperTex,
 } = require("./document_artifacts/renderers");
 const { venueLatexTemplate } = require("./document_artifacts/venue_tex");
+const { floatPlacement } = require("./document_artifacts/float_placement");
 const { buildEvidenceCatalog } = require("./evidence_catalog");
 const {
   guideAvailable, fileSha256, sha256, renderedPaperHash, renderMatchesFiles,
@@ -625,7 +626,7 @@ function ownerDocumentAuthorization({ root, cycleId }) {
 
 function publishPaper({ paper, paperPath, markdownPath, texPath, previous }) {
   const figureImages = [];
-  const tex = renderPaperTex(paper, (id, image, { portable = false } = {}) => {
+  const recordFigure = (id, image, { portable = false } = {}) => {
     if (!portable) {
       figureImages.push({ id, path: image, sha256: fileSha256(image) });
       return;
@@ -656,7 +657,17 @@ function publishPaper({ paper, paperPath, markdownPath, texPath, previous }) {
     }
     figureImages.push({ id, path: image, sha256: digest, tex_reference: texReference });
     return texReference;
-  });
+  };
+  const render = (options = {}) => {
+    figureImages.length = 0;
+    return renderPaperTex(paper, recordFigure, options);
+  };
+  // A figure prints on the page that reads it: where each float is written
+  // is measured on a compiled probe (document_artifacts/float_placement.js).
+  const templateDir = venueLatexTemplate(paper)?.dir || null;
+  const plainTex = render();
+  const placement = floatPlacement({ plainTex, render, texPath, templateDir });
+  const tex = placement ? render({ floatAt: placement.at }) : render();
   const manifest = { tex_sha256: sha256(tex), figure_images: figureImages, target_venue: paper.target_venue?.name || null };
   const last = previous?.render_manifest;
   // Recompiling the same inputs can change the PDF's creation metadata. Keep
@@ -668,7 +679,7 @@ function publishPaper({ paper, paperPath, markdownPath, texPath, previous }) {
   writeFileAtomic(texPath, tex);
   const pdf = reusePdf
     ? { paper_pdf_path: previous.paper_pdf_path, paper_pdf_build: previous.paper_pdf_build }
-    : buildPaperPdf(texPath, { templateDir: venueLatexTemplate(paper)?.dir || null });
+    : buildPaperPdf(texPath, { templateDir });
   Object.assign(paper, pdf, {
     // A failed build can leave a PDF from the preceding render at this path.
     render_manifest: { ...manifest, pdf_sha256: pdf.paper_pdf_build.passed ? fileSha256(pdf.paper_pdf_path) : null },

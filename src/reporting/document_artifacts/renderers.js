@@ -322,9 +322,9 @@ ${refs || "No external references supplied; dataset and analysis artifacts are t
 `;
 }
 
-function renderPaperTex(paper, recordFigure = () => {}) {
+function renderPaperTex(paper, recordFigure = () => {}, options = {}) {
   const template = venueLatexTemplate(paper);
-  if (template) return renderVenuePaperTex(paper, template, recordFigure);
+  if (template) return renderVenuePaperTex(paper, template, recordFigure, options);
   // A manuscript an author wrote is rendered the same way on the plain article
   // class when the venue's template is not on disk. MEASURED 2026-12-02: the
   // template below printed "This section has not been written yet." under a
@@ -337,7 +337,7 @@ function renderPaperTex(paper, recordFigure = () => {}) {
       documentclass: "\\documentclass[11pt]{article}",
       preamble: ["\\usepackage[margin=1in]{geometry}", "\\usepackage[hidelinks]{hyperref}", "\\usepackage{graphicx}", "\\usepackage{url}"],
       source_url: null,
-    }, recordFigure);
+    }, recordFigure, options);
   }
   const refs = asArray(paper.references)
     .map((item) => `\\item ${latexEscape(item.title || "Reference")}${item.year ? ` (${latexEscape(item.year)})` : ""}${item.venue ? `. ${latexEscape(item.venue)}` : ""}${item.doi ? `. DOI: ${latexEscape(item.doi)}` : ""}${item.url ? `. \\url{${latexEscape(item.url)}}` : ""}${item.reference_tier ? `. ${latexEscape(item.reference_tier)}` : ""}`)
