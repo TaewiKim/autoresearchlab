@@ -18,6 +18,7 @@ const assert = require("node:assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { fileSha256 } = require("../src/reporting/document_reviews/guide_review");
 
 const {
   figureEvidenceChecks,
@@ -105,7 +106,10 @@ test("lane figure verdicts advance from a repair to verification of the revised 
         planner_metadata: { figure_verification_request: request } }],
       ["final-status", { status: "completed" }],
       ["figure-verifications", { figure_verifications: [{ figure_id: figure.id, verified,
-        checked_against: source, discrepancies }] }],
+        checked_against: source, discrepancies, review_evidence: {
+          image_sha256: fileSha256(request.review_inputs.image.path),
+          source_sha256: request.review_inputs.source_tables.map(({ path: input }) => fileSha256(input)),
+        } }] }],
     ]) fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(value));
   };
   const [original] = review().verification_requests;

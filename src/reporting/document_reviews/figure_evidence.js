@@ -31,9 +31,10 @@
 
 const fs = require("fs");
 const path = require("path");
-const { createHash } = require("crypto");
+const { writeFileAtomic } = require("../../shared/json");
 const { figureSourceTables } = require("../figure_sources");
 const { figureCitationChecks } = require("./guide_checks");
+const { fileSha256, sha256 } = require("./guide_review");
 const { venueUsesDirectFigureInsertion } = require("./venue_fit");
 
 function asArray(value) {
@@ -54,14 +55,6 @@ function readJsonIfExists(filePath) {
 // data, which is how an empty panel reaches a manuscript looking like a figure.
 const MIN_RENDERED_IMAGE_BYTES = 4096;
 
-function fileSize(filePath) {
-  try {
-    return fs.statSync(filePath).size;
-  } catch (error) {
-    return -1;
-  }
-}
-
 // A generator under the stats tree belongs to a validation runner: the figure was
 // selected from that run's diagnostics, not drawn for this manuscript.
 function generatorIsAdopted(generator) {
@@ -69,8 +62,8 @@ function generatorIsAdopted(generator) {
   return /\/artifacts\/stats\//.test(normalized) || /\/blueprints\//.test(normalized);
 }
 
-// The verdict store. A gatekeeper writes here after reading an image against its
-// source table; anything absent from it is unverified, which is a blocker.
+// Older papers without a render manifest can still consume their shared,
+// single-source verdicts. Published renders use the input-bound lane receipts.
 function readVerdicts({ root, cycleId }) {
   const filePath = path.join(root, "state", `${cycleId}-figure-verification.json`);
   const stored = readJsonIfExists(filePath);
@@ -90,14 +83,24 @@ function verdictClears(verdict) {
   return String(verdict.checked_against || "").trim().length > 0;
 }
 
-function inputStamp(file) {
+function readInput(file) {
   try {
-    const info = fs.statSync(file, { bigint: true });
-    return info.isFile()
-      ? [path.resolve(file), String(info.size), String(info.mtimeNs), String(info.ctimeNs)] : null;
+    if (!fs.statSync(file).isFile()) return null;
+    const bytes = fs.readFileSync(file);
+    return { file, bytes, sha256: sha256(bytes) };
   } catch {
     return null;
   }
+}
+
+// MEASURED ON cycle-a-20260919, 2026-12-03: Gatekeepers 2389
+// and 2391 opened different PNGs for the same input_binding after the
+// assigned path was overwritten. Bind the request to bytes and give the
+// reviewer stable copies of both the image and every source table.
+function snapshotInput(root, cycleId, input) {
+  const file = path.join(root, "figures", "verification-inputs", cycleId, input.sha256, path.basename(input.file));
+  if (fileSha256(file) !== input.sha256) writeFileAtomic(file, input.bytes);
+  return { path: file, sha256: input.sha256 };
 }
 
 function laneFigureVerdicts(root, cycleId) {
@@ -121,6 +124,11 @@ function laneFigureVerdicts(root, cycleId) {
     if (!request?.input_binding || typeof verdict?.verified !== "boolean"
         || typeof verdict.checked_against !== "string" || !verdict.checked_against.trim()
         || (verdict.verified && asArray(verdict.discrepancies).length)) continue;
+    const inputs = request.review_inputs;
+    const observed = verdict.review_evidence;
+    if (!inputs?.image || !Array.isArray(inputs.source_tables)
+        || observed?.image_sha256 !== inputs.image.sha256
+        || JSON.stringify(observed?.source_sha256) !== JSON.stringify(inputs.source_tables.map((source) => source.sha256))) continue;
     const key = JSON.stringify([request.figure_id, request.input_binding]);
     const finished = Date.parse(completed.completed_at) || 0;
     if (!newest.has(key) || newest.get(key).finished <= finished) newest.set(key, { verdict, finished });
@@ -178,8 +186,8 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
     const { figure_id: id, passed: cited } = citations[index];
     const sources = figureSourceTables(figure);
     const sourceArtifact = sources.join("; ");
-    const sourceStamps = sources.map(inputStamp);
-    const missingSources = sources.filter((_, index) => !sourceStamps[index]);
+    const sourceInputs = sources.map(readInput);
+    const missingSources = sources.filter((_, index) => !sourceInputs[index]);
     const sourcesPresent = sources.length > 0 && missingSources.length === 0;
     const generator = figure?.generator || null;
     const imagePath = figure?.path || figure?.image_path || null;
@@ -199,7 +207,8 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
         : "figure names no source artifact",
     );
 
-    const size = imagePath ? fileSize(imagePath) : -1;
+    const image = imagePath ? readInput(imagePath) : null;
+    const size = image?.bytes.length ?? -1;
     record(
       "rendered_image_present",
       size >= MIN_RENDERED_IMAGE_BYTES,
@@ -257,11 +266,13 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
 
     // The reading task. Everything above can pass on a figure that asserts
     // something its data refutes.
-    const imageStamp = size >= MIN_RENDERED_IMAGE_BYTES ? inputStamp(imagePath) : null;
-    const binding = imageStamp && sourcesPresent
-      ? createHash("sha256").update(JSON.stringify([imageStamp, ...sourceStamps])).digest("hex") : null;
+    const embedded = asArray(paper?.render_manifest?.figure_images)
+      .find((item) => item?.id === id && item.path === imagePath);
+    const imageMatchesRender = !embedded || image?.sha256 === embedded.sha256;
+    const binding = size >= MIN_RENDERED_IMAGE_BYTES && sourcesPresent && imageMatchesRender
+      ? sha256(JSON.stringify([image, ...sourceInputs].map((input) => [input.file, input.sha256]))) : null;
     const verdict = laneVerdicts.get(JSON.stringify([id, binding]))?.verdict
-      || (sources.length === 1 ? verdicts.map.get(id) : null);
+      || (!paper?.render_manifest && sources.length === 1 ? verdicts.map.get(id) : null);
     const cleared = Boolean(binding) && verdictClears(verdict)
       && (sources.length === 1 || sources.every((source) => asArray(verdict.checked_sources).includes(source)));
     checks.push({
@@ -277,6 +288,10 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
       blockers.push(
         `${id}: on-image claims have not been verified against ${sourceArtifact || "the source artifact"}`,
       );
+      if (!imageMatchesRender) {
+        blockers.push(`${id}: the figure image differs from the published render`);
+        return;
+      }
       if (!binding || verdict?.verified === false) {
         const repair = verdict?.verified === false && asArray(verdict.discrepancies).length
           ? verdict.discrepancies.join("; ")
@@ -300,14 +315,20 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
         source_artifact: sourceArtifact,
         source_tables: sources,
         input_binding: binding,
+        // Original paths identify provenance and the illustrator's repair
+        // target. The gatekeeper opens only the copies assigned here.
+        review_inputs: {
+          image: snapshotInput(root, cycleId, image),
+          source_tables: sourceInputs.map((source) => snapshotInput(root, cycleId, source)),
+        },
         generator,
         caption: figure?.caption || null,
         claim_carried: figure?.claim_carried || null,
         reference_marks: asArray(figure?.reference_marks),
         objective:
-          `open ${imagePath || "the emitted image"} and read every assertion it makes in pixels - panel titles, ` +
+          "open the pinned review_inputs.image and read every assertion it makes in pixels - panel titles, " +
           "annotations, reference lines, and the relative position of marks - against " +
-          `all files in source_tables (${sourceArtifact}). A title that the panel's own marks refute, ` +
+          "all files in review_inputs.source_tables. A title that the panel's own marks refute, " +
           "or an offset that separates values the table records as equal, is a failed verification.",
         verdict_contract: {
           write_to: "figure-verifications.json in the assigned lane",
@@ -315,8 +336,12 @@ function figureEvidenceChecks({ root, cycleId, paper }) {
             figure_id: id,
             verified: "true only when every on-image assertion is supported by the source artifact",
             checked_against: "the artifact paths and the columns you read",
-            checked_sources: "array of the exact source_tables paths you checked",
+            checked_sources: "original source_tables paths corresponding to the pinned tables you checked",
             discrepancies: "each on-image assertion the artifact does not support",
+            review_evidence: {
+              image_sha256: "observed SHA-256 of the pinned image",
+              source_sha256: "observed SHA-256 of each pinned source file, in request order",
+            },
           },
         },
       });

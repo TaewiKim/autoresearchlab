@@ -65,6 +65,14 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 
+function figureReviewEvidence(request) {
+  const digest = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  return {
+    image_sha256: digest(request.review_inputs.image.path),
+    source_sha256: request.review_inputs.source_tables.map(({ path: input }) => digest(input)),
+  };
+}
+
 function stateDir(cwd) {
   return path.join(cwd, ".research-lab", "state");
 }
@@ -485,7 +493,7 @@ test("document review keeps the integrated figure set through scoped repairs and
       null, { figure_verification_request: request });
     writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{
       figure_id: request.figure_id, verified: discrepancies.length === 0, checked_against: checked.join(", "),
-      checked_sources: checked, discrepancies,
+      checked_sources: checked, discrepancies, review_evidence: figureReviewEvidence(request),
     }] });
   };
   recordVerdict(1, requests.get(figures[0].id), [seeds]);
@@ -516,6 +524,120 @@ test("document review keeps the integrated figure set through scoped repairs and
   const advanced = observe(now + MINUTE);
   assert.equal(advanced.current_milestone, "document_complete");
   assert.equal(advanced.advanced, true);
+  assert.equal(churn(advanced), undefined);
+});
+
+test("document review advances when figure verdicts read the pinned inputs", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-03: six figure audits
+  // finished at document_review. Gatekeepers 2389 and 2391 received the same
+  // binding but read a ranked plot and a histogram at the same image path.
+  const cwd = buildCycle("conclusion");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  pastWritingStages(root, CYCLE);
+  const reachedAt = "2026-12-02T23:04:41.491Z";
+  const now = Date.parse("2026-12-03T08:42:54.147Z");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(reachedAt) });
+  const reportPath = path.join(root, "reports", `${CYCLE}-research-report-v0215.json`);
+  const paperPath = path.join(root, "papers", `${CYCLE}-paper-v0215.json`);
+  const pair = { content_hash: "current-claim", generated_at: reachedAt };
+  writeJson(reportPath, pair);
+  writeState(cwd, "gate-review", { ts: reachedAt, gate_passed: true });
+  writeState(cwd, "report-review", { ts: reachedAt, report_path: reportPath, report_gate_passed: true });
+  const file = (name, contents) => {
+    const target = path.join(root, name);
+    fs.writeFileSync(target, contents);
+    return target;
+  };
+  const primary = file("primary_contrasts.csv", "estimate,lower,upper\n0.31,0.06,0.56\n");
+  const seeds = file("per_seed_neighborhood_contrasts.csv", "seed,contrast\n1,0.31\n");
+  const generator = file("draw.py", "# fixture\n");
+  const rankedPlot = Buffer.alloc(8192, 1);
+  const figures = ["yaw-cut-rates", "yaw-gap-distribution", "yaw-boundary-schematic"].map((id) => ({
+    id, path: file(`${id}.png`, rankedPlot), source_tables: [seeds, primary], generator,
+    caption: "Comparisons across fixed starts.",
+    claim_carried: "The comparison holds each physical start and checkpoint fixed and displays paired terminal-success outcomes for every eligible start.",
+    layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 },
+  }));
+  const prose = "The paired comparison holds each physical start and checkpoint fixed and measures two policies under each convention.";
+  const paper = applyAuthoredDocument({
+    ...pair,
+    target_venue: { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines",
+      checked_on: "2026-12-03", format: { figure_submission: "direct_image_files" },
+      standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-03", acceptance_rate: 0.85,
+        evaluation_norm: { described: "Matched policy comparisons" }, accepts_contribution_types: ["method"] } },
+    supplementary_tables: { model_feasibility: primary, category_background_normalized: primary, validation_panels: primary },
+  }, {
+    figures, figure_panels: figures.map((figure) => ({
+      figure_id: figure.id, image_path: figure.path, source_tables: figure.source_tables,
+      caption: figure.caption, detailed_explanation: figure.claim_carried,
+    })),
+    contribution_type: "method", controls_that_reproduce_the_result: [], evaluation_scale: { matches_venue_norm: true },
+    manuscript: {
+      title: "Paired observation cuts change the policy gap",
+      abstract: { background: prose, methods: prose, results: `The 95% confidence interval was 0.06 to 0.56. ${prose}`, interpretation: prose },
+      references: Array.from({ length: 5 }, (_, i) => ({ title: `Study ${i}`, type: "article", pmid: String(i + 1), cited_by_count: 300 })),
+      sections: [{ heading: "Results", body: [...figures.map(({ id }) => `Figure ${id} shows the results.`), ...Array(12).fill(prose)].join("\n\n") },
+        { heading: "Data and Code Availability", body: `The supplement contains the outcome tables and scripts needed to reproduce this study. ${prose} Run the plotting script against the two archived tables to regenerate the estimates and intervals.` }],
+    },
+    numbers_manifest: ["0.31", "0.06", "0.56"].map((value) => ({ value, source_artifact: primary })),
+  });
+  writeJson(paperPath, paper);
+  const review = () => buildPaperReview({ cwd, cycleId: CYCLE, documentArtifacts: { paper_path: paperPath } }).review;
+  const [rates, distribution, schematic] = review().figure_verification_requests;
+  const observe = (at) => recordProgress({ cwd, cycleId: CYCLE, now: at }).progress;
+  assert.equal(observe(Date.parse(reachedAt)).current_milestone, "document_review");
+  t.mock.timers.setTime(now);
+  const lane = (id, request, verdict) => {
+    const dir = addFinishedLane(cwd, { laneId: `followup-gatekeeper-${id}`, actionType: "figure_claim_verification",
+      finishedMs: now - (2405 - id) * MINUTE });
+    writeJson(path.join(dir, "role-plan.json"), { role: "gatekeeper", action_type: "figure_claim_verification",
+      planner_metadata: { figure_verification_request: request } });
+    writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{
+      figure_id: request.figure_id, verified: true, checked_sources: request.source_tables,
+      checked_against: request.source_tables.join(", "), discrepancies: [], ...verdict,
+    }] });
+  };
+  const histogram = Buffer.alloc(8192, 2);
+  fs.writeFileSync(distribution.image_path, histogram);
+  fs.appendFileSync(seeds, "2,0.12\n");
+  assert.ok(distribution.review_inputs?.image, "the assigned audit needs a pinned image");
+  const observed = figureReviewEvidence(distribution);
+  assert.equal(observed.image_sha256, createHash("sha256").update(rankedPlot).digest("hex"));
+  assert.notEqual(observed.source_sha256[0], createHash("sha256").update(fs.readFileSync(seeds)).digest("hex"));
+  lane(2387, distribution, { review_evidence: observed });
+  lane(2389, distribution, { review_evidence: observed });
+  lane(2391, distribution, { verified: false, discrepancies: ["The assigned image was replaced by a histogram."],
+    review_evidence: { ...observed, image_sha256: createHash("sha256").update(histogram).digest("hex") } });
+  for (const id of [2393, 2394, 2396]) {
+    lane(id, rates, { verified: false, discrepancies: ["The displayed rates are reversed."], review_evidence: figureReviewEvidence(rates) });
+  }
+  const churn = (progress) => stallFindings({ progress, config: supervisorConfig({}), now })
+    .find(({ signature }) => signature === "lane_churn:document_review:figure_claim_verification");
+  const stale = review();
+  assert.equal(stale.paper_gate_passed, false);
+  const stuck = observe(now);
+  assert.equal(stuck.current_milestone, "document_review");
+  assert.equal(stuck.lanes_since_milestone.by_action_type.figure_claim_verification.completed, 6);
+  assert.equal(stuck.next_milestone, "document_complete");
+  assert.ok(stuck.waiting_on.some((reason) => reason.startsWith("paper_blocker: yaw-gap-distribution:")));
+  assert.ok(churn(stuck));
+
+  // A refresh can restore the exact reviewed bytes at different mtimes.
+  fs.writeFileSync(distribution.image_path, rankedPlot);
+  fs.copyFileSync(distribution.review_inputs.source_tables[0].path, seeds);
+  const restored = review();
+  assert.ok(!restored.figure_verification_requests.some(({ figure_id }) => figure_id === distribution.figure_id));
+  assert.ok(restored.recommended_followup_actions.some((action) =>
+    action.figure_repair_request?.figure_id === rates.figure_id));
+  fs.writeFileSync(rates.image_path, Buffer.alloc(8192, 3));
+  const repaired = review().figure_verification_requests.find(({ figure_id }) => figure_id === rates.figure_id);
+  lane(2400, repaired, { review_evidence: figureReviewEvidence(repaired) });
+  lane(2401, schematic, { review_evidence: figureReviewEvidence(schematic) });
+  const passed = review();
+  assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
+  const advanced = observe(now);
+  assert.equal(advanced.current_milestone, "document_complete");
   assert.equal(churn(advanced), undefined);
 });
 
@@ -615,7 +737,7 @@ test("document review keeps verified panels when citation-only work returned a r
     });
     writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{
       figure_id: request.figure_id, verified: true, checked_sources: request.source_tables,
-      checked_against: request.source_tables.join(", "), discrepancies: [],
+      checked_against: request.source_tables.join(", "), discrepancies: [], review_evidence: figureReviewEvidence(request),
     }] });
   };
   const integrated = rebuild();
@@ -811,7 +933,7 @@ require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " 
       planner_metadata: { figure_verification_request: figure } });
     writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{
       figure_id: figure.figure_id, verified: true, checked_sources: figure.source_tables,
-      checked_against: csv, discrepancies: [],
+      checked_against: csv, discrepancies: [], review_evidence: figureReviewEvidence(figure),
     }] });
   }
   writeVerdict(2307, request, evidence, []);
@@ -992,7 +1114,7 @@ test("completed document drafts leave submitted work available for the paper gat
       planner_metadata: { figure_verification_request: request } });
     writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{
       figure_id: request.figure_id, verified: true, checked_sources: request.source_tables,
-      checked_against: source, discrepancies: [],
+      checked_against: source, discrepancies: [], review_evidence: figureReviewEvidence(request),
     }] });
   }
   assert.equal(review().paper_gate_passed, false, "the figures passing still leaves independent writing-guide review");
@@ -1179,7 +1301,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
       planner_metadata: { figure_verification_request: request } });
     writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{
       figure_id: request.figure_id, verified: true, checked_sources: request.source_tables,
-      checked_against: source, discrepancies: [],
+      checked_against: source, discrepancies: [], review_evidence: figureReviewEvidence(request),
     }] });
   }
   assert.equal(review().paper_gate_passed, false, "the current render still needs its own verdict");
