@@ -1017,7 +1017,13 @@ pub(crate) fn build_codex_prompt(
         // the stage's task.
         ("author", FULL_DRAFT_ACTION) => "\n\nSet the top-level JSON status to \"submitted\" when the paper is complete; this lane returns the whole manuscript, not revision fields against the published one. In numbers_manifest, record each reported quantity in its own entry with its source artifact and assertion. Write draft.json, the preview and scratch files inside your lane directory: the harness's own source (src/, native/, tests/, drivers/, scripts/) is not yours to edit, and an edit to it is restored when the lane ends.",
         ("illustrator", FULL_FIGURE_SET_ACTION) => "\n\nSet the top-level JSON status to \"submitted\" and inventory_complete to true when the set is finished: figures is the whole set and replaces the published one. Use \"draft\" only for an image you have not opened and checked. Write generators, images and scratch files inside your lane directory: the harness's own source (src/, native/, tests/, drivers/, scripts/) is not yours to edit, and an edit to it is restored when the lane ends.",
-        ("author", _) => "\n\nSet the top-level JSON status to \"submitted\" for changes ready to enter document review, including a finished repair to one part of the paper. Use \"draft\" for provisional work. Draft text stays in the lane, and experiment requests reach the LabDirector with either status. For a focused repair, start from document_review_context.paper.paper_path and use the revision fields in the Output Contract. In numbers_manifest, record each reported quantity in its own entry with its source artifact and assertion.",
+        // MEASURED ON cycle-a-20260919, 2026-12-03: review 2411 sent
+        // a caption prose finding to the author, whose output had no way to
+        // revise the published illustrator caption.
+        ("author", _) => concat!(
+            "\n\nSet the top-level JSON status to \"submitted\" for changes ready to enter document review, including a finished repair to one part of the paper. Use \"draft\" for provisional work. Draft text stays in the lane, and experiment requests reach the LabDirector with either status. For a focused repair, start from document_review_context.paper.paper_path and use the revision fields in the Output Contract. In numbers_manifest, record each reported quantity in its own entry with its source artifact and assertion.",
+            "\n\nTo answer a prose finding in a published figure caption, submit a top-level figure_caption_revisions array. Each item has id, image_path, previous_caption, and caption. Copy id, path (as image_path), and caption (as previous_caption, including null) exactly from the assigned paper's figures, and set caption to the revised prose. This edits only the caption. Use the figure plan in manuscript.figures for proposed artwork.",
+        ),
         ("illustrator", _) => "\n\nSet the top-level JSON status to \"submitted\" when the figures you return are finished, even if other figures in the paper still need work: each returned figure replaces the published figure with the same id and the rest of the inventory stays, so keep a figure's published id (the ids in the current paper's figures, document_review_context.paper.paper_path) to replace it, use a new id only for a new figure, and list figures to drop in remove_figure_ids. Set inventory_complete to true only when figures is the whole intended set, which then replaces the published one. Use \"draft\" only for an image you have not opened and checked. Write generators, images and scratch files inside your lane directory: the harness's own source (src/, native/, tests/, drivers/, scripts/) is not yours to edit, and an edit to it is restored when the lane ends.",
         _ => "",
     };
@@ -1611,6 +1617,10 @@ mod prompt_dedupe_tests {
         let repair = build_codex_prompt(&contract_for("author"), Some(&plan("paper_high_impact_followup"))).unwrap();
         assert!(!repair.contains("WRITE THE WHOLE PAPER"));
         assert!(repair.contains("For a focused repair"));
+        // MEASURED ON cycle-a-20260919, 2026-12-03: the author
+        // received review 2411's caption finding without a way to publish it.
+        assert!(repair.contains("figure_caption_revisions array"));
+        assert!(repair.contains("id, image_path, previous_caption, and caption"));
         assert!(repair.contains("\"comments\"") && !repair.contains("\"author_gate\""));
         assert!(!repair.contains("HOW THE RESEARCH WAS RUN"));
         // Other roles keep their context.

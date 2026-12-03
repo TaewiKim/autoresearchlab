@@ -45,6 +45,7 @@ const { buildGateReview } = require("../src/reporting/gate_review");
 const { buildPaperReview, buildReportReview } = require("../src/reporting/document_reviews");
 const { pastWritingStages } = require("./helpers/writing_stage");
 const { refereesAccept } = require("./helpers/referee_reviews");
+const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, fullDraftKey } = require("../src/reporting/document_reviews/writing_rounds");
 const { applyAuthoredDocument, collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { buildSubmissionPackage, citedArtifacts } = require("../src/reporting/submission_package");
 const { applyDirectorExperimentDecisions, recordExperimentRequests } = require("../src/reporting/experiment_requests");
@@ -1308,6 +1309,202 @@ test("submitted manuscript repairs survive body edits and reach the independent 
   verdict(lane("followup-gatekeeper-2353", type, now), pending.writing_guide_review_request, []);
   assert.equal(review().paper_gate_passed, false, "the writing guide passing still leaves the paper's referees");
   refereesAccept(root, CYCLE, pending.writing_guide_review_request);
+  const passed = review();
+  assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
+  const advanced = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
+  assert.equal(advanced.current_milestone, "document_complete");
+  assert.equal(churn(advanced), undefined);
+});
+
+test("an author can resolve a caption finding after the full figure set has been delivered", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-03: three aborted author
+  // lanes and Illustrator 216's completed figure set triggered lane churn at
+  // document_review. After Illustrator 217's revision, Gatekeeper 2411 sent a
+  // caption prose correction to the author, whose revisions could not reach it.
+  const cwd = buildCycle("conclusion");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  const reached = Date.parse("2026-12-02T23:04:41.491Z");
+  const now = Date.parse("2026-12-03T11:47:49.014Z");
+  t.mock.timers.enable({ apis: ["Date"], now: reached });
+  const ts = new Date(reached).toISOString();
+  const paperPath = path.join(root, "papers", `${CYCLE}-paper-v0215.json`);
+  const reportPath = path.join(root, "reports", `${CYCLE}-research-report-v0215.json`);
+  const pair = { content_hash: "current-claim", generated_at: ts };
+  writeJson(paperPath, pair);
+  writeJson(reportPath, pair);
+  writeState(cwd, "gate-review", { ts, gate_passed: true });
+  writeState(cwd, "report-review", { ts, report_path: reportPath, report_gate_passed: true });
+  writeState(cwd, "paper-review", { ts, paper_path: paperPath, paper_gate_passed: false });
+  recordProgress({ cwd, cycleId: CYCLE, now: reached });
+  t.mock.timers.setTime(now);
+  const guide = path.join(cwd, "docs/writing-guide/how_to_write_a_paper_v15.md");
+  fs.mkdirSync(path.dirname(guide), { recursive: true });
+  fs.writeFileSync(guide, "# Writing guide");
+
+  const source = path.join(root, "contrasts.csv");
+  const generator = path.join(root, "draw.py");
+  fs.writeFileSync(source, "pair,contrast\n1,0.25\n2,0.50\n3,0.75\n");
+  fs.writeFileSync(generator, "# fixture");
+  const oldCaption = "The common conditional mean gap change is 50 percentage points.";
+  const newCaption = "The observed mean gap change across three fit pairs is 50 percentage points. The interval gives simultaneous coverage across both contrasts.";
+  const prose = "The comparison held each physical start fixed while varying the observation cut and measured paired policy outcomes across the recorded panel.";
+  const figures = ["rates", "distribution", "3", "4"].map((id, i) => {
+    const image = path.join(root, `${id}.png`);
+    fs.writeFileSync(image, Buffer.alloc(8192, i + 1));
+    return { id, path: image, source_tables: [source], generator, caption: i === 0 ? oldCaption : "Paired outcomes.",
+      claim_carried: prose, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
+  });
+  const key = fullDraftKey({ root, cycleId: CYCLE });
+  const lane = (laneId, actionType, age, payload, status = "completed") => {
+    const finishedMs = now - age * MINUTE;
+    const dir = addFinishedLane(cwd, { laneId, actionType, finishedMs, status });
+    const action = { type: actionType, writing_stage: { draft_key: key } };
+    const plan = path.join(dir, "role-plan.json");
+    writeJson(plan, { ...JSON.parse(fs.readFileSync(plan)), source_brief_id: "paper-review",
+      planner_metadata: { review_action: { review_action: action } } });
+    const contract = path.join(dir, "lane-contract.json");
+    writeJson(contract, {});
+    fs.utimesSync(contract, new Date(finishedMs - MINUTE), new Date(finishedMs - MINUTE));
+    if (payload) {
+      const result = path.join(dir, "result.json");
+      writeJson(result, { status: "completed", extracted_json: payload });
+      fs.utimesSync(result, new Date(finishedMs), new Date(finishedMs));
+    }
+    return dir;
+  };
+  const oldResults = "Both recipes succeeded on all six starts. The main contrast was 50 points.";
+  const sections = (results) => [
+    { heading: "Results", body: [results, ...figures.map(({ id }) => `Figure ${id} shows the comparison.`), ...Array(12).fill(prose)].join("\n\n") },
+  ];
+  lane("followup-author-332", FULL_DRAFT_ACTION, 100, {
+    status: "submitted", contribution_type: "method", controls_that_reproduce_the_result: [],
+    manuscript: { title: "Paired observation cuts change the policy gap",
+      abstract: { background: prose, methods: prose, results: `The 95% interval was 0.25 to 0.75. ${prose}`, interpretation: prose },
+      sections: sections(oldResults),
+      references: Array.from({ length: 5 }, (_, i) => ({ type: "article", title: `Indexed study ${i}`, pmid: String(i + 1), cited_by_count: 300 })) },
+    numbers_manifest: ["0.50", "0.25", "0.75"].map((value) => ({ value, source_artifact: source })),
+  });
+  for (const n of [333, 334, 335]) lane(`followup-author-${n}`, FULL_FIGURE_SET_ACTION, 420 - n, null, "aborted");
+  lane("followup-illustrator-216", FULL_FIGURE_SET_ACTION, 60, { status: "submitted", inventory_complete: true, figures });
+  lane("followup-illustrator-217", "figure_submission_discipline_followup", 40,
+    { status: "submitted", inventory_complete: false, figures: figures.slice(0, 1) });
+
+  const { renderPaperTex } = require("../src/reporting/document_artifacts/renderers");
+  const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const publish = () => {
+    const paper = applyAuthoredDocument({ ...pair,
+      target_venue: { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines",
+        checked_on: "2026-12-03", format: { figure_submission: "direct_image_files" },
+        standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-03", acceptance_rate: 0.85,
+          evaluation_norm: { described: "Matched policy comparisons" }, accepts_contribution_types: ["method"] } },
+      evaluation_scale: { matches_venue_norm: true },
+      data_code_availability: ["The archive contains the input tables and analysis scripts. Run python reproduce.py from the archive directory to regenerate the reported estimates and intervals from the paired outcomes. The archive manifest lists the input and output for each command."],
+      supplementary_tables: { model_feasibility: source, category_background_normalized: source, validation_panels: source },
+    }, collectAuthoredDocument({ root, cycleId: CYCLE }));
+    const images = [];
+    const tex = renderPaperTex(paper, (id, file) => images.push({ id, path: file, sha256: digest(fs.readFileSync(file)) }));
+    fs.writeFileSync(paperPath.replace(/\.json$/, ".tex"), tex);
+    writeJson(paperPath, { ...paper, render_manifest: { tex_sha256: digest(tex), pdf_sha256: null, figure_images: images } });
+    return { paper, tex };
+  };
+  const review = () => buildPaperReview({ cwd, cycleId: CYCLE, documentArtifacts: { paper_path: paperPath } }).review;
+  const verdict = (dir, request, violations, prior_checks = []) => {
+    writeJson(path.join(dir, "role-plan.json"), { action_type: "writing_guide_review", planner_metadata: { guide_review_request: request } });
+    writeJson(path.join(dir, "guide-review.json"), { paper_hash: request.paper_hash,
+      review_evidence: { tex_sha256: digest(fs.readFileSync(request.paper_tex_path)), pdf_sha256: null,
+        figure_sha256: request.figure_images.map(({ path: file }) => digest(fs.readFileSync(file))) },
+      guide_review: { verdict: violations.length ? "fail" : "pass", violations, prior_checks,
+        figures: request.figure_images.map(({ id }) => ({ figure_id: id, verdict: "yes" })) } });
+  };
+  const original = publish();
+  const first = review();
+  const finding = { rule: "R13", owner: "author", where: "Figure 1 caption, after panel (b)", quote: oldCaption,
+    fix: "Identify the observed mean and distinguish it from the target of the interval." };
+  const resultsFinding = { rule: "R13", owner: "author", where: "Results, paragraph 1", quote: oldResults,
+    fix: "Distinguish rollouts from distinct starts." };
+  first.writing_guide_review_request.previous_violations = [{ id: "P1", ...resultsFinding }];
+  verdict(lane("followup-gatekeeper-2411", "writing_guide_review", 17, {}), first.writing_guide_review_request, [finding]);
+  refereesAccept(root, CYCLE, first.writing_guide_review_request, 2412);
+  const novelty = path.join(root, "lanes", CYCLE, "followup-gatekeeper-2412");
+  const noveltyPlan = JSON.parse(fs.readFileSync(path.join(novelty, "role-plan.json")));
+  noveltyPlan.planner_metadata.referee_review_request.previous_musts = [
+    { id: "P1", owner: "author", where: "Related Work", issue: "The nearest comparison is missing.", fix: "Distinguish the two procedures." },
+    { id: "P2", owner: "author", where: "Results and Figure 1 caption", issue: "Only one neighborhood comparison is reported.",
+      fix: "Report the second contrast and state the scope of simultaneous coverage in the caption." },
+  ];
+  writeJson(path.join(novelty, "role-plan.json"), noveltyPlan);
+  for (const n of [2412, 2413]) {
+    const dir = path.join(root, "lanes", CYCLE, `followup-gatekeeper-${n}`);
+    const finished = new Date(now - (2424 - n) * MINUTE);
+    for (const file of ["lane-contract.json", "result.json"]) fs.utimesSync(path.join(dir, file), finished, finished);
+  }
+  for (const [i, request] of first.figure_verification_requests.slice(0, 2).entries()) verifyFigure(2420 + i, request);
+  function verifyFigure(n, request) {
+    const dir = lane(`followup-gatekeeper-${n}`, "figure_claim_verification", 5);
+    writeJson(path.join(dir, "role-plan.json"), { role: "gatekeeper", action_type: "figure_claim_verification",
+      planner_metadata: { figure_verification_request: request } });
+    writeJson(path.join(dir, "figure-verifications.json"), { figure_verifications: [{ figure_id: request.figure_id,
+      verified: true, checked_against: source, checked_sources: request.source_tables, review_evidence: figureReviewEvidence(request) }] });
+  }
+  const blocked = review();
+  const waiting = blocked.paper_blockers.find((item) => item.startsWith("R13 (Figure 1 caption"));
+  const action = blocked.recommended_followup_actions.find(({ preferred_role }) => preferred_role === "author");
+  assert.ok(action, JSON.stringify({ rounds: blocked.writing_rounds, blockers: blocked.paper_blockers }));
+  assert.ok(action.blocker_reasons.includes(waiting));
+  assert.equal(blocked.writing_rounds.full_figure_set.lane, "followup-illustrator-216");
+  const churn = (progress) => stallFindings({ progress, config: supervisorConfig({}), now })
+    .find(({ signature }) => signature === `lane_churn:document_review:${FULL_FIGURE_SET_ACTION}`);
+  const stuck = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
+  assert.equal(stuck.current_milestone, "document_review");
+  assert.equal(stuck.next_milestone, "document_complete");
+  assert.equal(stuck.lanes_since_milestone.by_action_type[FULL_FIGURE_SET_ACTION].total, 4);
+  assert.equal(stuck.lanes_since_milestone.by_action_type[FULL_FIGURE_SET_ACTION].completed, 1);
+  assert.deepEqual(stuck.waiting_on, blocked.paper_blockers.slice(0, 4).map((reason) => `paper_blocker: ${reason}`));
+  assert.equal(stuck.waiting_on[0], `paper_blocker: ${waiting}`);
+  assert.match(stuck.waiting_on[1], /unfixed.*R13 \(Results/);
+  assert.match(stuck.waiting_on[2], /unfixed.*referee.*Related Work/);
+  assert.match(stuck.waiting_on[3], /unfixed.*referee.*Results and Figure 1 caption/);
+  assert.ok(churn(stuck));
+
+  const edit = { id: figures[0].id, image_path: figures[0].path, previous_caption: oldCaption, caption: newCaption };
+  lane("followup-author-337", action.type, 4, { status: "submitted",
+    manuscript: { sections: [
+      { heading: "Related Work", body: "The nearest procedure varies the checkpoint. This comparison holds the checkpoint fixed." },
+      ...sections("Both recipes succeeded on six rollouts from two distinct starts. The second contrast was 25 points."),
+    ] },
+    figure_caption_revisions: [edit, { ...edit, id: figures[1].id, previous_caption: figures[1].caption }] });
+  lane("followup-author-338", action.type, 3, { status: "draft", figure_caption_revisions: [
+    { ...edit, previous_caption: newCaption, caption: "Provisional prose." }] });
+  lane("followup-author-339", action.type, 2, { status: "submitted", figure_caption_revisions: [
+    { ...edit, caption: "Stale prose." }] });
+  const revised = publish();
+  assert.deepEqual(revised.paper.figures, original.paper.figures.map((figure, i) => i === 0 ? { ...figure, caption: newCaption } : figure));
+  assert.ok(revised.tex.includes(newCaption) && !revised.tex.includes(oldCaption));
+  assert.equal(revised.paper.figure_panels[0].caption, newCaption);
+  assert.match(revised.tex, /two distinct starts/);
+  const pending = review();
+  assert.notEqual(pending.writing_guide_review_request.paper_hash, first.writing_guide_review_request.paper_hash);
+  assert.equal(pending.paper_gate_passed, false);
+  assert.deepEqual(pending.figure_verification_requests.map(({ figure_id }) => figure_id), ["3", "4"],
+    "the unchanged pixels and source tables keep their independent verdicts");
+  pending.figure_verification_requests.forEach((request, index) => verifyFigure(2422 + index, request));
+  const next = pending.writing_guide_review_request;
+  verdict(lane("followup-gatekeeper-2424", "writing_guide_review", 0, {}), next, [],
+    next.previous_violations.map(({ id }) => ({ id, status: "fixed" })));
+  const awaitingReferees = review();
+  assert.equal(awaitingReferees.paper_gate_passed, false, "referees have yet to read the revised render");
+  refereesAccept(root, CYCLE, next, 2425);
+  const nextNovelty = path.join(root, "lanes", CYCLE, "followup-gatekeeper-2425");
+  const nextNoveltyRequest = awaitingReferees.recommended_followup_actions
+    .find(({ type }) => type === "paper_referee_novelty_review").referee_review_request;
+  assert.equal(nextNoveltyRequest.previous_musts.length, 2);
+  writeJson(path.join(nextNovelty, "role-plan.json"), { action_type: "paper_referee_novelty_review",
+    planner_metadata: { referee_review_request: nextNoveltyRequest } });
+  const nextNoveltyReview = path.join(nextNovelty, "referee-review.json");
+  const checked = JSON.parse(fs.readFileSync(nextNoveltyReview));
+  checked.referee_review.prior_checks = nextNoveltyRequest.previous_musts.map(({ id }) => ({ id, status: "fixed" }));
+  writeJson(nextNoveltyReview, checked);
   const passed = review();
   assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
   const advanced = recordProgress({ cwd, cycleId: CYCLE, now }).progress;

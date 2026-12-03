@@ -144,12 +144,14 @@ function entryActionType(entry) {
   return plan?.action_type || plan?.requested_action_type || null;
 }
 
-function foldAuthoredResults(entries) {
+function foldAuthoredResults(entries, drawnFigures = []) {
   let folded = {};
   let manuscript = {};
   let availabilitySection = null;
   let publishedBy = null;
   let experimentRequests = null;
+  const drawnById = new Map(drawnFigures.map((figure) => [figure.id, figure]));
+  const figureCaptions = new Map();
   for (const entry of entries) {
     const authored = entry?.result?.extracted_json;
     if (!authored || typeof authored !== "object") continue;
@@ -171,9 +173,27 @@ function foldAuthoredResults(entries) {
       folded = folded.target_venue ? { target_venue: folded.target_venue } : {};
       manuscript = {};
       availabilitySection = null;
+      figureCaptions.clear();
+    }
+    // MEASURED ON cycle-a-20260919, 2026-12-03: Guide review 2411
+    // assigned the Figure 1 caption correction to the author, but the builder
+    // sourced all published captions from illustrator 217. Let the author edit
+    // caption prose against the figure they read. A concurrent redraw or caption
+    // edit supersedes that base, and the image and its evidence stay illustrator-owned.
+    if (authored.status === "submitted") {
+      for (const edit of asArray(authored.figure_caption_revisions)) {
+        if (edit.id == null) continue;
+        const figure = drawnById.get(edit.id);
+        if (!figure?.path || figure.path !== edit.image_path
+            || typeof edit.caption !== "string" || !edit.caption.trim()) continue;
+        const caption = figureCaptions.get(figure.id) ?? (figure.caption || null);
+        if (caption !== edit.previous_caption || caption === edit.caption) continue;
+        figureCaptions.set(figure.id, edit.caption);
+        published = true;
+      }
     }
     for (const [key, value] of Object.entries(authored)) {
-      if (["manuscript", "status", "additional_experiments_requested", "data_code_availability"].includes(key)) continue;
+      if (["manuscript", "status", "additional_experiments_requested", "data_code_availability", "figure_caption_revisions"].includes(key)) continue;
       if (key === "figures" && Array.isArray(value)) {
         const plan = readJsonIfExists(path.join(path.dirname(entry.path), "role-plan.json"));
         const metadata = plan?.planner_metadata;
@@ -271,7 +291,7 @@ function foldAuthoredResults(entries) {
     manuscript.sections = body;
   }
   if (Object.keys(manuscript).length) folded.manuscript = manuscript;
-  return { folded, publishedBy, experimentRequests };
+  return { folded, publishedBy, experimentRequests, figureCaptions };
 }
 
 function latestLaneResult({ root, cycleId, role }) {
@@ -419,8 +439,9 @@ function collectAuthoredDocument({ root, cycleId, preview = null }) {
   const authorLanes = withPreview(laneResultsOldestFirst({ root, cycleId, role: "author", sinceMs }), "author");
   const illustratorLanes = withPreview(laneResultsOldestFirst({ root, cycleId, role: "illustrator", sinceMs })
     .filter((entry) => !legacyIllustratorCitationAssignment(entry.path)), "illustrator");
-  const { folded: authored, publishedBy: authorSource, experimentRequests } = foldAuthoredResults(authorLanes);
   const { folded: drawn, publishedBy: illustratorSource } = foldAuthoredResults(illustratorLanes);
+  const drawnFigures = asArray(drawn.figures);
+  const { folded: authored, publishedBy: authorSource, experimentRequests, figureCaptions } = foldAuthoredResults(authorLanes, drawnFigures);
   const manuscript = authored?.manuscript || null;
 
   const experimentHandoff = {
@@ -429,13 +450,13 @@ function collectAuthoredDocument({ root, cycleId, preview = null }) {
   };
   if (!manuscript && !illustratorSource) return experimentRequests ? experimentHandoff : null;
 
-  const figures = asArray(drawn?.figures).map((figure) => {
+  const figures = drawnFigures.map((figure) => {
     const sources = figureSourceTables(figure);
     return {
       id: figure?.id || null,
       kind: figure?.kind || null,
       path: figure?.path || null,
-      caption: figure?.caption || null,
+      caption: figureCaptions.get(figure.id) ?? (figure.caption || null),
       claim_carried: figure?.claim_carried || null,
       why_not_a_table: figure?.why_not_a_table || null,
       source_tables: sources,
