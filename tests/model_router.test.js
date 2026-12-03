@@ -164,3 +164,19 @@ test("the replaced Sol and Astra ids remain valid pins on their successor's rung
   }
   assert.deepEqual(CODEX_LADDER, ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"]);
 });
+
+test("figures and the review of the paper's presentation take the top model", () => {
+  // OWNER DECISION 2026-12-03: the illustrator is its own role because the
+  // figures decide the first reading; it and the reviewer that scores the
+  // presentation run on the top tier whatever the task's complexity score.
+  const figureSet = chooseModelRoute({ role: "illustrator", runtimeClass: "codex-agent", complexityScore: 2, actionType: "paper_figure_full_set" });
+  assert.deepEqual([figureSet.model, figureSet.reasoning_effort], ["gpt-6.2-astra", "xhigh"]);
+  assert.match(figureSet.route_reason, /presentation route/);
+  // A quota failure still falls back to the tier below.
+  assert.deepEqual(figureSet.fallback_chain.slice(0, 1), ["gpt-6.2-sol"]);
+  const review = chooseModelRoute({ role: "gatekeeper", runtimeClass: "codex-agent", complexityScore: 3, actionType: "writing_guide_review" });
+  assert.equal(review.model, "gpt-6.2-astra");
+  // The author and every other gatekeeper review keep their tier.
+  assert.notEqual(chooseModelRoute({ role: "author", runtimeClass: "codex-agent", complexityScore: 5, actionType: "paper_high_impact_followup" }).model, "gpt-6.2-astra");
+  assert.equal(chooseModelRoute({ role: "gatekeeper", runtimeClass: "codex-agent", complexityScore: 5, actionType: "technical_review" }).model, "gpt-6.2-sol");
+});

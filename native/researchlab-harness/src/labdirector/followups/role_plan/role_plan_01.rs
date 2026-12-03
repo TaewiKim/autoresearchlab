@@ -577,10 +577,14 @@ fn prior_astra_route_count(paths: &AppPaths, cycle_id: &str) -> usize {
         .filter_map(|entry| entry.file_name().to_str().map(ToString::to_string))
         .filter_map(|lane_id| read_json(&lane_role_plan_path(paths, cycle_id, &lane_id)).ok())
         .filter(|plan| {
-            plan.get("model_route")
-                .and_then(|route| route.get("model"))
-                .and_then(Value::as_str)
-                .is_some_and(|model| crate::labdirector::policy::CODEX_ASTRA_MODELS.contains(&model))
+            let route = plan.get("model_route");
+            // The budget is for the cycle's decisive decisions; a figure lane or
+            // its review on the same model is not one (policy.rs, 2026-12-03).
+            route.and_then(|route| route.get("astra_eligible")).and_then(Value::as_bool) != Some(false)
+                && route
+                    .and_then(|route| route.get("model"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|model| crate::labdirector::policy::CODEX_ASTRA_MODELS.contains(&model))
         })
         .count()
 }

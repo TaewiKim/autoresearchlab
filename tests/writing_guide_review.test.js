@@ -186,3 +186,78 @@ test("a review with only minor findings and every previous finding fixed passes"
   assert.deepEqual(assessment.items.map((item) => [item.score, item.blocking]), [[100, false], [100, false]]);
   assert.equal(assessment.review.minor_count, 1);
 });
+
+// OWNER DECISION 2026-12-03: writing and figures that would not carry the paper
+// past its first reading hold it. The harness's own presentation standard
+// (docs/presentation-standard.md) defines the bar: first-reading tests G1 to
+// G6, writing W1 to W8, figures F1 to F10, 1 to 5 with 4 the bar.
+function standardLab({ guide = true } = {}) {
+  const made = lab({ guide });
+  const docs = path.join(path.dirname(made.root), "docs");
+  fs.mkdirSync(docs, { recursive: true });
+  fs.writeFileSync(path.join(docs, "presentation-standard.md"), "# standard");
+  return made;
+}
+
+test("the review is asked to judge the presentation, with or without the owner's guide", () => {
+  const withGuide = standardLab();
+  const asked = guideReviewAssessment({ root: withGuide.root, cycleId: "c", paper: withGuide.paper, paperPath: withGuide.paperPath });
+  const request = asked.actions[0].guide_review_request;
+  assert.equal(request.presentation_standard_path, "docs/presentation-standard.md");
+  assert.equal(request.guide_path, "docs/writing-guide/how_to_write_a_paper_v15.md");
+  assert.match(asked.actions[0].description, /against the owner's writing guide \(.*\) and the presentation standard \(docs\/presentation-standard\.md\);/);
+
+  // The standard ships with the harness: a tree without the guide is still reviewed.
+  const alone = standardLab({ guide: false });
+  const standardOnly = guideReviewAssessment({ root: alone.root, cycleId: "c", paper: alone.paper, paperPath: alone.paperPath });
+  assert.equal(standardOnly.actions[0].type, "writing_guide_review");
+  assert.equal(standardOnly.actions[0].guide_review_request.guide_path, null);
+  assert.match(standardOnly.actions[0].description, /against the presentation standard \(docs\/presentation-standard\.md\);/);
+});
+
+test("a review made before the standard did not judge this render's presentation", () => {
+  const { root, paper, paperPath } = standardLab();
+  const hash = renderedPaperHash(paper, paperPath);
+  review(root, "followup-gatekeeper-1", hash, {
+    verdict: "fail", violations: [{ rule: "R10", owner: "author", where: "Section 8", quote: "paths", fix: "delete" }], figures: [],
+  });
+  const waiting = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  assert.match(waiting.pending_blocker, /^R14: no independent writing-guide review/);
+  assert.equal(waiting.actions[0].type, "writing_guide_review");
+  // Its findings still reach the writers while the render waits.
+  assert.match(waiting.items[0].reasons[0], /R10 \(Section 8\)/);
+
+  review(root, "followup-gatekeeper-2", hash, { verdict: "pass", violations: [], figures: [], presentation: {} },
+    { request: { presentation_standard_path: "docs/presentation-standard.md" } });
+  const judged = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  assert.equal(judged.pending_blocker, null);
+  assert.deepEqual(judged.items.map((item) => item.score), [100, 100]);
+});
+
+test("a failed first-reading test or a score under the bar holds the paper, named or not", () => {
+  const { root, paper, paperPath } = standardLab();
+  review(root, "followup-gatekeeper-1", renderedPaperHash(paper, paperPath), {
+    verdict: "pass",
+    violations: [
+      { rule: "W3", owner: "author", where: "Introduction, paragraph 1", quote: "In recent years", fix: "open on the problem", severity: "blocking" },
+      { rule: "F4", owner: "illustrator", where: "Figure 2, panel b", quote: "four marks in a third of the figure", fix: "draw the per-seed distribution", severity: "blocking" },
+    ],
+    figures: [{ figure_id: "2", verdict: "yes", violations: [] }, { figure_id: "3", verdict: "yes", violations: [] }],
+    presentation: {
+      first_reading: [{ test: "G1", passed: false, what_i_could_say: "nothing about what is new" }, { test: "G2", passed: true }],
+      writing: { W1: 4, W2: 5, W3: 3, W6: 2, note: "ignored" },
+      figures: [{ figure_id: "2", scores: { F1: 4, F4: 2, F7: 2 } }, { figure_id: "3", scores: { F1: 5, F4: 4, F8: 3 } }],
+      set: { F10: 3 },
+    },
+  }, { request: { presentation_standard_path: "docs/presentation-standard.md" } });
+  const assessment = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  const [text, figures] = assessment.items;
+  // W3 and Figure 2's F4 were named by the reviewer; G1, W6, Figure 2's F7,
+  // Figure 3's F8 and the set's F10 were scored and left unnamed.
+  assert.deepEqual(text.reasons.map((reason) => reason.split(":")[0]), ["W3 (Introduction, paragraph 1)", "G1 (first reading)", "W6 (writing)"]);
+  assert.deepEqual(figures.reasons.map((reason) => reason.split(":")[0]), ["F4 (Figure 2, panel b)", "F7 (2)", "F8 (3)", "F10 (the figure set)"]);
+  assert.match(figures.reasons[1], /^F7 \(2\): scored 2 of 5; the bar is 4$/);
+  assert.ok(text.blocking && figures.blocking);
+  assert.deepEqual(assessment.review.presentation.set, [["F10", 3]]);
+  assert.deepEqual(assessment.review.presentation.first_reading, [{ test: "G1", passed: false }, { test: "G2", passed: true }]);
+});

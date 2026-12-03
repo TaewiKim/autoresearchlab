@@ -233,6 +233,16 @@ function chooseModelRoute(input = {}) {
     model = "gpt-6.2-astra";
     reasons.push("reserved Astra route for candidate synthesis or decisive adjudication");
   }
+  // OWNER DECISION 2026-12-03: the illustrator draws on the top model, and the
+  // reviewer that scores the paper's presentation reads on it (in step with
+  // native/researchlab-harness/src/labdirector/policy.rs; neither is one of a
+  // cycle's two budgeted Astra decisions).
+  const presentation = role === "illustrator"
+    || (role === "gatekeeper" && /writing_guide_review/.test(text(input.actionType || input.action_type)));
+  if (presentation) {
+    model = "gpt-6.2-astra";
+    reasons.push("presentation route: figures and their review take the top model");
+  }
 
   // Transport, context limits and invalid schema configuration do not establish
   // a model-quality failure. Repair/compact those without buying a higher tier.
@@ -253,7 +263,7 @@ function chooseModelRoute(input = {}) {
 
   const fallbackChain = CODEX_LADDER
     .filter((candidate) => candidate !== model)
-    .filter((candidate) => !ASTRA_MODELS.includes(candidate) || astraEligible)
+    .filter((candidate) => !ASTRA_MODELS.includes(candidate) || astraEligible || presentation)
     .filter((candidate) => CODEX_LADDER.indexOf(candidate) < rung(model))
     .reverse();
   return route({

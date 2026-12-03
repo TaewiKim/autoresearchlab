@@ -258,7 +258,21 @@ pub(crate) fn model_route_parameter(
             || (role == "lab-director" && candidate_synthesis && candidate_count >= 3)
             || decisive);
 
-    let mut model = if astra_eligible {
+    // OWNER DECISION 2026-12-03: the illustrator draws on the top model. The
+    // role exists apart from the author's because the figures decide a paper's
+    // first reading, and they are to stand beside those of the most selective
+    // journals (docs/presentation-standard.md). The reviewer that scores the
+    // paper's presentation reads on the same model: a gate cannot hold a bar
+    // its reviewer does not see. Neither is one of the two budgeted Astra
+    // decisions of a cycle (astra_eligible stays false; role_plan_01
+    // prior_astra_route_count).
+    //
+    // MEASURED ON cycle-a-20260919, 2026-12-03: followup-illustrator-218
+    // drew the paper's whole figure set on gpt-6.2-sol at high effort, and the
+    // owner judged the figures far under the bar.
+    let presentation = role == "illustrator"
+        || (role == "gatekeeper" && routing_task.contains("writing_guide_review"));
+    let mut model = if astra_eligible || presentation {
         CODEX_ASTRA_MODEL
     } else {
         match role {
@@ -317,7 +331,9 @@ pub(crate) fn model_route_parameter(
         CODEX_TERRA_MODEL => json!([CODEX_LUNA_MODEL]),
         _ => json!([]),
     };
-    let route_reason = if astra_eligible {
+    let route_reason = if presentation && !astra_eligible {
+        format!("presentation route: figures and their review take the top model (owner decision 2026-12-03); {length_band} prompt")
+    } else if astra_eligible {
         format!("reserved Astra route for procedure-distinct hypothesis synthesis or decisive adjudication; {length_band} prompt")
     } else {
         format!("role/action complexity route; {length_band} prompt; complex={complex}")
@@ -1316,8 +1332,15 @@ mod model_route_tests {
                 role, "codex-agent", action, "revise the manuscript", 180_000, 0, true, false,
                 CODEX_DEFAULT_AGENT_MODEL,
             );
-            assert_eq!(route["model"], CODEX_DEFAULT_AGENT_MODEL, "{role} {action}");
-            assert_eq!(route["reasoning_effort"], "high", "{role} {action}");
+            // The figures take the top model (owner decision 2026-12-03); the
+            // author keeps the complex tier.
+            let (model, effort) = if role == "illustrator" {
+                (CODEX_ASTRA_MODEL, "xhigh")
+            } else {
+                (CODEX_DEFAULT_AGENT_MODEL, "high")
+            };
+            assert_eq!(route["model"], model, "{role} {action}");
+            assert_eq!(route["reasoning_effort"], effort, "{role} {action}");
         }
     }
 
@@ -1368,6 +1391,27 @@ mod model_route_tests {
             CODEX_LAB_DIRECTOR_MODEL,
         );
         assert_eq!(capped["model"], CODEX_LAB_DIRECTOR_MODEL);
+    }
+
+    #[test]
+    fn figures_and_their_review_take_the_top_model_outside_the_astra_budget() {
+        // allow_astra false: the cycle's two budgeted decisions are spent.
+        for (role, action) in [
+            ("illustrator", "paper_figure_full_set"),
+            ("illustrator", "figure_submission_discipline_followup"),
+            ("gatekeeper", "writing_guide_review"),
+        ] {
+            let route = model_route_parameter(role, "codex-agent", action, "", 70_000, 0, false, false, CODEX_DEFAULT_AGENT_MODEL);
+            assert_eq!(route["model"], CODEX_ASTRA_MODEL, "{role} {action}");
+            assert_eq!(route["reasoning_effort"], "xhigh", "{role} {action}");
+            assert_eq!(route["astra_eligible"], false, "{role} {action}");
+            assert_eq!(route["fallback_chain"][0], CODEX_DEFAULT_AGENT_MODEL, "{role} {action}");
+        }
+        // The author and the other reviews keep their tier.
+        for (role, action) in [("author", "paper_full_draft"), ("gatekeeper", "referee_review_novelty"), ("gatekeeper", "paper_gate_review")] {
+            let route = model_route_parameter(role, "codex-agent", action, "", 70_000, 0, false, false, CODEX_DEFAULT_AGENT_MODEL);
+            assert_eq!(route["model"], CODEX_DEFAULT_AGENT_MODEL, "{role} {action}");
+        }
     }
 
     #[test]

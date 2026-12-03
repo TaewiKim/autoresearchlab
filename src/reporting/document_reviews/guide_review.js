@@ -26,6 +26,17 @@ const fs = require("fs");
 const path = require("path");
 
 const GUIDE_PATH = "docs/writing-guide/how_to_write_a_paper_v15.md";
+// OWNER DECISION 2026-12-03: writing and figures that would not carry the paper
+// past its first reading hold it. The harness's own presentation standard
+// defines that bar (first-reading tests G1 to G6, writing W1 to W8, figures F1
+// to F10, each scored 1 to 5 with 4 the bar), and the same independent reviewer
+// judges it on the same render. MEASURED ON cycle-a-20260919,
+// 2026-12-03: the reviewer gave all four figures of paper v0215 "yes" and
+// the three composites of followup-illustrator-218 passed every layout check;
+// the owner judged both sets far under the bar. Nothing the reviewer was
+// given defined a level of craft.
+const PRESENTATION_STANDARD_PATH = "docs/presentation-standard.md";
+const PRESENTATION_BAR = 4;
 const REVIEW_ACTION = "writing_guide_review";
 
 function asArray(value) {
@@ -158,7 +169,7 @@ function snapshotGuideRequest({ root, cycleId, paper, paperPath }) {
     paper_hash: paperHash,
     tex_sha256: manifest.tex_sha256,
     pdf_sha256: manifest.pdf_sha256,
-    guide_path: GUIDE_PATH,
+    ...reviewStandards(root),
     paper_json_path: path.join(bundle, "paper.json"),
     paper_tex_path: path.join(bundle, "paper.tex"),
     paper_pdf_path: manifest.pdf_sha256 ? path.join(bundle, "paper.pdf") : null,
@@ -175,7 +186,7 @@ function guideReviewRequest({ root, cycleId, paper, paperPath }) {
     request_id: "writing_guide_compliance",
     paper_hash: renderedPaperHash(paper, paperPath),
     tex_sha256: texSha256(paperPath),
-    guide_path: GUIDE_PATH,
+    ...reviewStandards(root),
     paper_json_path: jsonPath || null,
     paper_tex_path: jsonPath ? jsonPath.replace(/\.json$/i, ".tex") : null,
     paper_pdf_path: jsonPath && fs.existsSync(pdfPath) ? pdfPath : null,
@@ -191,7 +202,11 @@ function guideReviewRequest({ root, cycleId, paper, paperPath }) {
 // in its lane. Its plan also lacked the request, so it bound itself by the
 // SHA-256 of the .tex it read. Both are read here: the lane file as well as the
 // reply, and the reviewed .tex hash as well as the request hash.
-function readGuideReview({ root, cycleId, paperHash, texSha = null, bundleVersion = null, anyRevision = false, launchedAfterMs = null }) {
+function readGuideReview({
+  root, cycleId, paperHash, texSha = null, bundleVersion = null, anyRevision = false, launchedAfterMs = null,
+  // The review of this render has to have been asked to judge the presentation.
+  presentation = false,
+}) {
   const lanesDir = path.join(root, "lanes", cycleId);
   let names = [];
   try {
@@ -234,6 +249,9 @@ function readGuideReview({ root, cycleId, paperHash, texSha = null, bundleVersio
       : result?.extracted_json?.guide_review || result?.guide_review
         || laneFile?.guide_review || (laneFile?.verdict ? laneFile : null);
     if (!review || typeof review !== "object") continue;
+    // A review made before the standard existed did not judge the render's
+    // presentation; its findings are still carried to the writers (anyRevision).
+    if (presentation && !anyRevision && !request?.presentation_standard_path) continue;
     const boundByRequest = Boolean(request) && request.paper_hash === paperHash;
     const boundByFile = laneFile?.paper_hash === paperHash
       || (Boolean(texSha) && String(laneFile?.review_evidence?.tex_sha256 || "") === texSha);
@@ -268,6 +286,7 @@ function ownerOf(item) {
   const owner = String(item?.owner || "").toLowerCase();
   if (owner === "illustrator") return "illustrator";
   if (owner === "author") return "author";
+  if (/^W\d+\b/i.test(String(item?.rule || ""))) return "author";
   return /^R(7|8|9|15|16|18|20)\b|^F\d+|section 8|figure/i.test(`${item?.rule || ""} ${item?.where || ""}`)
     ? "illustrator"
     : "author";
@@ -283,8 +302,21 @@ function guideAvailable(root) {
   return fs.existsSync(path.join(path.dirname(path.resolve(root)), GUIDE_PATH));
 }
 
+// The presentation standard ships with the harness, so a tree without the
+// owner's guide still has a standard to review against.
+function presentationStandardAvailable(root) {
+  return fs.existsSync(path.join(path.dirname(path.resolve(root)), PRESENTATION_STANDARD_PATH));
+}
+
+function reviewStandards(root) {
+  return {
+    guide_path: guideAvailable(root) ? GUIDE_PATH : null,
+    ...(presentationStandardAvailable(root) ? { presentation_standard_path: PRESENTATION_STANDARD_PATH } : {}),
+  };
+}
+
 function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs = null }) {
-  if (!paper || !guideAvailable(root)) {
+  if (!paper || !(guideAvailable(root) || presentationStandardAvailable(root))) {
     return { items: [], actions: [], request: null, review: null, pending_blocker: null, available: false, round_anchor_ms: null };
   }
   const request = guideReviewRequest({ root, cycleId, paper, paperPath });
@@ -314,7 +346,7 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs =
   };
   const found = readGuideReview({
     root, cycleId, paperHash: request.paper_hash, texSha: request.tex_sha256, bundleVersion: request.bundle_version,
-    launchedAfterMs: freshSinceMs,
+    launchedAfterMs: freshSinceMs, presentation: Boolean(request.presentation_standard_path),
   });
   if (!found) {
     // Pending is a gate hold and a request for the review. It scores nothing of
@@ -345,8 +377,11 @@ function guideReviewAssessment({ root, cycleId, paper, paperPath, freshSinceMs =
         description:
           // The render hash is in the text so each revision's request is its own
           // task: the dispatcher's duplicate check reads role, source and text.
-          `review render ${request.paper_hash} of the paper (${request.paper_tex_path}) and its figures against the owner's writing guide`
-          + ` (${GUIDE_PATH}); report every violation with its rule, where it is, and whether the author or the illustrator fixes it`,
+          `review render ${request.paper_hash} of the paper (${request.paper_tex_path}) and its figures against ${
+            [request.guide_path && `the owner's writing guide (${GUIDE_PATH})`,
+              request.presentation_standard_path && `the presentation standard (${PRESENTATION_STANDARD_PATH})`]
+              .filter(Boolean).join(" and ")
+          }; report every violation with its rule, where it is, and whether the author or the illustrator fixes it`,
         guide_review_request: request,
       }],
     };
@@ -369,7 +404,55 @@ function reviewFindings(review) {
       violations.push({ rule: "section 8.8", owner: "illustrator", where: figure?.figure_id, quote: `figures-only verdict "${figure?.verdict || "none"}"` });
     }
   }
-  return violations;
+  return violations.concat(unnamedPresentationFindings(review, violations));
+}
+
+// The reviewer's own scores, read back: a failed first-reading test or a
+// dimension under the bar holds the paper (presentation standard, section 5)
+// also when the reviewer scored it and named no violation for it.
+function presentationScores(review) {
+  const presentation = review?.presentation;
+  if (!presentation || typeof presentation !== "object") return null;
+  const numbers = (scores) => Object.entries(scores && typeof scores === "object" ? scores : {})
+    .map(([dimension, score]) => [String(dimension).toUpperCase(), Number(score)])
+    .filter(([dimension, score]) => /^[WFG]\d+$/.test(dimension) && Number.isFinite(score) && score >= 1 && score <= 5);
+  return {
+    first_reading: asArray(presentation.first_reading)
+      .filter((row) => row && /^G\d+$/i.test(String(row.test || "")))
+      .map((row) => ({ test: String(row.test).toUpperCase(), passed: row.passed === true })),
+    writing: numbers(presentation.writing),
+    figures: asArray(presentation.figures).map((figure) => ({
+      figure_id: String(figure?.figure_id || ""), scores: numbers(figure?.scores),
+    })),
+    set: numbers(presentation.set),
+  };
+}
+
+function unnamedPresentationFindings(review, named) {
+  const scores = presentationScores(review);
+  if (!scores) return [];
+  const names = (rule, where) => named.some((item) =>
+    String(item?.rule || "").toUpperCase().split(/[^A-Z0-9]+/).includes(rule)
+    && (!where || String(item?.where || "").includes(where)));
+  const under = (score) => `scored ${score} of 5; the bar is ${PRESENTATION_BAR}`;
+  const findings = [];
+  for (const { test, passed } of scores.first_reading) {
+    if (!passed && !names(test)) findings.push({ rule: test, owner: "author", where: "first reading", quote: "the first-reading test was not passed" });
+  }
+  for (const [dimension, score] of scores.writing) {
+    if (score < PRESENTATION_BAR && !names(dimension)) findings.push({ rule: dimension, owner: "author", where: "writing", quote: under(score) });
+  }
+  for (const figure of scores.figures) {
+    for (const [dimension, score] of figure.scores) {
+      if (score < PRESENTATION_BAR && !names(dimension, figure.figure_id)) {
+        findings.push({ rule: dimension, owner: "illustrator", where: figure.figure_id, quote: under(score) });
+      }
+    }
+  }
+  for (const [dimension, score] of scores.set) {
+    if (score < PRESENTATION_BAR && !names(dimension)) findings.push({ rule: dimension, owner: "illustrator", where: "the figure set", quote: under(score) });
+  }
+  return findings;
 }
 
 // The blocking findings a review leaves open: its new blocking violations and
@@ -419,6 +502,9 @@ function itemsFromReview(found, { earlier = false } = {}) {
       previous_unfixed: violations.filter((item) => item.carried).length,
       minor: minor.slice(0, 20).map(violationText),
       earlier_render: earlier,
+      // The scores as the reviewer gave them; null when the review judged no
+      // presentation (it was made before the standard, or left it out).
+      presentation: presentationScores(review),
     },
     items: [
       {
@@ -436,4 +522,5 @@ function itemsFromReview(found, { earlier = false } = {}) {
 module.exports = {
   guideAvailable, guideReviewAssessment, guideReviewRequest, readGuideReview, renderedPaperHash,
   fileSha256, sha256, renderAssetPath, renderManifestHash, renderMatchesFiles, REVIEW_ACTION, GUIDE_PATH,
+  PRESENTATION_STANDARD_PATH, PRESENTATION_BAR, presentationStandardAvailable, presentationScores,
 };

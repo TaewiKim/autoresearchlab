@@ -539,7 +539,25 @@ pub(crate) fn codex_timeout_seconds(contract: &LaneContract, role_plan: Option<&
         return env_seconds("RESEARCHLAB_FULL_DRAFT_TIMEOUT_SECONDS", 5_400);
     }
     if contract.role == "illustrator" && role_plan_action_type(role_plan) == FULL_FIGURE_SET_ACTION {
-        return env_seconds("RESEARCHLAB_FULL_FIGURE_SET_TIMEOUT_SECONDS", 3_600);
+        return env_seconds("RESEARCHLAB_FULL_FIGURE_SET_TIMEOUT_SECONDS", 7_200);
+    }
+    // OWNER DECISION 2026-12-03: figures are held to the level of the most
+    // selective journals (docs/presentation-standard.md). Every illustrator
+    // lane calibrates to the venue, writes a design brief per figure, draws,
+    // and criticises its own render for at least two rounds, on the top model
+    // at its highest effort (labdirector::policy): a round or one repair.
+    //
+    // MEASURED ON cycle-a-20260919, 2026-12-03: followup-illustrator-218
+    // drew a whole set of three composites in 14 minutes of its 60, and the
+    // owner judged the figures far under the bar.
+    if contract.role == "illustrator" {
+        return env_seconds("RESEARCHLAB_ILLUSTRATOR_TIMEOUT_SECONDS", 3_600);
+    }
+    // The writing-guide reviewer also judges the presentation: it reads the
+    // guide and the standard, the PDF page by page, and every figure at its
+    // printed size and in crops, and scores each.
+    if contract.role == "gatekeeper" && role_plan_action_type(role_plan) == "writing_guide_review" {
+        return env_seconds("RESEARCHLAB_PRESENTATION_REVIEW_TIMEOUT_SECONDS", 2_400);
     }
     // The lane that answers a whole review round revises the paper, or redraws
     // and recomposes its figures, for every finding of the round at once
@@ -548,22 +566,7 @@ pub(crate) fn codex_timeout_seconds(contract: &LaneContract, role_plan: Option<&
     // MEASURED ON cycle-a-20260919, 2026-12-03: followup-author-337
     // answered a round of nine findings in 16 min 5 s of the 20-minute default
     // (12:06:40 to 12:22:45), with a literature lookup and two renders.
-    // Composing plots into composite figures, or rebuilding figures on the
-    // figure kit, redraws several of them at once
-    // (src/reporting/document_reviews/guide_checks.js figureCompositionReasons,
-    // figureBuildReasons), also when it is the round's only finding for the
-    // illustrator.
-    let composes_figures = contract.role == "illustrator"
-        && matches!(
-            role_plan
-                .and_then(|plan| plan.pointer("/planner_metadata/target_rubric"))
-                .and_then(Value::as_str),
-            Some("figure_set_composition" | "figure_build_checks")
-        );
-    if composes_figures
-        || (matches!(contract.role.as_str(), "author" | "illustrator")
-            && super::codex_prompt::review_round_action(role_plan).is_some())
-    {
+    if contract.role == "author" && super::codex_prompt::review_round_action(role_plan).is_some() {
         return env_seconds("RESEARCHLAB_REVIEW_ROUND_TIMEOUT_SECONDS", 2_400);
     }
     // A referee reads the paper, its figures and the evidence catalog, searches
