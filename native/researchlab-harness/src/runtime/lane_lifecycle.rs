@@ -184,11 +184,21 @@ fn best_effort_refresh_cycle_outputs(paths: &AppPaths, cycle_id: &str) -> bool {
     let _ = writeln!(lock_file, "cycle_id={cycle_id}");
     let _ = writeln!(lock_file, "created_at={}", crate::core::support::now_iso());
 
+    // A refresh killed here has written nothing its successor can reuse, and
+    // the next lane end starts the same work again from the top.
+    //
+    // MEASURED ON cycle-a-20260919, 2026-12-03: alone, a refresh took
+    // 52 s; beside a starting lane and the run-plan's dispatch one wrote the
+    // paper review at 136 s and was killed by the limit of 180 s while still
+    // running. Before it, two lane ends in a row left the paper review
+    // unwritten, and it stood 18 minutes old while three lanes finished. The
+    // limit stays under the 900 s at which the lock above is taken for abandoned.
     let refresh_timeout_seconds = env::var("RESEARCHLAB_LANE_REFRESH_TIMEOUT_SECONDS")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(180);
+        .unwrap_or(DEFAULT_LANE_REFRESH_TIMEOUT_SECONDS)
+        .min(MAX_LANE_REFRESH_TIMEOUT_SECONDS);
     let mut refresh_command = Command::new("node");
     #[cfg(windows)]
     refresh_command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -566,6 +576,9 @@ pub(crate) fn best_effort_refresh_after_analyst_report(
         }),
     );
 }
+
+const DEFAULT_LANE_REFRESH_TIMEOUT_SECONDS: u64 = 480;
+const MAX_LANE_REFRESH_TIMEOUT_SECONDS: u64 = 840;
 
 pub fn launch_lane_background(paths: &AppPaths, contract_path: &Path) -> Result<Value> {
     let contract: LaneContract = serde_json::from_value(read_json(contract_path)?)?;

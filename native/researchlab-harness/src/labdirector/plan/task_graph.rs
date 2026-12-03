@@ -45,6 +45,10 @@ pub fn rewrite_task_graph(paths: &AppPaths, cycle_id: &str) -> Result<PathBuf> {
             continue;
         }
         let review = read_json(&review_path)?;
+        // When this review began reading the lanes; the dispatcher holds a
+        // retry until the review has read the lane that last tried
+        // (dispatch_support/gate_reviews.rs).
+        let lanes_read_at_ms = review.get("lanes_read_at_ms").cloned().unwrap_or(Value::Null);
         for action in review
             .get("recommended_followup_actions")
             .and_then(Value::as_array)
@@ -94,6 +98,7 @@ pub fn rewrite_task_graph(paths: &AppPaths, cycle_id: &str) -> Result<PathBuf> {
                 // it gates can never fire.
                 "required_for_gate": action.get("required_for_gate").cloned().unwrap_or(json!(false)),
                 "review_action": action.clone(),
+                "review_lanes_read_at_ms": lanes_read_at_ms.clone(),
                 "analysis_request": action.get("analysis_request").cloned().unwrap_or(Value::Null),
                 "reference_request": action.get("reference_request").cloned().unwrap_or(Value::Null),
                 "figure_production_request": action.get("figure_production_request").cloned().unwrap_or(Value::Null),

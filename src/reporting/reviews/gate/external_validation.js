@@ -3,6 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { readJsonIfExists, readJsonIfExistsBounded } = require("./io");
+const { lanePlanIndex } = require("../../lane_plan_index");
 const { asArray, compactText, uniqueStrings } = require("./utils");
 
 function completedExternalValidationAttempts({ root, cycleId }) {
@@ -46,36 +47,30 @@ function completedExternalValidationAttempts({ root, cycleId }) {
       });
     }
   }
-  if (!fs.existsSync(lanesRoot)) return attempts;
-  for (const laneId of fs.readdirSync(lanesRoot)) {
-    const laneDir = path.join(lanesRoot, laneId);
-    const rolePlanPath = path.join(laneDir, "role-plan.json");
-    let rolePlanSize = 0;
-    try { rolePlanSize = fs.statSync(rolePlanPath).size; } catch {}
-    // Some analyst/scout recovery role plans carry hundreds of MB of context.
-    // External-validation discovery only needs compact lane metadata, so do not
-    // parse huge plans during gate review refresh.
-    if (rolePlanSize > 5 * 1024 * 1024) continue;
-    const rolePlan = readJsonIfExists(rolePlanPath);
-    const finalStatus = readJsonIfExists(path.join(laneDir, "final-status.json"));
-    if (!rolePlan || !finalStatus || finalStatus.status !== "completed") continue;
-    const actionType = String(rolePlan.action_type || rolePlan.task_type || "").trim();
-    const targetRubric = String(rolePlan.target_rubric || rolePlan?.planner_metadata?.target_rubric || "").trim();
-    const reviewAction = rolePlan?.planner_metadata?.review_action || {};
+  // External-validation discovery needs four short fields of each lane's plan.
+  // They come from the lane plan index, which parses a plan once; plans too
+  // large to parse (some recovery plans carry hundreds of MB of context) are
+  // left out there as they were here.
+  for (const [laneId, plan] of lanePlanIndex({ root, cycleId })) {
+    if (!plan || plan.oversize || plan.unreadable) continue;
+    const actionType = String(plan.action_type || plan.task_type || "").trim();
+    const targetRubric = String(plan.target_rubric || plan.planner_target_rubric || "").trim();
     const isExternalValidation =
       actionType === "external_validation_followup" ||
       actionType === "external_validation_analysis_followup" ||
       actionType === "negative_control_followup" ||
       actionType === "sensitivity_followup" ||
-      reviewAction.type === "external_validation_followup" ||
-      reviewAction.type === "negative_control_followup" ||
-      reviewAction.type === "sensitivity_followup" ||
+      plan.review_action_type === "external_validation_followup" ||
+      plan.review_action_type === "negative_control_followup" ||
+      plan.review_action_type === "sensitivity_followup" ||
       targetRubric === "external_validity";
     if (!isExternalValidation) continue;
+    const finalStatus = readJsonIfExists(path.join(lanesRoot, laneId, "final-status.json"));
+    if (!finalStatus || finalStatus.status !== "completed") continue;
     attempts.push({
       source: "lane",
       lane_id: laneId,
-      role: rolePlan.role || null,
+      role: plan.role || null,
       action_type: actionType,
       target_rubric: targetRubric || null,
       status: finalStatus.status,

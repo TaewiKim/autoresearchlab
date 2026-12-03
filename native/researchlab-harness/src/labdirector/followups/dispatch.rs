@@ -1302,7 +1302,15 @@ pub fn dispatch_followup_lanes(
                     )))
             && role_action_available
             && writing_released
-            && document_review_work_required(&action);
+            && document_review_work_required(&action)
+            // ...and only once the review has read the last attempt.
+            && !lane_of_action_finished_since(
+                paths,
+                cycle_id,
+                role,
+                action_type,
+                action.get("review_lanes_read_at_ms").and_then(Value::as_u64),
+            )?;
         // The ordered simulation may be attempted again while the order still
         // has no data. A task signature deliberately ignores its `[attempt N]`
         // marker, so every successor engineer for one order is a duplicate by
@@ -1880,6 +1888,48 @@ mod failed_literature_recovery_dispatch_tests {
     // enough to use the cached index, the index still said `failed` -- so
     // nothing re-ran the lane, while the order read the empty lane directory and
     // waited on it forever.
+    #[test]
+    fn a_retry_waits_for_the_review_to_read_the_lane_that_last_tried() {
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(temp.path());
+        let cycle_id = "retry-after-review";
+        let lane = |lane_id: &str, action_type: &str, finished: bool| {
+            let dir = lane_root(&paths, cycle_id, lane_id);
+            fs::create_dir_all(&dir).unwrap();
+            write_json(&dir.join("role-plan.json"), &json!({"action_type": action_type})).unwrap();
+            if finished {
+                write_json(&dir.join("final-status.json"), &json!({"status": "completed"})).unwrap();
+            }
+        };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let before_the_lanes = Some(now_ms - 60_000);
+        let after_the_lanes = Some(now_ms + 60_000);
+        let finished_since = |role: &str, action_type: &str, since_ms: Option<u64>| {
+            lane_of_action_finished_since(&paths, cycle_id, role, action_type, since_ms).unwrap()
+        };
+
+        lane("followup-gatekeeper-2399", "paper_referee_novelty_review", true);
+        lane("followup-gatekeeper-2400", "paper_referee_experiments_review", false);
+        lane("followup-author-332", "paper_full_draft", true);
+
+        // The review was written before the referee finished: it has not read
+        // that review, and ordering the referee again would repeat it.
+        assert!(finished_since("gatekeeper", "paper_referee_novelty_review", before_the_lanes));
+        // A later review has read it. If it still asks, the retry is real.
+        assert!(!finished_since("gatekeeper", "paper_referee_novelty_review", after_the_lanes));
+        // A lane still running holds its own slot; another action's lane and
+        // another role's lane say nothing about this one.
+        assert!(!finished_since("gatekeeper", "paper_referee_experiments_review", before_the_lanes));
+        assert!(!finished_since("gatekeeper", "paper_referee_meta_review", before_the_lanes));
+        assert!(!finished_since("illustrator", "paper_full_draft", before_the_lanes));
+        assert!(finished_since("author", "paper_full_draft", before_the_lanes));
+        // A review that does not say when it read the lanes is acted on as before.
+        assert!(!finished_since("gatekeeper", "paper_referee_novelty_review", None));
+    }
+
     #[test]
     fn a_lane_the_self_healer_emptied_is_read_from_the_cycle_index() {
         let temp = TempDir::new().unwrap();

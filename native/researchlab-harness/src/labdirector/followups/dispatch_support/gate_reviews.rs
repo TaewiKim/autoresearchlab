@@ -1,6 +1,52 @@
 #![allow(unused_imports)]
 use super::*;
 
+/// Whether a lane of this role and action finished after the review asking for
+/// the action began reading the lanes, so the review has not read it.
+///
+/// A document review's action stays in the review file until a refresh rewrites
+/// it, and the refresh that reads a finished lane ends a minute or more after
+/// the lane does. A retry ordered in between repeats work the review is about
+/// to count.
+///
+/// MEASURED ON cycle-a-20260919, 2026-12-03: gatekeepers 2399, 2400
+/// and 2405 (the two referees and the meta-reviewer of one render) finished,
+/// and 24 to 100 s later, before a refresh had read them, 2402, 2403 and 2407
+/// were opened for the same render: 16 minutes of review that the gate, which
+/// keeps the first review of a render, did not use.
+pub(crate) fn lane_of_action_finished_since(
+    paths: &AppPaths,
+    cycle_id: &str,
+    role: &str,
+    action_type: &str,
+    since_ms: Option<u64>,
+) -> Result<bool> {
+    let Some(since_ms) = since_ms else {
+        return Ok(false);
+    };
+    let prefix = format!("followup-{role}-");
+    for (lane_id, lane_dir) in lane_dirs_from_contract_index(paths, cycle_id)? {
+        if !lane_id.starts_with(&prefix) {
+            continue;
+        }
+        let finished_ms = fs::metadata(lane_dir.join("final-status.json"))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_millis() as u64);
+        if !finished_ms.is_some_and(|finished| finished >= since_ms) {
+            continue;
+        }
+        let Ok(role_plan) = read_json(&lane_dir.join("role-plan.json")) else {
+            continue;
+        };
+        if role_plan.get("action_type").and_then(Value::as_str) == Some(action_type) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn open_independent_gate_review_for_rubric(
     paths: &AppPaths,
     cycle_id: &str,

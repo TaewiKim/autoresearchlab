@@ -727,8 +727,14 @@ test("paper gate blocks required high-impact reference refresh even when rubric 
   fs.writeFileSync(paperPath, JSON.stringify(guideProse(paper)));
 
   passWritingGuideReview(path.join(cwd, ".research-lab"), cycleId, paperPath);
+  const beforeBuildMs = Date.now();
   const { review } = buildPaperReview({ cwd, cycleId, documentArtifacts: { paper_path: paperPath } });
 
+  // The review says when it began reading the lanes, which is before it was
+  // written: the dispatcher holds a retry on a review older than the lane that
+  // last tried (native dispatch_support/gate_reviews.rs).
+  assert.equal(review.lanes_read_at_ms >= beforeBuildMs, true);
+  assert.equal(review.lanes_read_at_ms <= Date.parse(review.ts), true);
   assert.equal(review.paper_raw_score >= 90, true);
   assert.equal(review.paper_score < 90, true);
   assert.equal(review.paper_gate_passed, false);

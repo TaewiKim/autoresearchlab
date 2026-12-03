@@ -180,6 +180,7 @@ const STATE_PROVENANCE = {
   "watchdog-halt": { class: "authoritative", why: "a verdict that stops the cycle, and the reason it was cleared" },
   "watchdog-history": { class: "authoritative", why: "append-only observation record" },
   "watchdog-policy": { class: "authoritative", why: "an operating decision" },
+  "lane-plan-index": { class: "derived", why: "the few fields of each lane's role plan that a refresh sorts lanes by, rebuilt from the lane tree (src/reporting/lane_plan_index.js)" },
   "referee-lanes": { class: "derived", why: "an index of which gatekeeper lanes are referee reviews of the paper, rebuilt from the lane tree (src/reporting/document_reviews/referee_review.js)" },
   "writer-lanes": { class: "derived", why: "an index of the author and illustrator lanes, rebuilt from the lane tree (src/reporting/document_reviews/writing_rounds.js)" },
   "workgraph": { class: "derived", why: "rebuilt from the lane tree and the event log" },

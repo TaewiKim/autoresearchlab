@@ -754,6 +754,8 @@ configureDocumentReviewComments({ paperFigureDeckQuality });
 configureDocumentReviewRequests({ paperFigureDeckQuality, paperIntegrationQuality });
 
 function buildReportReview({ cwd = process.cwd(), cycleId, documentArtifacts = null }) {
+  // Before any lane is read: see lanes_read_at_ms below.
+  const lanesReadAtMs = Date.now();
   const root = runtimeRoot(cwd);
   const reportPath =
     documentArtifacts?.report_path ||
@@ -771,6 +773,7 @@ function buildReportReview({ cwd = process.cwd(), cycleId, documentArtifacts = n
   const pass = Boolean(report) && blockers.length === 0 && score >= HIGH_IMPACT_THRESHOLD;
   const review = attachUnifiedReviewFields({
     ts: new Date().toISOString(),
+    lanes_read_at_ms: lanesReadAtMs,
     cycle_id: cycleId,
     type: "report_review",
     mode: pass ? "hold" : score >= 80 ? "nudge" : "refine",
@@ -807,6 +810,8 @@ function buildReportReview({ cwd = process.cwd(), cycleId, documentArtifacts = n
 }
 
 function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = null }) {
+  // Before any lane is read: see lanes_read_at_ms below.
+  const lanesReadAtMs = Date.now();
   const root = runtimeRoot(cwd);
   const paperPath =
     documentArtifacts?.paper_path ||
@@ -923,6 +928,15 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   const pass = subgates.paperGate.passed && reviewPending.length === 0 && stageBlocker.length === 0;
   const review = attachUnifiedReviewFields({
     ts: new Date().toISOString(),
+    // Every lane this review counted was read after this moment. The dispatcher
+    // does not repeat a review or a repair on a review older than the lane that
+    // last did it (native: dispatch_support/gate_reviews.rs).
+    //
+    // MEASURED ON cycle-a-20260919, 2026-12-03: the dispatcher read
+    // this file 24 to 100 s after each referee lane finished and before the
+    // refresh that read that lane's review had rewritten it, and both referees
+    // and the meta-reviewer were ordered a second time on the same render.
+    lanes_read_at_ms: lanesReadAtMs,
     cycle_id: cycleId,
     type: "paper_review",
     mode: pass ? "hold" : score >= 80 ? "nudge" : "refine",
