@@ -88,7 +88,8 @@ function summarizePromotionArtifacts(artifacts) {
     addendum?.addendum_complete === true ||
     (
       (hasObject(addendum?.primary_effects) || asArray(addendum?.primary_effects).length > 0) &&
-      (hasObject(addendum?.patient_aggregation) || hasText(addendum?.patient_aggregation)) &&
+      [addendum?.patient_aggregation, addendum?.unit_of_aggregation, addendum?.aggregation]
+        .some((value) => hasObject(value) || hasText(value)) &&
       (
         asArray(addendum?.robustness_checks).length > 0 ||
         asArray(addendum?.display_outputs).length > 0 ||
@@ -183,6 +184,15 @@ function applyPromotionArtifactResolutions({ rubric = [], blockers = [], promoti
   };
 }
 
+// The descriptions name no study. They were written for one: the waiver
+// listed "age/sex/repeated-subject/leukocyte fields", the addendum "patient
+// aggregation", and the transportability decision asked "whether GSE229459 is
+// executable as a same-paper companion; otherwise materialize PRJNA951615 or
+// explicitly record an internal-only GSE228779 promotion scope".
+//
+// MEASURED ON cycle-a-20260919, 2026-12-03: a cycle on simulated
+// robot pushing was sent those two analyst actions on every gate review, 58
+// lanes in two days, about accessions of a liver transcriptomics study.
 function promotionArtifactFollowupActions({ promotionArtifacts, score = null, blockers = [] }) {
   const resolved = promotionArtifacts?.resolved || {};
   const actions = [];
@@ -197,7 +207,7 @@ function promotionArtifactFollowupActions({ promotionArtifacts, score = null, bl
       blocker_reasons: blockers,
       expected_artifacts: ["baseline-confounder-waiver.json"],
       description:
-        "record unavailable same-paper code/numeric-reference/baseline-step and unavailable age/sex/repeated-subject/leukocyte fields as explicit limitations or exploratory waivers instead of sending another runner to rediscover the same missing fields",
+        "record the reference code, numeric references and baseline steps that this study's sources do not provide, and the covariates its data do not contain, as explicit limitations or exploratory waivers instead of sending another runner to rediscover the same missing fields",
     });
   }
   if (!resolved.robustnessDisplayAddendum) {
@@ -211,7 +221,7 @@ function promotionArtifactFollowupActions({ promotionArtifacts, score = null, bl
       blocker_reasons: blockers,
       expected_artifacts: ["robustness-display-addendum.json", "robustness-display-addendum.md"],
       description:
-        "compile the primary effects, patient aggregation, rival context, sensitivity checks, and publication-facing display outputs into a robustness/display addendum",
+        "compile the primary effects, the unit over which observations are aggregated, rival context, sensitivity checks, and publication-facing display outputs into a robustness/display addendum",
     });
   }
   if (!resolved.competitorScreen) {
@@ -239,7 +249,7 @@ function promotionArtifactFollowupActions({ promotionArtifacts, score = null, bl
       blocker_reasons: blockers,
       expected_artifacts: ["transportability-decision.json"],
       description:
-        "decide whether GSE229459 is executable as a same-paper companion; otherwise materialize PRJNA951615 or explicitly record an internal-only GSE228779 promotion scope",
+        "decide whether an independent or companion dataset is executable for this claim: if one is, name it and materialize it; otherwise record an internal-only promotion scope and the reason",
     });
   }
   return actions;

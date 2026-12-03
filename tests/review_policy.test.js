@@ -556,6 +556,29 @@ test("high impact is read from a reference's citation record, not from its publi
   assert.equal(byCitations.normalized_references[1].high_impact_venue, false, "an uncited preprint cannot promote itself");
 });
 
+test("promotion follow-ups name no study of their own", () => {
+  // MEASURED ON cycle-a-20260919, 2026-12-03: a robot-pushing cycle
+  // was asked on every gate review to decide "whether GSE229459 is executable
+  // as a same-paper companion" and to waive "leukocyte fields".
+  const { promotionArtifactFollowupActions, summarizePromotionArtifacts } = require("../src/reporting/promotion_artifacts");
+  const actions = promotionArtifactFollowupActions({ promotionArtifacts: summarizePromotionArtifacts({}) });
+  assert.deepEqual(actions.map((item) => item.type), [
+    "baseline_confounder_waiver_followup", "robustness_display_addendum_followup",
+    "competitor_screen_followup", "transportability_decision_followup",
+  ]);
+  for (const action of actions) {
+    assert.doesNotMatch(action.description, /\b(GSE|PRJNA|SRP|E-MTAB)[-\d]|leukocyte|patient|\bage\b|\bsex\b/i, action.type);
+  }
+  // The addendum is complete with the aggregation unit under a neutral name.
+  const addendum = {
+    primary_effects: [{ contrast: "a", estimate: 1 }], unit_of_aggregation: "fit pair", robustness_checks: ["leave one out"],
+  };
+  assert.equal(summarizePromotionArtifacts({ robustnessDisplayAddendum: addendum }).resolved.robustnessDisplayAddendum, true);
+  assert.equal(summarizePromotionArtifacts({
+    robustnessDisplayAddendum: { ...addendum, unit_of_aggregation: undefined },
+  }).resolved.robustnessDisplayAddendum, false);
+});
+
 test("a preprint cited by its arXiv identifier is a verified reference", () => {
   // MEASURED ON cycle-a-20260919, 2026-12-03: two November 2026
   // preprints cited by their arXiv address stayed "unverified references
