@@ -292,6 +292,12 @@ fn every_order_carries_its_limits_as_bounds_and_the_director_is_told_how_to_writ
     assert!(scout.contains("order_limits_contract"), "{scout}");
     assert!(scout.contains("--max-requests"), "the scout is told the bounded probe exists");
     assert!(scout.contains("proposed_order_change"));
+    // MEASURED ON cycle-a-20260919, 2026-12-04: scout 949's order set
+    // no cap, yet it sent every forward-citation inquiry as the one-request,
+    // no-retry form, and three HTTP 429s ended the search insufficient_corpus
+    // (attempt 459 of the resume). The one-request form is for capped orders.
+    assert!(scout.contains("That one-request form is for an order that caps requests or retries."));
+    assert!(scout.contains("leave `--max-requests` and `--no-retry` off"));
     assert!(!scout.contains("order_writing_contract"));
     let engineer = followup_task_markdown("c", "o", "engineer", "b", "repair the loader", &[]);
     assert!(engineer.contains("order_limits_contract"));
