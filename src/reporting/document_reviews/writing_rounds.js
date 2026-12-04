@@ -352,11 +352,16 @@ function withSuggestions(action, suggestions) {
 
 // The writers are told which review of the paper their round answers and how
 // many the cycle aims to pass within (policy/review_rounds.js; native:
-// runtime/codex_prompt.rs review_round_clause). The round they answer is the
-// review before the one the current render is waiting for.
-function withReviewRound(action, round) {
-  const number = Number(round?.number);
-  if (!Number.isFinite(number) || number < 1) return action;
+// runtime/codex_prompt.rs review_round_clause). The review they answer is the
+// last one that reported (guide_review.js reviews_done): once a writer's
+// revision is published, review_round already numbers the review the new
+// render is waiting for. MEASURED ON cycle-a-20260919, 2026-12-04
+// 03:27: thirteen reviews done, a new render waiting for the fourteenth, and
+// the round answering the thirteenth's findings was numbered 14.
+function withReviewRound(action, guideReview) {
+  const round = guideReview?.review_round;
+  const number = Number(guideReview?.reviews_done ?? round?.number);
+  if (!round || !Number.isFinite(number) || number < 1) return action;
   return { ...action, review_round: { number, target: round.target } };
 }
 
@@ -448,7 +453,7 @@ function paceWritingActions({ root, cycleId, paperPath, actions, guideReview, st
     // round for both. With the render unchanged there is nothing to review, and
     // the findings stay with the writer.
     if (round.abandoned && pending) continue;
-    out.push(withSuggestions(withReviewRound(mergedRoundAction(due), guideReview.review_round), suggestions?.[role]));
+    out.push(withSuggestions(withReviewRound(mergedRoundAction(due), guideReview), suggestions?.[role]));
     waiting = true;
     redrawing ||= role === "illustrator";
   }
