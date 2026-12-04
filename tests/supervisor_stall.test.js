@@ -1892,7 +1892,9 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
     ...guideVerdict(nextGuide, checked.length ? [] : findings), verdict: "fail",
     prior_checks: checked.map(({ id }) => ({ id, status: "unfixed", severity: "blocking" })),
   });
-  receipt(2428, novelty, -12, request(next, novelty), { score: 5, must: [] });
+  // OWNER DECISION 2026-12-04: the redraw left the claim as it was, so the
+  // novelty review of the earlier render (2425) stands for this one.
+  assert.equal(request(next, novelty), undefined);
   receipt(2440, concept, -11, request(next, concept), conceptAtTheBar);
   receipt(2429, experiments, -8, request(next, experiments), { score: 5, must: [
     { owner: "author", where: "Abstract", issue: "The uncertainty lacks its seed model." },
@@ -1936,6 +1938,11 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
   receipt(2434, guideAction, 6, revised, guideVerdict(revised, []));
   for (const [i, type] of [novelty, experiments, concept].entries()) {
     const req = request(repaired, type);
+    // The repair revised the Results; the claim the novelty referee read stands.
+    if (type === novelty) {
+      assert.equal(req, undefined);
+      continue;
+    }
     const prior_checks = (req.previous_musts || []).map(({ id }) => ({ id, status: "fixed" }));
     receipt(2435 + i, type, 7, req, type === concept ? { ...conceptAtTheBar, prior_checks } : { score: 7, must: [], prior_checks });
   }
@@ -2043,7 +2050,10 @@ test("concept-review churn ends when the author's caption finding leaves artwork
   const review = () => buildPaperReview({ cwd, cycleId: CYCLE, documentArtifacts: { paper_path: paperPath } }).review;
   const concept = "paper_concept_figure_review";
   const actionRequest = (round, type) => round.recommended_followup_actions.find((action) => action.type === type)?.referee_review_request;
+  // OWNER DECISION 2026-12-04: a render whose claim is unchanged asks no
+  // novelty referee, and none is answered.
   const referee = (n, action, at, request) => {
+    if (!request && action === "paper_referee_novelty_review") return;
     const dir = finish(n, "gatekeeper", action, at, { referee_review_request: request });
     writeJson(path.join(dir, "referee-review.json"), { paper_hash: request.paper_hash, angle: request.angle,
       review_evidence: { tex_sha256: request.tex_sha256, pdf_sha256: request.pdf_sha256 },
@@ -2089,6 +2099,7 @@ test("concept-review churn ends when the author's caption finding leaves artwork
   assert.deepEqual(next.figure_verification_requests.map(({ input_binding }) => input_binding),
     first.figure_verification_requests.map(({ input_binding }) => input_binding));
   const captionRequest = next.writing_guide_review_request;
+  assert.equal(actionRequest(next, "paper_referee_novelty_review"), undefined, "a caption fix leaves the claim as it was");
   assert.notEqual(captionRequest.paper_hash, first.writing_guide_review_request.paper_hash);
   assert.deepEqual(captionRequest.previous_violations.map(({ rule, owner }) => [rule, owner]), [["F9", "author"]]);
 

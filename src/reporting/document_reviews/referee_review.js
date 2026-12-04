@@ -41,12 +41,16 @@
 
 const fs = require("fs");
 const path = require("path");
+const { createHash } = require("crypto");
 const { guideAvailable, observedArchiveMatches } = require("./guide_review");
 
 const ANGLES = [
   {
     key: "novelty_significance", label: "novelty and significance",
     action: "paper_referee_novelty_review", rubric: "referee_novelty", prefix: "N",
+    // OWNER DECISION 2026-12-04: the novelty referee reads the paper again
+    // only when what the paper claims has changed (claimDigest below).
+    reuse: "claim",
   },
   {
     key: "experiments_statistics", label: "experiments and statistics",
@@ -202,6 +206,57 @@ function earlierReviewOf(lanes, action, render) {
   return reviewOf(lanes, action, newest.render);
 }
 
+// What the paper claims and where it stands against prior work: its title,
+// abstract, contribution type, the sections that state and position the
+// contribution, and its references. The novelty referee judges these.
+//
+// OWNER DECISION 2026-12-04: the novelty referee is not run again on a render
+// whose claim is unchanged. MEASURED ON cycle-a-20260919,
+// 2026-12-04: sixteen novelty reviews, one per render, each 5 of 10
+// weak_reject; six of the last seven named no MUST, on renders that changed a
+// figure or a results sentence.
+const CLAIM_HEADING = /\b(introduction|related|prior work|background|contribution|conclusion)/i;
+
+function claimDigest(paper) {
+  if (!paper || typeof paper !== "object") return null;
+  const sections = asArray(asArray(paper.authored_sections).length ? paper.authored_sections : paper.sections)
+    .filter((section) => CLAIM_HEADING.test(String(section?.heading || "")))
+    .map((section) => [String(section.heading || ""), String(section.text ?? section.body ?? "")]);
+  const references = asArray(paper.references).map((item) => [item?.key, item?.title, item?.doi, item?.citation]
+    .map((value) => String(value ?? "")));
+  return createHash("sha256").update(JSON.stringify({
+    title: String(paper.title || ""),
+    abstract: paper.abstract ?? null,
+    contribution_type: paper.contribution_type ?? null,
+    sections,
+    references,
+  })).digest("hex");
+}
+
+// The claim a referee read: recorded in its request, or taken from the paper
+// snapshot its request named (requests made before the digest was recorded).
+const snapshotClaims = new Map();
+function claimOf(lane) {
+  if (lane.request?.claim_sha256) return lane.request.claim_sha256;
+  const file = lane.request?.paper_json_path;
+  if (!file) return null;
+  if (!snapshotClaims.has(file)) snapshotClaims.set(file, claimDigest(readJsonIfExists(file)));
+  return snapshotClaims.get(file);
+}
+
+// The review of an earlier render that read the same claim and left nothing
+// open: it stands for this render. One that left a MUST open does not, so the
+// writers' fix is checked by a referee who reads the new render.
+function sameClaimReview(lanes, angle, claim) {
+  if (angle.reuse !== "claim" || !claim) return null;
+  const same = lanes.filter((lane) => lane.action_type === angle.action && claimOf(lane) === claim);
+  if (!same.length) return null;
+  const newest = same.reduce((a, b) => (b.launched_ms > a.launched_ms ? b : a));
+  const lane = reviewOf(lanes, angle.action, newest.render);
+  if (!lane || claimOf(lane) !== claim) return null;
+  return outstandingMusts(lane, angle, reviewOf(lanes, META_ACTION, lane.render)).length ? null : lane;
+}
+
 function ownerOf(item, fallback = "author") {
   const owner = String(item?.owner || "").toLowerCase();
   return owner === "illustrator" || owner === "author" ? owner : fallback;
@@ -324,6 +379,7 @@ function baseRequest({ root, cycleId, paper, guideRequest }) {
     paper_pdf_path: guideRequest.paper_pdf_path,
     figure_images: guideRequest.figure_images,
     ...(guideRequest.reproduction_archive && { reproduction_archive: guideRequest.reproduction_archive }),
+    claim_sha256: claimDigest(paper),
     venue: {
       name: paper?.target_venue?.name || null,
       guidelines_url: paper?.target_venue?.guidelines_url || null,
@@ -345,7 +401,7 @@ function finiteOrNull(value) {
 
 // What one referee said, for the paper review: the score and recommendation are
 // reported as given, whatever the gate then holds on.
-function refereeSummary(angle, lane, { earlier, open }) {
+function refereeSummary(angle, lane, { earlier, open, reused = false }) {
   const review = lane.review;
   const lines = (value, count, length) => asArray(value).slice(0, count)
     .map((item) => clip(typeof item === "object" && item ? item.gap || item.issue || item.text || JSON.stringify(item) : item, length));
@@ -354,6 +410,8 @@ function refereeSummary(angle, lane, { earlier, open }) {
     lane_id: lane.lane_id,
     render: lane.render,
     earlier_render: earlier,
+    // A review of an earlier render whose claim this render repeats.
+    ...(reused && { reused_for_unchanged_claim: true }),
     score: finiteOrNull(review.score),
     confidence: finiteOrNull(review.confidence),
     recommendation: clip(review.recommendation, 40) || null,
@@ -436,15 +494,21 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
   const lanes = freshSinceMs == null ? history : history.filter((lane) => lane.launched_ms >= freshSinceMs);
   const base = baseRequest({ root, cycleId, paper, guideRequest });
   const meta = reviewOf(lanes, META_ACTION, render);
+  const claim = claimDigest(paper);
   const states = ANGLES.map((angle) => {
-    const current = reviewOf(lanes, angle.action, render);
+    const own = reviewOf(lanes, angle.action, render);
+    // A redraw of the figure set leaves the claim as it was: the review that
+    // stands may come from any render of this draft (`history`).
+    const reusedLane = own ? null : sameClaimReview(history, angle, claim);
+    const current = own || reusedLane;
     const earlier = current ? null : earlierReviewOf(lanes, angle.action, render);
-    return { angle, current, earlier };
+    return { angle, current, earlier, reused: Boolean(reusedLane) };
   });
   const missing = states.filter((state) => !state.current);
   // What the meta-reviewer checks: the MUST findings of the referees of the
   // science. An angle with meta: false is not sent there.
-  const refereed = states.filter((state) => state.angle.meta !== false);
+  // A reused review's findings were checked on its own render.
+  const refereed = states.filter((state) => state.angle.meta !== false && !state.reused);
   const fresh = missing.length ? [] : refereed.flatMap((state) => mustsOf(state.current, state.angle));
   const metaPending = fresh.length > 0 && !meta;
   const anchor = lanes.length ? Math.max(...lanes.map((lane) => lane.finished_ms)) : null;
@@ -462,17 +526,20 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
   const suggestions = { author: [], illustrator: [] };
   const referees = [];
   let openCount = 0;
-  for (const { angle, current, earlier } of states) {
+  for (const { angle, current, earlier, reused } of states) {
     const lane = current || earlier;
     if (!lane) continue;
-    const open = current
-      ? (unchecked ? carriedMusts(current) : outstandingMusts(current, angle, meta))
-      : outstandingMusts(earlier, angle, reviewOf(lanes, META_ACTION, earlier.render));
+    // A reused review left nothing open (sameClaimReview), and its suggestions
+    // reached the writers with its own render.
+    const open = reused ? []
+      : current
+        ? (unchecked ? carriedMusts(current) : outstandingMusts(current, angle, meta))
+        : outstandingMusts(earlier, angle, reviewOf(lanes, META_ACTION, earlier.render));
     const prefix = current ? "" : `[referee review of an earlier render, ${earlier.lane_id}] `;
     for (const must of open) reasons[must.owner].push(mustText(must, angle, prefix));
-    for (const said of suggestionsOf(lane, angle)) suggestions[said.owner].push(prefix + said.text);
+    if (!reused) for (const said of suggestionsOf(lane, angle)) suggestions[said.owner].push(prefix + said.text);
     openCount += open.length;
-    referees.push(refereeSummary(angle, lane, { earlier: !current, open }));
+    referees.push(refereeSummary(angle, lane, { earlier: !current, open, reused }));
   }
 
   const actions = [];
@@ -593,5 +660,5 @@ function paperReviewState(guideReview, refereeReview) {
 
 module.exports = {
   ANGLES, META_ACTION, META_FILE, REFEREE_ACTIONS, REVIEW_FILE,
-  paperReviewState, refereeLanes, refereeReviewAssessment, refereeStanding,
+  claimDigest, paperReviewState, refereeLanes, refereeReviewAssessment, refereeStanding,
 };

@@ -6,7 +6,7 @@ const os = require("os");
 const fs = require("fs");
 
 const {
-  ANGLES, META_ACTION, paperReviewState, refereeReviewAssessment, refereeStanding,
+  ANGLES, META_ACTION, claimDigest, paperReviewState, refereeReviewAssessment, refereeStanding,
 } = require("../src/reporting/document_reviews/referee_review");
 const { paceWritingActions } = require("../src/reporting/document_reviews/writing_rounds");
 const { pastWritingStages } = require("./helpers/writing_stage");
@@ -67,7 +67,9 @@ function lab({ guide = true, concept = true } = {}) {
     return dir;
   };
   const seen = new Set();
-  const assess = (hash, extra = {}) => {
+  // Each render claims something of its own unless a test says it repeats
+  // a claim (`title`): the novelty referee reads a claim once.
+  const assess = (hash, { title = `t ${hash}`, ...extra } = {}) => {
     if (concept && !seen.has(hash)) {
       seen.add(hash);
       lane(`followup-gatekeeper-${9000 + seen.size}`, {
@@ -76,7 +78,7 @@ function lab({ guide = true, concept = true } = {}) {
         review: { summary: "s", concept_figure: "Figure 1a", criteria: AT_THE_BAR, must: [] },
       });
     }
-    return refereeReviewAssessment({ root, cycleId: "cyc", paper, guideRequest: render(hash), ...extra });
+    return refereeReviewAssessment({ root, cycleId: "cyc", paper: { ...paper, title }, guideRequest: render(hash), ...extra });
   };
   // Run the dispatcher's part: open a lane for an action the assessment asked for.
   const answer = (name, action, at, review, extra = {}) => lane(name, { action: action.type, request: action.referee_review_request, at, review, ...extra });
@@ -229,6 +231,61 @@ test("the next render's referee checks what the last one left open and adds only
   answer("followup-gatekeeper-3006", third.actions[0], T0 + 120 * MIN, review());
   answer("followup-gatekeeper-3007", third.actions[1], T0 + 120 * MIN, review());
   assert.equal(assess("h3").items[0].reasons.length, 1);
+});
+
+// OWNER DECISION 2026-12-04: the novelty referee reads the paper again only
+// when what it claims has changed. MEASURED ON cycle-a-20260919,
+// 2026-12-04: sixteen novelty reviews, one per render, each 5 of 10
+// weak_reject, six of the last seven with no MUST.
+test("the novelty referee is not asked again about a render whose claim is unchanged", () => {
+  const sections = (results) => [
+    { heading: "Introduction", text: "The claim." }, { heading: "Related Work", text: "Prior work." },
+    { heading: "Results", text: results },
+  ];
+  const base = { title: "T", abstract: { summary: "A." }, sections: sections("Figure 1 shows 0.31."), references: [{ key: "k1", doi: "10.1/x" }] };
+  // What the claim is: the title, abstract, contribution type, the sections
+  // that state and position it, and the references -- not the results text.
+  assert.equal(claimDigest({ ...base, sections: sections("Figure 1a shows 0.31 over 46 pairs.") }), claimDigest(base));
+  for (const changed of [
+    { title: "T2" }, { abstract: { summary: "B." } }, { contribution_type: "evaluation" },
+    { sections: [{ heading: "Introduction", text: "Another claim." }, ...sections("Figure 1 shows 0.31.").slice(1)] },
+    { references: [{ key: "k1", doi: "10.1/y" }] },
+  ]) assert.notEqual(claimDigest({ ...base, ...changed }), claimDigest(base), JSON.stringify(changed));
+  assert.equal(claimDigest(null), null);
+
+  const { assess, answer } = lab();
+  const first = assess("h1", { title: "same claim" });
+  assert.match(first.actions[0].referee_review_request.claim_sha256, /^[0-9a-f]{64}$/);
+  answer("followup-gatekeeper-3101", first.actions[0], T0, review({ score: 5, recommendation: "weak_reject" }));
+  answer("followup-gatekeeper-3102", first.actions[1], T0, review());
+
+  // A render that changed a figure or a results sentence: the novelty review
+  // of the earlier render stands, and only the experiments referee is asked.
+  const next = assess("h2", { title: "same claim" });
+  assert.deepEqual(next.actions.map((action) => action.type), ["paper_referee_experiments_review"]);
+  assert.match(next.pending_blocker, /no independent referee review \(experiments and statistics\) of this revision/);
+  const novelty = next.review.referees.find((referee) => referee.angle === NOVELTY.key);
+  assert.deepEqual([novelty.lane_id, novelty.reused_for_unchanged_claim, novelty.earlier_render, novelty.score],
+    ["followup-gatekeeper-3101", true, false, 5]);
+  answer("followup-gatekeeper-3103", next.actions[0], T0 + 60 * MIN, review());
+  const reviewed = assess("h2", { title: "same claim" });
+  assert.deepEqual([reviewed.pending_blocker, reviewed.actions.length, reviewed.current_reviews], [null, 0, 3]);
+  assert.match(refereeStanding(reviewed.review), /novelty and significance 5\/10 weak_reject/);
+  // Its suggestions reached the writers with its own render.
+  assert.ok(!reviewed.suggestions.author.some((text) => /novelty and significance/.test(text)));
+
+  // A changed claim is read again.
+  assert.equal(assess("h3", { title: "a new claim" }).actions[0].type, NOVELTY.action);
+
+  // A novelty review that left a MUST open does not stand for the next render:
+  // the fix is checked by a referee who reads it.
+  const open = assess("h4", { title: "claim with a gap" });
+  answer("followup-gatekeeper-3104", open.actions[0], T0 + 120 * MIN, review({ must: [must("the closest prior work is not cited", { where: "Section V" })] }));
+  answer("followup-gatekeeper-3105", open.actions[1], T0 + 120 * MIN, review());
+  answer("followup-gatekeeper-3106", assess("h4", { title: "claim with a gap" }).actions[0], T0 + 140 * MIN, { checks: [{ id: "N1", status: "confirmed" }] });
+  const again = assess("h5", { title: "claim with a gap" });
+  assert.equal(again.actions[0].type, NOVELTY.action);
+  assert.deepEqual(again.actions[0].referee_review_request.previous_musts.map((item) => item.issue), ["the closest prior work is not cited"]);
 });
 
 test("a review is bound to the render it was asked about, and the first review of a render stands", () => {
