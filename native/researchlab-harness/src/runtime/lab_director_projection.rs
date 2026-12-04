@@ -828,9 +828,14 @@ fn lead_selection_gate_reasons(
 /// or keypoints, not the scalar angle. The paper it produced was judged far
 /// below RA-L's bar for significance, and the owner called it AI slop.
 ///
+/// A real question is not enough. Director 2412's question -- does demonstration
+/// coverage confound architecture comparisons -- is one the field has; the
+/// condition its hypothesis tested, a movable cut in a scalar yaw input, is not.
+/// So the condition the hypothesis tests must be named with where it occurs.
+///
 /// This checks that the field is filled -- who faces the problem, where it
-/// occurs, a citation or release showing that it occurs there, and what would
-/// change. Whether the evidence shows what it claims is the gate reviewers'
+/// occurs, a citation or release showing that it occurs there, the condition the
+/// hypothesis tests and where that system has it, and what would change. Whether the evidence shows what it claims is the gate reviewers'
 /// judgment (the impact rubric, src/reporting/reviews/gate/constants.js).
 fn real_world_problem_reasons(research_problem: Option<&Value>) -> Vec<String> {
     let rule = "real_world_problem (owner decision 2026-12-04)";
@@ -853,6 +858,10 @@ fn real_world_problem_reasons(research_problem: Option<&Value>) -> Vec<String> {
     for (key, what) in [
         ("who_faces_it", "who has this problem now"),
         ("where_it_occurs", "the real system, released benchmark or practice where it occurs"),
+        (
+            "tested_condition",
+            "the condition the hypothesis manipulates or compares and the released config, checkpoint, dataset or practice that has it",
+        ),
         ("what_changes_if_answered", "what those people would do differently with the answer"),
     ] {
         if !filled(key) {

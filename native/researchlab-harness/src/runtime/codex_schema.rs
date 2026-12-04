@@ -345,9 +345,10 @@ pub(crate) fn codex_output_schema(role: &str, action_type: &str) -> Option<Value
                                 "who_faces_it": { "type": ["string", "null"] },
                                 "where_it_occurs": { "type": ["string", "null"] },
                                 "occurrence_evidence": { "type": ["array", "null"], "items": { "type": "string" } },
+                                "tested_condition": { "type": ["string", "null"] },
                                 "what_changes_if_answered": { "type": ["string", "null"] }
                             },
-                            "required": ["who_faces_it", "where_it_occurs", "occurrence_evidence", "what_changes_if_answered"],
+                            "required": ["who_faces_it", "where_it_occurs", "occurrence_evidence", "tested_condition", "what_changes_if_answered"],
                             "additionalProperties": false
                         },
                         "answerable_here_because": { "type": ["string", "null"] },

@@ -98,6 +98,7 @@
             "who_faces_it": "groups that compare released imitation policies",
             "where_it_occurs": "a released manipulation benchmark",
             "occurrence_evidence": ["doi:10.1/sf0-c0"],
+            "tested_condition": "the benchmark's released observation",
             "what_changes_if_answered": "which policy they deploy"
         });
         let add = |decision: &mut serde_json::Value| {
@@ -250,10 +251,23 @@
         assert!(reasons.iter().any(|r| r.contains("real_world_problem.where_it_occurs is empty")), "{reasons:?}");
         assert!(reasons.iter().any(|r| r.contains("real_world_problem.occurrence_evidence is empty")), "{reasons:?}");
 
+        // A real question with an evidenced occurrence, and no word on whether the
+        // released system has the condition the hypothesis tests.
+        let untested = selection(json!({ "real_world_problem": {
+            "who_faces_it": "groups that compare released imitation policies",
+            "where_it_occurs": "released Push-T policy comparisons",
+            "occurrence_evidence": ["https://github.com/huggingface/lerobot"],
+            "what_changes_if_answered": "which policy they deploy"
+        }}));
+        assert!(project_lab_director_payload_to_hypothesis(&paths, &contract, &untested).unwrap().is_none());
+        let reasons = last_reasons();
+        assert!(reasons.iter().any(|r| r.contains("real_world_problem.tested_condition is empty")), "{reasons:?}");
+
         let grounded = selection(json!({ "real_world_problem": {
             "who_faces_it": "groups that evaluate released Push-T policies",
             "where_it_occurs": "the gym-pusht state observation, which wraps the block angle at 2*pi",
             "occurrence_evidence": ["https://github.com/huggingface/gym-pusht"],
+            "tested_condition": "the wrap of the block angle in the released state observation",
             "what_changes_if_answered": "whether they report results on that observation"
         }}));
         project_lab_director_payload_to_hypothesis(&paths, &contract, &grounded).unwrap();

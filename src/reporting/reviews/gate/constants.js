@@ -106,7 +106,12 @@ const GATE_REVIEWER_BRIEFS = {
       + " Start from the problem: who faces it now, in which real system, released benchmark or established practice,"
       + " and whether the cited evidence shows that it occurs there. A problem that exists only inside the experiment"
       + " the cycle built -- a condition no released system, benchmark or practice has -- does not matter to them,"
-      + " however rigorously it is tested, and caps this rubric below the bar",
+      + " however rigorously it is tested, and caps this rubric below the bar."
+      + " A real question does not rescue it: check the condition the hypothesis actually tests -- the input or"
+      + " observation it feeds, the perturbation, the shift, the workload -- against the released system the director"
+      + " names (research_problem.real_world_problem.tested_condition). Open the cited release, config or checkpoint"
+      + " where you can rather than taking the director's description; a condition only the cycle's own panel has"
+      + " caps this rubric below the bar the same way",
   },
   consort_reporting_completeness: {
     standard: "CONSORT",

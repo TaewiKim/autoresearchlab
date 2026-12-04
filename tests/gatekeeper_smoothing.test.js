@@ -165,13 +165,26 @@ test("a rubric held for confirmation is asked for again, with nothing new since 
 // scores. MEASURED 2026-11-30: one reviewer's reject word could sink a lead
 // whatever its numbers were.
 test("the gate passes on an average of 80 even when one reviewer says reject", () => {
-  const scores = { novelty: 82, technical_quality: 88, reproducibility: 88, clarity: 87, impact: 78 };
+  const scores = { novelty: 82, technical_quality: 88, reproducibility: 88, clarity: 78, impact: 87 };
   const reviews = RUBRICS.map((name) => ({ ...review(`avg-${name}`, name, scores[name]),
-    verdict: name === "impact" ? "reject" : "approve" }));
+    verdict: name === "clarity" ? "reject" : "approve" }));
   const aggregate = aggregateGatekeeperReviews({ parsedReviews: reviews, expectedRubrics: RUBRICS });
   assert.equal(aggregate.average_rubric_score, 85);
   assert.equal(aggregate.verdict, "approve");
   assert.equal(aggregate.restart_recommended, false, "a passed lead is not also sent back for a restart");
+});
+
+// OWNER DECISION 2026-12-04: impact is a floor outside the average. MEASURED
+// 2026-11-30: the yaw-cut lead passed at 85 with impact 78.
+test("rigor does not buy back impact: an impact below the bar fails a passing average", () => {
+  const scores = { novelty: 82, technical_quality: 88, reproducibility: 88, clarity: 87, impact: 78 };
+  const reviews = RUBRICS.map((name) => review(`yaw-${name}`, name, scores[name]));
+  const aggregate = aggregateGatekeeperReviews({ parsedReviews: reviews, expectedRubrics: RUBRICS });
+  assert.equal(aggregate.average_rubric_score, 85);
+  assert.notEqual(aggregate.verdict, "approve");
+  assert.equal(aggregate.impact_below_floor, true);
+  const relevant = RUBRICS.map((name) => review(`ok-${name}`, name, name === "impact" ? 80 : scores[name]));
+  assert.equal(aggregateGatekeeperReviews({ parsedReviews: relevant, expectedRubrics: RUBRICS }).verdict, "approve");
 });
 
 test("an average below 80 does not pass, and a reject still reads as one", () => {
@@ -180,10 +193,21 @@ test("an average below 80 does not pass, and a reject still reads as one", () =>
   const aggregate = aggregateGatekeeperReviews({ parsedReviews: reviews, expectedRubrics: RUBRICS });
   assert.equal(aggregate.average_rubric_score, 77);
   assert.equal(aggregate.verdict, "reject");
-  const challenged = RUBRICS.map((name) => review(`mid-${name}`, name, name === "impact" ? 75 : 82));
+  const challenged = RUBRICS.map((name) => review(`mid-${name}`, name, name === "clarity" ? 75 : 82));
   assert.equal(aggregateGatekeeperReviews({ parsedReviews: challenged, expectedRubrics: RUBRICS }).verdict, "approve",
     "82,82,82,82,75 averages 80.6");
   const unreviewed = RUBRICS.slice(0, 4).map((name) => review(`part-${name}`, name, 95));
   assert.equal(aggregateGatekeeperReviews({ parsedReviews: unreviewed, expectedRubrics: RUBRICS }).verdict, "",
     "every rubric must be reviewed first");
+});
+
+// OWNER DECISION 2026-12-04. MEASURED 2026-11-25..30: the successor order went
+// out for five days and the lead that ended the vacancy was chosen because its
+// instrument was ready.
+test("a withdrawn lead's successor order starts from the real-world problem", () => {
+  const { successorDecisionAction } = require("../src/reporting/withdrawn_lead");
+  const action = successorDecisionAction({});
+  assert.match(action.description, /Start from the problem, not from what is ready to run/);
+  assert.match(action.description, /Leaving the lead open while the problem is re-derived is a valid decision/);
+  assert.match(action.challenge_questions[0], /real-world problem/);
 });

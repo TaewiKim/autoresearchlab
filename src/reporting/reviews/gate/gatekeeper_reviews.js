@@ -408,7 +408,19 @@ function aggregateGatekeeperReviews({ parsedReviews, expectedRubrics }) {
     ? scoredRubrics.reduce((sum, item) => sum + Number(item.score), 0) / scoredRubrics.length
     : null;
   // Unrounded: 79.6 is below 80.
-  const averagePasses = averageRubricScore != null && averageRubricScore >= GATE_APPROVE_MIN;
+  //
+  // OWNER DECISION 2026-12-04: a research problem is a problem in the real
+  // world, and the impact rubric is where the reviewers judge that. It is a
+  // floor, outside the average. MEASURED ON cycle-a-20260919,
+  // 2026-11-30: the yaw-cut lead passed at an average of 85 with impact 78 --
+  // three execution rubrics at 87-88 bought back a problem no released system
+  // has, and its paper was judged far below the venue's significance bar.
+  const impactReview = rubricMap.get("impact");
+  const impactBelowFloor = expectedRubrics.includes("impact")
+    && impactReview && impactReview.applicable !== false
+    && Number.isFinite(Number(impactReview.score))
+    && Number(impactReview.score) < GATE_APPROVE_MIN;
+  const averagePasses = averageRubricScore != null && averageRubricScore >= GATE_APPROVE_MIN && !impactBelowFloor;
   const verdict = pendingRubrics.length > 0 || reviewList.length === 0
     ? ""
     : averagePasses && !hasPartialCurrentHypothesisCredit
@@ -469,6 +481,7 @@ function aggregateGatekeeperReviews({ parsedReviews, expectedRubrics }) {
     restart_recommended: verdict !== "approve"
       && reviewList.some((item) => item.restart_recommended === true || item.verdict === "reject"),
     average_rubric_score: averageRubricScore == null ? null : Math.round(averageRubricScore),
+    impact_below_floor: impactBelowFloor || undefined,
   };
 }
 

@@ -874,7 +874,9 @@ function authoritativeGateFollowupActions({
       description: leadWithdrawn
         ? "The lead is withdrawn: there is no gate score, no gate blocker to adjudicate and no promoted set to reject. " +
           "`validation_results` and `open_validation_gaps` describe the withdrawn lead's evidence, not a current claim. " +
-          "Decide the successor: select one when the evidence supports it, or order the next piece of work that would qualify one and name the role that runs it."
+          "Start from the problem, not from what is ready to run: name the real-world problem the successor answers -- who faces it, in which released system, benchmark or practice, and the evidence that it occurs there -- " +
+          "then select a successor that tests it on the condition where it occurs, or order the next piece of work that would qualify one and name the role that runs it. " +
+          "Leaving the lead open while the problem is re-derived is a valid decision."
         :
         "reject the current lead set and restart hypothesis generation from scratch using the gatekeeper objections, alternative hypotheses, and unresolved validation gaps as the new starting frame. " +
         "Scope the new lead to evidence this cycle can actually produce: check each claim element against `validation_results` (what completed runs already established) and against what an analyst could realistically author next, and state the claim at that scope rather than at the scope you wish were reachable — a restart that re-authors an unrunnable claim spends the remaining budget reaching the same reject.",

@@ -34,11 +34,19 @@ function successorDecisionAction(summary) {
     candidate_hypotheses: compactHypotheses(derivableCandidates, 5),
     open_validation_gaps: compactValidationGaps(openValidationGaps, 5),
     challenge_questions: [
-      "Which successor, if any, does the evidence now support selecting?",
+      "Which real-world problem does the successor answer: who faces it, in which released system, benchmark or practice, and what shows that it occurs there?",
+      "Which successor, if any, does the evidence now support selecting for that problem?",
       "If none qualifies yet, what is the next piece of work that would qualify one, and which role should run it?",
     ],
+    // OWNER DECISION 2026-12-04. MEASURED ON cycle-a-20260919: this
+    // order went out for five days after the lead was withdrawn, and the lead
+    // that ended the vacancy went from idea to selection in three hours on a
+    // condition only the cycle's own panel had. An open lead is not an emergency.
     description:
-      "The lead is withdrawn, so there is no conclusion or gate score to raise. Decide the successor: select one when the evidence supports it, or order the work that would qualify one.",
+      "The lead is withdrawn, so there is no conclusion or gate score to raise. Start from the problem, not from what is ready to run: " +
+      "name the real-world problem the successor answers (who faces it, in which released system, benchmark or practice, and the evidence that it occurs there), " +
+      "then select a successor that tests it on the condition where it occurs, or order the work that would qualify one -- reading the released assets first. " +
+      "Leaving the lead open while the problem is re-derived is a valid decision; a lead chosen because its instrument was ready is not.",
   };
 }
 
