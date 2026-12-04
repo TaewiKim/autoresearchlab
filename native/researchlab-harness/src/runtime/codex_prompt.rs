@@ -1323,7 +1323,10 @@ pub(crate) fn build_codex_prompt(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if pending.is_empty() {
+        // The director's decision alone: a plan written before the role plan
+        // stopped carrying requests to other roles must not hand a scout or a
+        // reviewer the demand either.
+        if pending.is_empty() || contract.role != "lab-director" {
             String::new()
         } else {
             // A previous lane answered these -- "All three experiment requests

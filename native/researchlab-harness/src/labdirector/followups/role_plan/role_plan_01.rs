@@ -1315,10 +1315,18 @@ pub(crate) fn write_followup_role_plan(
     // the analyst designs it only after that, so the manuscript never sets
     // the agenda. Only pending requests are carried -- a decided one is
     // history rather than a question.
+    //
+    // Only the director's plan carries them. The prompt renders "DECIDE THESE
+    // BEFORE ANYTHING ELSE ... You own that decision" from this field, and the
+    // ledger applies answers from lab-director lanes alone. MEASURED ON
+    // cycle-a-20260919, 2026-12-04: followup-scout-948, sent for
+    // literature, answered the paper gate's request instead -- "adopt" -- and
+    // ended insufficient_corpus with 119 abstracts unreviewed; the paper
+    // referee meta-review 2504 was handed the same demand.
     let pending_experiment_requests = {
         let ledger_path =
             state_root(paths).join(format!("{cycle_id}-experiment-requests.json"));
-        if ledger_path.exists() {
+        if role == "lab-director" && ledger_path.exists() {
             let ledger = read_json(&ledger_path)?;
             let rows = ledger
                 .get("requests")

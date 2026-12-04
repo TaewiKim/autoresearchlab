@@ -1525,3 +1525,42 @@ fn post_bundle_analysis_is_not_held_by_the_analysts_history() {
     let spent = FollowupRoleAvailabilityContext { existing_total_followups: 4096, ..ctx };
     assert!(!followup_role_available(&spent, "analyst", "hypothesis_followup", &HashMap::new(), &HashMap::new()));
 }
+#[test]
+fn only_the_directors_plan_carries_the_experiment_requests() {
+    // MEASURED ON cycle-a-20260919, 2026-12-04: followup-scout-948,
+    // sent for literature, was handed the paper gate's request with "You own
+    // that decision", answered it, and left 119 abstracts unreviewed.
+    let tmp = TempDir::new().unwrap();
+    let paths = build_paths(tmp.path());
+    let cycle = "cycle-requests-director-only";
+    fs::create_dir_all(plans_root(&paths)).unwrap();
+    fs::create_dir_all(state_root(&paths)).unwrap();
+    write_stage_gate_kg(&paths, cycle);
+    write_json(
+        &state_root(&paths).join(format!("{cycle}-experiment-requests.json")),
+        &json!({"requests": [{
+            "raised_by": "paper-gate:venue-significance",
+            "claim_it_would_support": "The result meets IEEE Robotics and Automation Letters's bar for significance (evidence e).",
+            "experiment": "a released benchmark",
+            "decision": null
+        }]}),
+    )
+    .unwrap();
+    let plan_for = |lane: &str, role: &str| {
+        let path = write_followup_role_plan(
+            &paths, cycle, lane, role, "codex", "objective", "brief",
+            "Do the role's own task.", "novelty_followup",
+            &[], &[], None, None, None, &[], json!({}),
+        )
+        .unwrap();
+        read_json(&path).unwrap()
+    };
+    let director = plan_for("followup-lab-director-01", "lab-director");
+    assert_eq!(director["pending_experiment_requests"].as_array().unwrap().len(), 1);
+    assert!(director["followup_description"].as_str().unwrap().starts_with("FIRST: decide the 1 experiment request(s)"));
+    for (lane, role) in [("followup-scout-01", "scout"), ("followup-gatekeeper-01", "gatekeeper"), ("followup-analyst-01", "analyst")] {
+        let plan = plan_for(lane, role);
+        assert_eq!(plan["pending_experiment_requests"], json!([]), "{role} was handed the director's decision");
+        assert_eq!(plan["followup_description"], json!("Do the role's own task."));
+    }
+}
