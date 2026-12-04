@@ -314,3 +314,113 @@ test("a failed first-reading test or a score under the bar holds the paper, name
   assert.deepEqual(assessment.review.presentation.set, [["F10", 3]]);
   assert.deepEqual(assessment.review.presentation.first_reading, [{ test: "G1", passed: false }, { test: "G2", passed: true }]);
 });
+
+// OWNER DECISION 2026-12-04: the paper gate is to be passed within about twenty
+// reviews, by reviews that each move the paper (src/policy/review_rounds.js).
+// MEASURED ON cycle-a-20260919, 2026-12-03/04: eight reviews in a row
+// found the previous findings fixed and named two to four new ones in passages
+// earlier reviews had passed; R27 was named in seventeen reviews in a row.
+test("a review is numbered, and is complete the first time and under a changed standard", () => {
+  const { standardsDigest } = require("../src/reporting/document_reviews/guide_review");
+  const { root, paper, paperPath } = lab();
+  const requestOf = () => guideReviewAssessment({ root, cycleId: "c", paper, paperPath }).actions[0].guide_review_request;
+  assert.deepEqual(requestOf().review_round, { number: 1, target: 20, scope: "complete" });
+  assert.equal(requestOf().previous_render, undefined);
+  const earlierTex = path.join(root, "earlier.tex");
+  fs.writeFileSync(earlierTex, "earlier");
+  review(root, "followup-gatekeeper-1", "0000000000000000", { verdict: "fail", violations: [{ rule: "R1", quote: "t" }], figures: [] }, {
+    request: { standards_digest: standardsDigest(root), paper_tex_path: earlierTex, figure_images: [{ id: "f1", sha256: "aa" }] },
+  });
+  const second = requestOf();
+  assert.deepEqual(second.review_round, { number: 2, target: 20, scope: "revision" });
+  assert.deepEqual(second.previous_render, {
+    lane_id: "followup-gatekeeper-1", paper_hash: "0000000000000000", paper_tex_path: earlierTex, figure_sha256: { f1: "aa" },
+  });
+  assert.equal(second.previous_violations[0].rounds_open, 1);
+  // Two reviews of one render are one review of the paper.
+  review(root, "followup-gatekeeper-2", "0000000000000000", { verdict: "fail", violations: [], figures: [] },
+    { request: { standards_digest: standardsDigest(root) }, mtime: Date.now() + 60_000 });
+  assert.deepEqual(requestOf().review_round, { number: 2, target: 20, scope: "revision" });
+  // The owner changes the guide: the next review reads everything again, once.
+  fs.writeFileSync(path.join(path.dirname(root), "docs", "writing-guide", "how_to_write_a_paper_v15.md"), "# guide, revised");
+  assert.equal(requestOf().review_round.scope, "complete");
+  const assessment = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  assert.equal(assessment.reviews_done, 1, "the current render has no review yet");
+});
+
+test("a review of a revision holds the paper only for what the revision changed or the evidence contradicts", () => {
+  const { root, paper, paperPath } = lab();
+  const earlierTex = path.join(root, "earlier.tex");
+  const stood = "The paired comparison measures how much the encoding convention changes the gap between the two recipes.";
+  fs.writeFileSync(earlierTex, `\\section{Results}\n${stood}\nAn older sentence.`);
+  const scoped = (scope) => ({ request: {
+    review_round: { number: 3, target: 20, scope },
+    previous_render: { paper_tex_path: earlierTex, figure_sha256: { f1: "aa", f2: "bb" } },
+    figure_images: [{ id: "f1", sha256: "aa" }, { id: "f2", sha256: "cc" }],
+  } });
+  const findings = {
+    verdict: "fail",
+    violations: [
+      { rule: "W8", owner: "author", where: "Introduction", quote: "a quotation mark", fix: "use TeX quotes", severity: "blocking", basis: "missed" },
+      { rule: "R27", owner: "author", where: "Results", quote: `"${stood}" The next one is short.`, fix: "join them", severity: "blocking", basis: "revision" },
+      { rule: "R13", owner: "author", where: "Results", quote: `${stood} (table S4 gives 28.1)`, fix: "report 28.1", severity: "blocking", basis: "error" },
+      { rule: "W5", owner: "author", where: "Results", quote: "a sentence the revision added about the second contrast", fix: "cite the panel", severity: "blocking", basis: "revision" },
+      { rule: "R5", owner: "author", where: "Methods", quote: "a coined code with no basis given", fix: "define it", severity: "blocking" },
+    ],
+    figures: [
+      { figure_id: "f1", verdict: "partly", violations: [{ rule: "F4", owner: "illustrator", quote: "an empty corner", fix: "fill it", severity: "blocking", basis: "revision" }] },
+      { figure_id: "f2", verdict: "partly", violations: [{ rule: "R18", owner: "illustrator", quote: "no key", fix: "add a key", severity: "blocking", basis: "revision" }] },
+    ],
+  };
+  const rules = (item) => item.reasons.map((reason) => reason.replace(/ \(.*$/, ""));
+  review(root, "followup-gatekeeper-3", renderedPaperHash(paper, paperPath), findings, scoped("revision"));
+  const revision = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  assert.deepEqual(rules(revision.items[0]), ["R13", "W5", "R5"],
+    "a missed finding and one on a passage that stood are minor; an error, a changed passage and an unclassified one hold");
+  assert.deepEqual(rules(revision.items[1]), ["R18"], "Figure f1 is the image the last review saw; f2 was redrawn");
+  assert.equal(revision.review.filed_minor_by_scope, 3);
+  assert.equal(revision.review.minor_count, 3);
+  assert.deepEqual(revision.review.round, { number: 3, target: 20, scope: "revision" });
+  assert.equal(revision.suggestions.author.length, 2, "what is filed as minor still reaches its writer");
+  assert.match(revision.suggestions.illustrator[0], /F4/);
+  // The same findings from a complete review all hold.
+  review(root, "followup-gatekeeper-3", renderedPaperHash(paper, paperPath), findings, scoped("complete"));
+  const complete = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  assert.deepEqual(rules(complete.items[0]), ["W8", "R27", "R13", "W5", "R5"]);
+  assert.deepEqual(rules(complete.items[1]), ["F4", "R18"]);
+});
+
+test("a finding two reviews left open comes back as the exact replacement, or is filed as minor", () => {
+  const { root, paper, paperPath } = lab();
+  const previous = [
+    { id: "P1", rule: "R27", owner: "author", where: "Methods", quote: "short sentences", fix: "join related sentences", rounds_open: 2 },
+    { id: "P2", rule: "W6", owner: "author", where: "Methods", quote: "two calculations", fix: "name each", rounds_open: 3 },
+    { id: "P3", rule: "R5", owner: "author", where: "Methods", quote: "a code", fix: "define it", rounds_open: 1 },
+    { id: "P4", rule: "R18", owner: "illustrator", where: "f1", quote: "no key", fix: "add a key", rounds_open: 2 },
+  ];
+  const replacement = "Replace \"All pairs were used. The interval used 46.\" with \"All 48 pairs determined when sampling ended; the interval uses the 46 eligible pairs.\"";
+  review(root, "followup-gatekeeper-4", renderedPaperHash(paper, paperPath), {
+    verdict: "fail", violations: [], figures: [],
+    prior_checks: [
+      { id: "P1", status: "unfixed", severity: "blocking" },
+      { id: "P2", status: "unfixed", severity: "blocking", replacement },
+      { id: "P3", status: "unfixed", severity: "blocking" },
+    ],
+  }, { request: { previous_violations: previous } });
+  const assessment = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  const [text, figures] = assessment.items;
+  assert.equal(text.reasons.length, 2);
+  assert.equal(text.reasons[0], "[left open by 3 reviews: make the reviewer's replacement as it is written, or say in your reply why it would make the paper wrong] "
+    + `W6 (Methods): two calculations -- fix: ${replacement}`);
+  assert.match(text.reasons[1], /^\[unfixed from the previous review\] R5 /, "open once: carried as it was");
+  assert.deepEqual(figures.reasons, ["[unfixed from the previous review] R18 (f1): no key -- fix: add a key"],
+    "a contested finding the reviewer did not check stays open");
+  assert.equal(assessment.review.filed_minor_contested, 1);
+  assert.equal(assessment.review.contested_with_replacement, 1);
+  assert.match(assessment.suggestions.author.join("\n"), /R27 \(Methods\)/, "the one with no replacement goes to the author as a suggestion");
+  // The next review is handed the replacement in full and the count carried on.
+  fs.writeFileSync(paperPath.replace(/\.json$/, ".tex"), "a new render");
+  const next = guideReviewAssessment({ root, cycleId: "c", paper, paperPath }).actions[0].guide_review_request;
+  assert.deepEqual(next.previous_violations.map((item) => [item.rule, item.rounds_open]), [["W6", 4], ["R5", 2], ["R18", 3]]);
+  assert.equal(next.previous_violations[0].fix, replacement);
+});

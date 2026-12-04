@@ -66,6 +66,14 @@ const {
   validationOfCurrentLead,
 } = require("./build/progress");
 const { scientificValueGateReview, maybeApplyStagedGateFallback } = require("./build/scientific_value");
+const {
+  CLAIM_RUBRICS,
+  measurementState,
+  rubricsAwaitingMeasurement,
+  settleBlockerReviewRequests,
+  researchGatePace,
+  reviewEconomyPrefix,
+} = require("./review_submissions");
 const { unansweredExperimentRequests } = require("../../experiment_requests");
 const { recordReviewSnapshot } = require("../../review_history");
 const {
@@ -354,6 +362,43 @@ function buildGateReview({
   );
   const labDirectorLane = labDirectorSelection.candidate;
   const labDirectorResponse = labDirectorSelection.parsed;
+  // What is asked of the reviewers now (review_submissions.js). The rubrics
+  // that judge the evidence wait for the contract's measurement; they stay
+  // unreviewed for the pass rule and are listed apart, because the native
+  // dispatcher opens a review for every rubric in gatekeeper_pending_rubrics
+  // (dependency_gates_02.rs).
+  const measurement = measurementState({ currentIdentity, progressSignals });
+  const rubricsHeldForMeasurement = rubricsAwaitingMeasurement(gatekeeperPendingRubrics, measurement);
+  const requestableRubrics = gatekeeperPendingRubrics
+    .filter((rubric) => !rubricsHeldForMeasurement.includes(rubric));
+  // A director's objection to a blocker is ruled on once, and a ruling on the
+  // evidence waits for the measurement like any other review of it.
+  const blockerReviewRequests = currentIdentity.withdrawn
+    ? { open: [], settled: [] }
+    : settleBlockerReviewRequests({
+        requests: labDirectorResponse?.gate_blocker_review_requests,
+        directorLaneId: labDirectorResponse?.lane_id || labDirectorLane?.laneId || null,
+        parsedReviews: gatekeeperCollection.parsedReviews,
+        currentAdjudications: aggregateReview.blocker_adjudications || [],
+      });
+  const heldBlockerReviewRequests = measurement.measured
+    ? []
+    : blockerReviewRequests.open.filter((request) =>
+        !CLAIM_RUBRICS.has(String(request.target_rubric || "gate_independence")));
+  const openBlockerReviewRequests = blockerReviewRequests.open
+    .filter((request) => !heldBlockerReviewRequests.includes(request));
+  const reviewRounds = researchGatePace(gatekeeperCollection.parsedReviews, currentIdentity.lead_key);
+  const reviewEconomy = currentIdentity.withdrawn
+    ? ""
+    : reviewEconomyPrefix({
+        pace: reviewRounds,
+        state: measurement,
+        held: uniqueStrings([
+          ...rubricsHeldForMeasurement,
+          ...heldBlockerReviewRequests.map((request) => `the ruling on your objection under ${request.target_rubric || "gate_independence"}`),
+        ]),
+        settled: blockerReviewRequests.settled,
+      });
   const externalValidationReview = externalValidationGateReview({
     root,
     cycleId,
@@ -503,7 +548,7 @@ function buildGateReview({
     ? buildGateFollowupActions(
         actionSummary,
         challengeQuestions,
-        gatekeeperPendingRubrics,
+        requestableRubrics,
         { previousReviewContext, chronicleResearchContext },
       )
     : [];
@@ -521,6 +566,8 @@ function buildGateReview({
         previousReviewContext,
         chronicleResearchContext,
         leadWithdrawn: currentIdentity.withdrawn,
+        heldRubrics: rubricsHeldForMeasurement,
+        reviewEconomy,
         // ACM-CP anti-suppression guard on the pivot decision, computed from the
         // append-only progress log of PRIOR rounds (this round is appended after
         // the review is written). "deny" => the best-so-far lead is still
@@ -657,7 +704,8 @@ function buildGateReview({
               // this file is how the dispatchers that build their own director
               // lanes (the native recovery lanes) learn both.
               const directive = (leadProtectionPrefix(decision) || "")
-                + (currentIdentity.withdrawn ? "" : retainedStrengthsPrefix(aggregateReview?.rubric));
+                + (currentIdentity.withdrawn ? "" : retainedStrengthsPrefix(aggregateReview?.rubric))
+                + reviewEconomy;
               writeJson(path.join(runtimeRoot(cwd), "state", `${cycleId}-lead-protection.json`), {
                 ts: new Date().toISOString(),
                 cycle_id: cycleId,
@@ -684,7 +732,9 @@ function buildGateReview({
   if (!currentIdentity.withdrawn) {
     followupActionsRaw.push(...buildLabDirectorBlockerReviewActions({
       summary: actionSummary,
-      labDirectorResponse,
+      labDirectorResponse: labDirectorResponse
+        ? { ...labDirectorResponse, gate_blocker_review_requests: openBlockerReviewRequests }
+        : labDirectorResponse,
       gateBlockers: rawConclusionBlockers,
     }));
   }
@@ -809,7 +859,9 @@ function buildGateReview({
     [...challengeQuestionScope.superseded, ...blockerScope.superseded].find((item) => item.text === text),
   ).filter(Boolean);
   const pendingRubricBlockers = gatekeeperPendingRubrics.map((item) =>
-    confirmationRubrics.includes(item)
+    rubricsHeldForMeasurement.includes(item)
+      ? `gate rubric awaiting the measurement of the lead's analysis contract: ${item}`
+      : confirmationRubrics.includes(item)
       ? `gate rubric awaiting a confirming review of the same evidence: ${item}`
       : `pending gate rubric: ${item}`,
   );
@@ -832,6 +884,10 @@ function buildGateReview({
     gate_blocker_adjudications: aggregateReview.blocker_adjudications || [],
     gate_blocker_adjudication_resolution: gateBlockerAdjudicationResolution,
     lab_director_blocker_review_requests: labDirectorResponse?.gate_blocker_review_requests || [],
+    // The requests that are not sent to a reviewer: already ruled on, or
+    // waiting for the measurement (review_submissions.js).
+    settled_blocker_review_requests: blockerReviewRequests.settled,
+    held_blocker_review_requests: heldBlockerReviewRequests,
     gate_reviewer_context: gateReviewerContext,
     previous_review_context: previousReviewContext,
     chronicle_research_context: chronicleResearchContext,
@@ -896,7 +952,15 @@ function buildGateReview({
     gatekeeper_review_lane_id: aggregateReview.reviews.length > 0 ? aggregateReview.reviews[0].lane_id : null,
     gatekeeper_review_source_action_match: aggregateReview.reviews.length > 0 ? aggregateReview.reviews[0].source_action_match : null,
     gatekeeper_expected_rubrics: expectedRubrics,
-    gatekeeper_pending_rubrics: gatekeeperPendingRubrics,
+    // The rubrics a review is wanted for NOW; the dispatcher opens one for each.
+    gatekeeper_pending_rubrics: requestableRubrics,
+    // The rubrics that are reviewed once the lead's contract is measured. They
+    // are unreviewed for the pass rule and for the review's status.
+    gatekeeper_rubrics_awaiting_measurement: rubricsHeldForMeasurement,
+    review_measurement: measurement,
+    // How many lead-and-measurement submissions the reviewers have judged,
+    // against the number the cycle aims to pass within (policy/review_rounds.js).
+    review_rounds: reviewRounds,
     gatekeeper_unconfirmed_rubrics: confirmationRubrics,
     gatekeeper_progress_signals: {
       has_lead_hypothesis: progressSignals.hasLeadHypothesis,

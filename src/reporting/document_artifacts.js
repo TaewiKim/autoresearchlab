@@ -735,6 +735,7 @@ function buildDocumentArtifacts({ cwd = process.cwd(), cycleId, researcherView, 
     gate.conclusion_gate_passed === true &&
     gate.gatekeeper_review?.verdict === "approve" &&
     asArray(gate.gatekeeper_pending_rubrics).length === 0 &&
+    asArray(gate.gatekeeper_rubrics_awaiting_measurement).length === 0 &&
     asArray(gate.challenge_questions).length === 0 &&
     asArray(gate.blockers).length === 0;
   const draftRefinementEligible = documentRefinementEligible(gate);

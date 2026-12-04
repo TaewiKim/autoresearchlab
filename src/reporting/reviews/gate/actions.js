@@ -621,7 +621,13 @@ function authoritativeGateFollowupActions({
   chronicleResearchContext,
   leadSupersession = null,
   leadWithdrawn = false,
+  // Rubrics that are not reviewed until the lead's contract is measured, and
+  // what the director is told about the cost of a review
+  // (review_submissions.js).
+  heldRubrics = [],
+  reviewEconomy = "",
 }) {
+  const held = new Set(asArray(heldRubrics).map(String));
   const candidateHypotheses =
     aggregateReview?.cross_family_alternatives?.length > 0
       ? aggregateReview.cross_family_alternatives
@@ -658,7 +664,8 @@ function authoritativeGateFollowupActions({
   const actions = buildGateFollowupActions(
     summary,
     challengeQuestions,
-    uniqueStrings([...(aggregateReview?.pendingRubrics || []), ...(aggregateReview?.confirmationRubrics || [])]),
+    uniqueStrings([...(aggregateReview?.pendingRubrics || []), ...(aggregateReview?.confirmationRubrics || [])])
+      .filter((rubric) => !held.has(String(rubric))),
     { previousReviewContext, chronicleResearchContext },
   );
 
@@ -690,6 +697,8 @@ function authoritativeGateFollowupActions({
     const description = String(item?.description || "").trim();
     const rawRole = String(item?.preferred_role || "").trim();
     if (!type || !description || !rawRole) continue;
+    // A reviewer's own request for another review of a held rubric waits with it.
+    if ((rawRole === "gatekeeper" || rawRole === "falsifier") && held.has(String(item?.target_rubric || ""))) continue;
     const preferredRole = pregateReportingRole(rawRole, type);
     const routedDescription =
       preferredRole !== rawRole
@@ -883,7 +892,10 @@ function authoritativeGateFollowupActions({
   // (lab-runner/analyst) so the improvement work can actually run pre-gate. This
   // changes WHO executes the close-out, never the gate verdict or threshold
   // (fail-closed preserved).
-  const rerouted = actions.map((item) => {
+  const rerouted = actions.map((action) => {
+    const item = reviewEconomy && isDirectorRequery(action)
+      ? { ...action, description: `${String(action.description || "").trim()} ${reviewEconomy}`.trim() }
+      : action;
     const rawRole = String(item.preferred_role || "").trim();
     const remapped = pregateReportingRole(rawRole, item.type);
     if (remapped === rawRole) return item;

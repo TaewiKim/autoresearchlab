@@ -687,6 +687,8 @@ function paperReviewState(guideReview, refereeReview) {
     available: Boolean(guideReview?.available),
     pending_blocker: pending,
     round_anchor_ms: anchor || null,
+    // Which review of the paper the render is at (guide_review.js reviewRound).
+    ...(guideReview?.review_round && { review_round: guideReview.review_round }),
     in_progress: Boolean(pending) && Boolean(refereeReview?.active)
       && (guideCurrent || Number(refereeReview.current_reviews) > 0),
   };

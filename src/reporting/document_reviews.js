@@ -10,6 +10,7 @@ const { figureDesignReasons } = require("./document_reviews/figure_design");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
 const { paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
 const { paceWritingActions, writingStages } = require("./document_reviews/writing_rounds");
+const { reviewPace } = require("../policy/review_rounds");
 const path = require("path");
 const { appendDialogueRow } = require("../observability/cycle_logs");
 const { ensureDir, readJson, writeJson } = require("../shared/json");
@@ -1022,6 +1023,11 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     // scores and recommendations are the paper's level, whatever the gate holds on.
     referee_review: refereeReview.review,
     writing_rounds: paced.summary,
+    // How many reviews this paper has had against the number the cycle aims to
+    // pass within (policy/review_rounds.js). A target, not a limit: a paper
+    // past it is still reviewed, and this says that it is past it.
+    review_rounds: guideReview.available && guideReview.reviews_done != null
+      ? reviewPace("paper_gate", guideReview.reviews_done) : null,
     submission_gate_passed: pass,
     author_gate_passed: subgates.authorGate.passed,
     figure_gate_passed: subgates.figureGate.passed,

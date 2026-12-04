@@ -2103,7 +2103,11 @@ test("concept-review churn ends when the author's caption finding leaves artwork
   assert.notEqual(captionRequest.paper_hash, first.writing_guide_review_request.paper_hash);
   assert.deepEqual(captionRequest.previous_violations.map(({ rule, owner }) => [rule, owner]), [["F9", "author"]]);
 
-  const w6 = { rule: "W6", owner: "author", where: "Results", quote: oldText, fix: "Name the estimand for each interval." };
+  // The sentence stood in the render the first review read. A review of a
+  // revision holds the paper for such a passage only when it contradicts the
+  // evidence (owner decision 2026-12-04, guide_review.js scopedFinding).
+  const w6 = { rule: "W6", owner: "author", where: "Results", quote: oldText, basis: "error",
+    fix: "Name the estimand for each interval." };
   guideReceipt(2458, -16, captionRequest, {
     verdict: "fail", violations: [w6], prior_checks: [{ id: captionRequest.previous_violations[0].id, status: "fixed" }],
     figures: figures.map(({ id }) => ({ figure_id: id, verdict: "yes" })),

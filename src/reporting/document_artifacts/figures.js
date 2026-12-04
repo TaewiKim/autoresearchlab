@@ -173,6 +173,7 @@ function gatekeeperApprovedForDraft(gate) {
     review.verdict === "approve" &&
     asArray(review.pending_rubrics).length === 0 &&
     asArray(gate?.gatekeeper_pending_rubrics).length === 0 &&
+    asArray(gate?.gatekeeper_rubrics_awaiting_measurement).length === 0 &&
     asArray(gate?.challenge_questions).length === 0
   );
 }

@@ -3,6 +3,7 @@
 const { GATE_REVIEWER_BRIEFS } = require("./constants");
 const { parseJsonFromText } = require("./io");
 const { keepResearchQualityReasons, uniqueStrings } = require("./utils");
+const { statementDigest } = require("./review_submissions");
 
 // Relaxed conjunction (owner decision 2026-07-16). The gate verdict was strictly
 // conjunctive: a single rubric reviewer's "challenge" dropped the aggregate to
@@ -162,6 +163,15 @@ function collectParsedGatekeeperReviews(candidates) {
         candidate?.rolePlan?.planner_metadata?.latest_validation_lane_id || null,
       briefed_analysis_contract_id:
         candidate?.rolePlan?.planner_metadata?.latest_validation_summary?.analysis_contract_validation?.contract_id || null,
+      // The claim as it was worded when the reviewer read it, whether the lane
+      // was a ruling on a director's objection, and which director lane asked
+      // (review_submissions.js).
+      briefed_statement_digest:
+        statementDigest(candidate?.rolePlan?.planner_metadata?.current_lead_under_review?.statement),
+      briefed_review_mode:
+        String(candidate?.rolePlan?.planner_metadata?.review_mode || candidate?.rolePlan?.review_mode || "").trim() || null,
+      briefed_director_lane_id:
+        candidate?.rolePlan?.planner_metadata?.lab_director_response_lane_id || null,
     });
     if (briefedWhileWithdrawn) continue;
     setRubricStatus(focusRubric, {

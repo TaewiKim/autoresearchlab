@@ -186,6 +186,11 @@ test("each review's findings go to one author lane and one illustrator lane, the
   assert.equal(figureRound.target_rubric, "review_round");
   assert.deepEqual(figureRound.blocker_reasons, ["3: the label has no source", "R8 (yaw-cut-rates): unequal axes"]);
   assert.equal(first.review_requested, false, "the next review waits for both writers");
+  // The writers are told which review of the paper they answer, and the number
+  // of reviews the cycle aims to pass within (owner decision 2026-12-04).
+  assert.equal(author.review_round, undefined, "a review that is not numbered says nothing");
+  const numbered = pace(root, { ...reviewed, review_round: { number: 4, target: 20, scope: "revision" } }, review + MIN);
+  assert.deepEqual(numbered.actions.slice(0, 2).map((action) => action.review_round), [{ number: 4, target: 20 }, { number: 4, target: 20 }]);
 
   lane("followup-author-323", { action: "paper_high_impact_followup", at: review + 2 * MIN, state: "open" });
   assert.deepEqual(types(pace(root, reviewed, review + 5 * MIN)), ["figure_submission_discipline_followup", "author_requested_experiment"],

@@ -5,7 +5,8 @@ const path = require("path");
 const { readJsonIfExists: readJsonIfExistsSafe } = require("../../../final_claim_package");
 const { readJsonIfExistsBounded } = require("../io");
 const hypothesisProgress = require("../../../hypothesis_progress");
-const { currentAnalysisContract } = require("../../../../policy/analysis_contract");
+const { currentAnalysisContract, contractMeasurements } = require("../../../../policy/analysis_contract");
+const { CLAIM_RUBRICS, statementDigest } = require("../review_submissions");
 const {
   asArray,
   averageApplicableRubricScore,
@@ -20,6 +21,7 @@ const {
   selectedLeadIdentity,
   pickLeadScopedRunner,
   runnerLeadMatchScore,
+  runnerDatasetKeys,
   datasetKeys,
 } = require("../../../../agents/shared/lead_evidence_match");
 
@@ -77,8 +79,11 @@ function gateProgressSignals(summary, options = {}) {
     latestValidationMtime: validationEvidence?.mtime || null,
     latestValidationSummary: validationEvidence?.validation_summary || null,
     latestValidationLeadMatchScore: validationEvidence
-      ? runnerLeadMatchScore(validationEvidence.result, leadIdentity)
+      ? validationEvidence.same_measurement === true ? 3 : runnerLeadMatchScore(validationEvidence.result, leadIdentity)
       : null,
+    // The run measured the current contract's registered specification under
+    // an earlier id of that contract (sameMeasurementRun).
+    latestValidationSameMeasurement: validationEvidence?.same_measurement === true,
     latestValidationProducedEvidence: validationEvidence
       ? validationEvidence.produced_evidence ?? executionsProducedEvidence(validationEvidence.result)
       : null,
@@ -258,12 +263,66 @@ function readLatestRunnerValidationEvidence({ root, cycleId, leadIdentity = null
       produced_evidence: executionsProducedEvidence(picked.result),
     };
   }
+  const carried = leadIdentity?.contractId && leadIdentity?.datasets?.size
+    ? sameMeasurementRun({ root, cycleId, candidates, leadIdentity })
+    : null;
+  if (carried) {
+    return {
+      lane_id: carried.lane_id,
+      result_path: carried.result_path,
+      mtime: carried.mtime,
+      validation_summary: {
+        ...carried.validation_summary,
+        current_contract_binding:
+          "verified primary measurement of the registered specification the lead's current analysis contract still carries; "
+          + "the contract's id changed after this run without changing what is measured",
+      },
+      result: carried.result,
+      artifact_paths: runnerArtifactPaths(carried.result),
+      produced_evidence: executionsProducedEvidence(carried.result),
+      same_measurement: true,
+    };
+  }
   if (leadIdentity?.datasets?.size) return null;
   const newest = newestValidationEvidence(...candidates);
   if (newest && !newest.artifact_paths) {
     newest.artifact_paths = runnerArtifactPaths(newest.result);
   }
   return newest;
+}
+
+// The newest verified primary run of the measurement the current contract
+// registers, when no run carries the contract's current id.
+//
+// A contract's id is a digest of all of it, so it changes with every edit, and
+// a run is bound to the id it executed. policy/analysis_contract.js already
+// tells the analysts and the runner harness that a contract whose registered
+// measurement specification is unchanged IS measured (contractMeasurements,
+// primaryMeasurementKey). The gate did not ask, and read the lead as
+// unmeasured.
+//
+// MEASURED ON cycle-a-20260919, 2026-11-30: runner 869 verified the
+// yaw-cut contrasts and eight reviewers were briefed on it from 17:50. By 18:45
+// the contract's id had changed (primaryMeasurementKey records the edit: archive
+// audit requirements) and the gate lost runner 869: the reviews made on it were
+// set aside as "briefed on a superseded lead", nine more reviewers were briefed
+// with no validation at all, and the gate passed at 19:22 on those.
+// contractMeasurements lists runner 869 as a measurement of the contract the
+// lead has now.
+function sameMeasurementRun({ root, cycleId, candidates, leadIdentity }) {
+  let lanes;
+  try {
+    const contract = currentAnalysisContract(root, cycleId);
+    if (!contract) return null;
+    lanes = new Set(contractMeasurements(root, cycleId, contract).map((item) => item.lane_id));
+  } catch {
+    return null;
+  }
+  if (lanes.size === 0) return null;
+  const eligible = candidates.filter((candidate) =>
+    lanes.has(candidate.lane_id)
+    && [...runnerDatasetKeys(candidate.result)].some((key) => leadIdentity.datasets.has(key)));
+  return newestValidationEvidence(...eligible);
 }
 
 const STALE_SETUP_REVIEW_PATTERNS = [
@@ -409,6 +468,7 @@ function currentHypothesisIdentity({ root, cycleId, summary }) {
       accessions: [],
       dataset_keys: [],
       primary_text: "",
+      statement_digest: null,
       lead_key: null,
       ignored_stale_dataset_accessions: [],
       text: "",
@@ -481,6 +541,13 @@ function currentHypothesisIdentity({ root, cycleId, summary }) {
       currentHypothesis.dataset_or_accession,
     ])],
     primary_text: primaryText,
+    // The claim's statement as the reviewers are handed it (native:
+    // current_lead_under_review) and as the analysis contract binds it.
+    statement_digest: statementDigest(
+      (currentHypothesis.selected_hypothesis && typeof currentHypothesis.selected_hypothesis === "object"
+        ? currentHypothesis.selected_hypothesis.statement
+        : null) || currentHypothesis.statement,
+    ),
     // The same key the progress ledger uses, so a review can be matched to the
     // lead it was actually briefed on rather than to a vocabulary overlap.
     //
@@ -811,10 +878,32 @@ function gatekeeperReviewTargetsCurrentHypothesis(review, currentIdentity) {
 // very lead (lead key equal; 34 reject, 7 challenge, 1 approve) were set aside
 // as "briefed on a superseded lead", the gate counted 0 reviews for 16 hours,
 // scored every rubric 0, and kept dispatching more reviews -- 72 in a day.
-function isBriefedOnSupersededLead(review, currentIdentity) {
+//
+// The contract's id is a digest of the whole contract and changes with every
+// edit to it. An edit that changes neither the claim's statement nor what was
+// measured leaves the review's subject as it was (review_submissions.js, rule
+// 2): the claim rubric stands while the statement does, and an evidence rubric
+// stands while the run its reviewer read is still the contract's measurement
+// (sameMeasurementRun). MEASURED ON cycle-a-20260919, 2026-11-30: one
+// statement, six contract ids in six hours, and every change set aside every
+// review of the lead.
+function standsAcrossContractEdit(review, currentIdentity, progressSignals) {
+  const briefed = String(review?.briefed_lead_key || "").trim();
+  if (!briefed || briefed !== String(currentIdentity?.lead_key || "").trim()) return false;
+  const digest = String(review?.briefed_statement_digest || "").trim();
+  if (!digest || digest !== currentIdentity?.statement_digest) return false;
+  if (CLAIM_RUBRICS.has(String(review?.focus_rubric || ""))) return true;
+  const lane = String(review?.briefed_validation_lane_id || "").trim();
+  return Boolean(lane)
+    && progressSignals?.latestValidationSameMeasurement === true
+    && lane === progressSignals.latestValidationLaneId;
+}
+
+function isBriefedOnSupersededLead(review, currentIdentity, progressSignals = null) {
   const briefedContract = String(review?.briefed_analysis_contract_id || "").trim();
   if (currentIdentity?.analysis_contract_id && briefedContract
-      && briefedContract !== currentIdentity.analysis_contract_id) return true;
+      && briefedContract !== currentIdentity.analysis_contract_id
+      && !standsAcrossContractEdit(review, currentIdentity, progressSignals)) return true;
   const family = String(review?.briefed_primary_family || "").trim();
   if (family && currentIdentity?.primary_family && family !== currentIdentity.primary_family) return true;
   const briefed = String(review?.briefed_lead_key || "").trim();
@@ -876,7 +965,7 @@ function filterSupersededGatekeeperReviews(parsedReviews, progressSignals, curre
   const activeReviews = [];
   const supersededReviews = [];
   for (const review of parsedReviews || []) {
-    const supersededBriefedLead = isBriefedOnSupersededLead(review, currentIdentity);
+    const supersededBriefedLead = isBriefedOnSupersededLead(review, currentIdentity, progressSignals);
     const supersededPreSelection = isPreSelectionEvidenceReview(review, currentIdentity);
     const supersededSetup = isSupersededSetupGatekeeperReview(review, progressSignals);
     const supersededEightGene = isSupersededPublishedEightGeneGatekeeperReview(review, progressSignals, currentIdentity);
