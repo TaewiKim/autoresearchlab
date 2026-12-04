@@ -26,9 +26,34 @@
 // claim is argued (A1 to A8, the writers'), and whether the result meets the
 // venue's bar (venue_significance, the research side's). The second is read
 // here.
+//
+// OWNER DECISION 2026-12-04, the same day: a result far below the target
+// venue's bar means the venue was set wrong. The programme does not extend the
+// experiments without end to reach it; it lowers the venue. The rule
+// (significanceRoute):
+//
+//   FAR BELOW -- retarget at once, no extension. The referee says the gap is
+//   "far": one round of extensions the programme can run with what it has
+//   (simulation, released benchmarks and datasets, its compute) would not bring
+//   the result to the bar -- it needs several rounds, means the programme does
+//   not have (physical robots, data it cannot obtain), or a different result.
+//   A referee who recommends reject has said the same.
+//
+//   NEAR -- one round of extension for this venue, and one only. The lab
+//   director adopts it or declines it. A decline retargets the paper; so does
+//   a result still below the bar once the adopted extension has run and the
+//   paper rests on it.
+//
+//   RETARGET -- the author moves the paper to a venue whose accepted papers on
+//   the nearest topic report the reach this result has (the referee names one
+//   in fits_venue). A venue given up is recorded and is not chosen again on
+//   the same evidence. Only the significance bar follows the venue: the gate's
+//   threshold is the owner's floor whatever the venue (venue_standard.js).
 
 const { createHash } = require("crypto");
-const { SIGNIFICANCE_SOURCE } = require("../experiment_requests");
+const fs = require("fs");
+const path = require("path");
+const { SIGNIFICANCE_SOURCE, isSignificanceRequest } = require("../experiment_requests");
 
 // The extensions a request carries to the director.
 const MAX_EXTENSIONS = 3;
@@ -71,8 +96,13 @@ function significanceOf(review) {
   if (!said || typeof said !== "object") return null;
   const verdict = String(said.verdict || "").trim().toLowerCase();
   if (verdict !== "meets" && verdict !== "below") return null;
+  const gap = String(said.gap || "").trim().toLowerCase();
+  const fits = said.fits_venue && typeof said.fits_venue === "object" ? said.fits_venue : { name: said.fits_venue };
   return {
     verdict,
+    gap: gap === "near" || gap === "far" ? gap : null,
+    recommendation: clip(review?.recommendation, 40).toLowerCase() || null,
+    fits_venue: clip(fits.name, 120) ? { name: clip(fits.name, 120), why: clip(fits.why, 300) || null } : null,
     basis: clip(said.basis, 500),
     shortfall: clip(said.shortfall, 400),
     comparators: asArray(said.comparators).slice(0, 5)
@@ -123,19 +153,131 @@ function significanceRequest({ significance, venue, claim, evidence = null, lane
 // The line that holds the paper. It is addressed to nobody who writes: the
 // author gate carries it as a dependency (document_reviews/requests.js), and
 // the director's action comes from the ledger.
-function significanceHold({ significance, venue, laneId, request }) {
+function significanceHold({ significance, venue, laneId, request, route = null }) {
   if (significance?.verdict !== "below") return null;
   const name = clip(venue, 80) || "the target venue";
   const decision = request?.decision || null;
-  const standing = !request ? "the request to extend the experiments could not be recorded"
-    : !decision ? "the request to extend the experiments is with the lab director"
-      : decision.adopt === true
-        ? "the lab director adopted the extension, and the paper is read against the bar again when its claim rests on the new evidence"
-        : `the lab director declined the referee's extension (${clip(decision.reason, 200)}); the paper stays held until its`
-          + " claim rests on evidence the referee judges at the bar";
+  const standing = route?.route === "retarget"
+    ? `${route.why}; the paper goes to a venue whose bar the result meets, and the author retargets it`
+    : !request ? "the request to extend the experiments could not be recorded"
+      : !decision ? `the request for the one extension ${name} is given is with the lab director`
+        : "the lab director adopted the extension, and the paper is read against the bar again when it rests on the new runs";
   return `the result is below ${name}'s bar for significance (novelty referee ${laneId || "review"}):`
     + ` ${significance.shortfall || significance.basis || "the referee gave no reason"}`
     + ` Wording does not raise it and no writer is asked to (owner decision 2026-12-04): ${standing}`;
 }
 
-module.exports = { SIGNIFICANCE_SOURCE, evidenceDigest, significanceOf, significanceRequest, significanceHold };
+// Two names for one venue are compared on their letters and digits.
+function venueKey(name) {
+  return clip(name, 80).toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+// Extend the experiments for this venue, or retarget the paper. `requests` is
+// the experiment-request ledger; `evidence` the runs the paper rests on now.
+function significanceRoute({ significance, venue, requests, evidence = null }) {
+  if (significance?.verdict !== "below") return null;
+  const name = clip(venue, 80) || "the target venue";
+  if (significance.gap === "far" || significance.recommendation === "reject") {
+    return {
+      route: "retarget",
+      why: `the novelty referee judged the result far below ${name}'s bar`
+        + (significance.gap === "far" ? ": one round of extensions the programme can run would not reach it" : " and recommended reject"),
+    };
+  }
+  const here = asArray(requests).filter((item) => isSignificanceRequest(item) && venueKey(item.venue) === venueKey(name));
+  const declined = here.find((item) => item.decision && item.decision.adopt !== true);
+  if (declined) {
+    return {
+      route: "retarget",
+      why: `the lab director declined the one extension ${name} is given (${clip(declined.decision.reason, 200)})`,
+    };
+  }
+  const ran = here.find((item) => item.decision?.adopt === true && asArray(item.executed_by).length
+    && (item.evidence_sha256 ? Boolean(evidence) && item.evidence_sha256 !== evidence : true));
+  if (ran) {
+    return {
+      route: "retarget",
+      why: `the extension adopted for ${name} has run and the paper rests on it, and the result is still below the bar`,
+    };
+  }
+  return { route: "extend", why: `one round of extension for ${name}` };
+}
+
+// The venues this cycle's paper has given up, and on what evidence.
+function venueHistoryPath(root, cycleId) {
+  return path.join(root, "state", `${cycleId}-venue-history.json`);
+}
+
+function readVenueHistory({ root, cycleId }) {
+  try {
+    const history = JSON.parse(fs.readFileSync(venueHistoryPath(root, cycleId), "utf8"));
+    return { abandoned: asArray(history?.abandoned) };
+  } catch {
+    return { abandoned: [] };
+  }
+}
+
+// Recorded once per venue and body of evidence.
+function recordAbandonedVenue({ root, cycleId, venue, why, significance, evidence = null, at = new Date().toISOString() }) {
+  const history = readVenueHistory({ root, cycleId });
+  const known = history.abandoned.find((item) => venueKey(item.venue) === venueKey(venue) && (item.evidence_sha256 || null) === (evidence || null));
+  if (known) return known;
+  const entry = {
+    venue: clip(venue, 120),
+    abandoned_at: at,
+    why: clip(why, 400),
+    referee_lane: significance?.lane_id || null,
+    evidence_sha256: evidence || null,
+    fits_venue: significance?.fits_venue || null,
+  };
+  fs.mkdirSync(path.dirname(venueHistoryPath(root, cycleId)), { recursive: true });
+  fs.writeFileSync(venueHistoryPath(root, cycleId), JSON.stringify({ abandoned: history.abandoned.concat([entry]) }, null, 2));
+  return entry;
+}
+
+// A paper sent back to a venue it gave up, on the evidence it gave it up on.
+function returnedToAbandonedVenue({ history, venue, evidence = null }) {
+  return asArray(history?.abandoned).find((item) => venueKey(item.venue) === venueKey(venue)
+    && (item.evidence_sha256 || null) === (evidence || null)) || null;
+}
+
+// The author's action: move the paper to a venue the result meets.
+function retargetAction({ venue, why, significance, history }) {
+  const name = clip(venue, 80) || "the target venue";
+  const given = asArray(history?.abandoned).map((item) => item.venue).filter(Boolean);
+  const fits = significance?.fits_venue;
+  // A round hands its lane the findings' blocker_reasons and one description
+  // for all of them (writing_rounds.js mergedRoundAction), so the instruction
+  // is the finding itself.
+  const instruction =
+    `RETARGET THE PAPER (owner decision 2026-12-04): ${why}, so ${name} is set above what this result is, and no`
+    + " further experiment is run for it. Choose a venue whose accepted papers on the nearest topic report the reach"
+    + " this result has"
+    + (fits ? ` -- the novelty referee named ${fits.name}${fits.why ? ` (${fits.why})` : ""}` : "")
+    + ` -- and not one given up (${given.length ? given.join("; ") : name}). Read its own author guidelines and`
+    + " template as in Stage 0, rewrite the manuscript to its format and review criteria, and record the venue you left"
+    + " in target_venue.previous_venues. Do not choose above the result to keep the paper ambitious, or below what it reaches.";
+  return {
+    type: "venue_retarget_followup",
+    priority: "critical",
+    preferred_role: "author",
+    target_rubric: "venue_significance",
+    required_for_gate: true,
+    description: instruction,
+    blocker_reasons: [instruction],
+  };
+}
+
+module.exports = {
+  SIGNIFICANCE_SOURCE,
+  evidenceDigest,
+  readVenueHistory,
+  recordAbandonedVenue,
+  retargetAction,
+  returnedToAbandonedVenue,
+  significanceHold,
+  significanceOf,
+  significanceRequest,
+  significanceRoute,
+  venueKey,
+};

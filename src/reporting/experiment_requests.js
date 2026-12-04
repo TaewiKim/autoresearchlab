@@ -286,8 +286,10 @@ const EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES = 5;
 // OWNER DECISION 2026-12-04: when the novelty referee judges the result below
 // the venue's bar, the paper is not sent back to its writers; the request to
 // extend the experiments goes to the research side. It is not one of the
-// author's requests: it is not counted against the author's channel, a closed
-// channel does not close it, and declining it does not release the paper.
+// author's requests: it is not counted against the author's channel and a
+// closed channel does not close it. A venue gets one such extension; declining
+// it sends the paper to a venue its result meets (venue_significance.js
+// significanceRoute).
 const SIGNIFICANCE_SOURCE = "paper-gate:venue-significance";
 
 function isSignificanceRequest(item) {
@@ -373,21 +375,38 @@ function significanceDecisionAction(item) {
       `the paper gate's novelty referee judged the result below ${venue}'s bar for significance:`
       + ` ${text(item.why_current_evidence_is_short).slice(0, 300)} The paper is held on it, and wording does not raise it`
       + " (owner decision 2026-12-04). Decide the extension of the experiments the referee proposes:"
-      + ` ${text(item.experiment).slice(0, 400)} -- adopt it, and an analyst designs it; or decline it and say in your reason`
-      + " which extension you are ordering in its place. A decline does not release the paper: it stays held until its"
-      + " claim rests on evidence the referee judges at the bar. Answer in experiment_request_decisions, copying"
+      + ` ${text(item.experiment).slice(0, 400)} -- adopt it, and an analyst designs it; or decline it, and the author`
+      + ` moves the paper to a venue whose bar the result meets. This is the one extension ${venue} is given: if the`
+      + " result is still below the bar once it has run, the paper is retargeted too, so adopt it only when you judge"
+      + " that one round can reach the bar. Answer in experiment_request_decisions, copying"
       + ` claim_it_would_support verbatim ("${text(item.claim_it_would_support).slice(0, 160)}")`,
     blocker_reasons: [text(item.claim_it_would_support)],
     experiment_request: item,
   };
 }
 
-function undecidedExperimentFindings({ root, cycleId }) {
+// The venue a request to reach a venue's bar was raised for, compared on its
+// letters and digits.
+function sameVenue(a, b) {
+  const key = (name) => String(name == null ? "" : name).replace(/\s+/g, " ").trim().slice(0, 80).toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return key(a) === key(b);
+}
+
+// A request to reach a venue the paper no longer targets asks nothing more
+// (document_reviews/venue_significance.js): with no venue given, every one
+// stands.
+function forTargetVenue(item, venue) {
+  return !isSignificanceRequest(item) || venue == null || sameVenue(item.venue, venue);
+}
+
+function undecidedExperimentFindings({ root, cycleId, significanceVenue = null }) {
   const requests = asArray(readExperimentRequests({ root, cycleId }).requests);
   const undecided = requests.filter((item) => !item.decision);
   // The hold for a result below the venue's bar is the referee's verdict
   // (document_reviews.js); the ledger supplies the director's action for it.
-  const significance = undecided.filter(isSignificanceRequest).map(significanceDecisionAction);
+  const significance = undecided.filter(isSignificanceRequest)
+    .filter((item) => forTargetVenue(item, significanceVenue))
+    .map(significanceDecisionAction);
   const open = undecided.filter((item) => !isSignificanceRequest(item));
   if (!open.length) return { blockers: [], actions: significance };
 
@@ -702,7 +721,7 @@ function recordDesignAttempts({ root, cycleId, ledger }) {
   return changed;
 }
 
-function adoptedExperimentFollowupActions({ root, cycleId, currentClaim = null, currentEvidence = null }) {
+function adoptedExperimentFollowupActions({ root, cycleId, currentClaim = null, currentEvidence = null, significanceVenue = null }) {
   const ledger = recordExecutedExperiments({ root, cycleId });
   if (recordDesignAttempts({ root, cycleId, ledger })) {
     ensureDir(path.dirname(requestsPath(root, cycleId)));
@@ -754,6 +773,9 @@ function adoptedExperimentFollowupActions({ root, cycleId, currentClaim = null, 
 
   return requests
     .filter((item) => !asArray(item.executed_by).length)
+    // An extension for a venue the paper has left is not designed: the paper
+    // went to a venue its result meets instead (owner decision 2026-12-04).
+    .filter((item) => forTargetVenue(item, significanceVenue))
     // Designed ADOPTED_DESIGN_ATTEMPTS times and still no run that executed a
     // design: the manuscript stops waiting for it (OWNER DECISION 2026-12-02,
     // experimentChannelExhausted). The director's adoption stands in the ledger.

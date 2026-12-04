@@ -78,8 +78,8 @@ const EXPERIMENT_REQUESTS = defineChannel({
       priority: ignored > 0 ? "critical" : "high",
       description: item.from_paper_gate
         ? "decide the extension of the experiments the paper gate's novelty referee proposed, the result being below the"
-          + ` venue's bar for significance: ${item.subject} -- adopt it, or decline it and name the extension you are`
-          + " ordering in its place; a decline does not release the paper"
+          + ` venue's bar for significance: ${item.subject} -- adopt it if one round can reach the bar, or decline it and`
+          + " the paper is retargeted to a venue its result meets; the venue gets this one extension"
         : `decide the experiment the author requested: ${item.subject}`
           + " -- adopt or decline, with a reason either way",
       blocker_reasons: [item.asks_for],

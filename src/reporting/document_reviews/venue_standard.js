@@ -38,7 +38,10 @@
 // floor. A venue that publishes a 60% acceptance rate does not buy a cheaper
 // gate -- retargeting to an easier venue would otherwise be the fastest way to
 // pass, and this project has already watched a scoreFloor artifact overwrite an
-// honest novelty of 20-42 with 95.
+// honest novelty of 20-42 with 95. (OWNER DECISION 2026-12-04: a paper whose
+// result is far below its venue's bar for significance is retargeted to a
+// venue it meets -- venue_significance.js. That moves the significance bar
+// only; this floor stays where it is.)
 
 const { referenceQuality } = require("../reference_policy");
 

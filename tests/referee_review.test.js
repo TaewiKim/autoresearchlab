@@ -74,7 +74,7 @@ function lab({ guide = true, concept = true } = {}) {
   const seen = new Set();
   // Each render claims something of its own unless a test says it repeats
   // a claim (`title`): the novelty referee reads a claim once.
-  const assess = (hash, { title = `t ${hash}`, numbers_manifest = null, ...extra } = {}) => {
+  const assess = (hash, { title = `t ${hash}`, numbers_manifest = null, venue = null, ...extra } = {}) => {
     if (concept && !seen.has(hash)) {
       seen.add(hash);
       lane(`followup-gatekeeper-${9000 + seen.size}`, {
@@ -84,7 +84,14 @@ function lab({ guide = true, concept = true } = {}) {
       });
     }
     return refereeReviewAssessment({
-      root, cycleId: "cyc", paper: { ...paper, title, ...(numbers_manifest && { numbers_manifest }) }, guideRequest: render(hash), ...extra,
+      root,
+      cycleId: "cyc",
+      paper: {
+        ...paper, title, ...(numbers_manifest && { numbers_manifest }),
+        ...(venue && { target_venue: { ...paper.target_venue, name: venue } }),
+      },
+      guideRequest: render(hash),
+      ...extra,
     });
   };
   // Run the dispatcher's part: open a lane for an action the assessment asked for.
@@ -599,6 +606,12 @@ test("a well-argued result below the venue's bar for significance is no writer's
   const reread = extended.actions.find((action) => action.type === NOVELTY.action);
   assert.ok(reread, "the novelty referee reads the extended paper");
   assert.equal(reread.referee_review_request.evidence_sha256, evidenceDigest({ numbers_manifest: runs }));
+  // And so is a paper retargeted to another venue on the same claim and runs:
+  // the bar is the venue's (owner decision 2026-12-04).
+  const retargeted = assess("h5", { title: "t h1", venue: "IEEE Robotics and Automation Letters" });
+  assert.equal(retargeted.significance, null);
+  const judgedThere = retargeted.actions.find((action) => action.type === NOVELTY.action);
+  assert.equal(judgedThere.referee_review_request.venue.name, "IEEE Robotics and Automation Letters");
 });
 
 test("a novelty review that does not judge the result against the venue's bar is not a review of the render", () => {

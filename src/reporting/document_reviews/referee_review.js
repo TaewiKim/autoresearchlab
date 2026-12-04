@@ -43,7 +43,7 @@ const fs = require("fs");
 const path = require("path");
 const { createHash } = require("crypto");
 const { guideAvailable, observedArchiveMatches } = require("./guide_review");
-const { evidenceDigest, significanceOf } = require("./venue_significance");
+const { evidenceDigest, significanceOf, venueKey } = require("./venue_significance");
 
 const ANGLES = [
   {
@@ -289,7 +289,7 @@ function evidenceOf(lane) {
 // The review of an earlier render that read the same claim and left nothing
 // open: it stands for this render. One that left a MUST open does not, so the
 // writers' fix is checked by a referee who reads the new render.
-function sameClaimReview(lanes, angle, claim, evidence = null) {
+function sameClaimReview(lanes, angle, claim, evidence = null, venue = null) {
   if (angle.reuse !== "claim" || !claim) return null;
   const same = lanes.filter((lane) => lane.action_type === angle.action && claimOf(lane) === claim);
   if (!same.length) return null;
@@ -304,6 +304,9 @@ function sameClaimReview(lanes, angle, claim, evidence = null) {
   if (angle.significance && significanceOf(lane.review)?.verdict === "below" && evidenceOf(lane) !== evidence) {
     return null;
   }
+  // The bar is the venue's: a verdict on one venue says nothing of another,
+  // and a paper retargeted is judged against the venue it now names.
+  if (angle.significance && venueKey(lane.request?.venue?.name) !== venueKey(venue)) return null;
   return outstandingMusts(lane, angle, reviewOf(lanes, META_ACTION, lane.render)).length ? null : lane;
 }
 
@@ -570,7 +573,7 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
     const own = judgedReviewOf(lanes, angle, render);
     // A redraw of the figure set leaves the claim as it was: the review that
     // stands may come from any render of this draft (`history`).
-    const reusedLane = own ? null : sameClaimReview(history, angle, claim, evidence);
+    const reusedLane = own ? null : sameClaimReview(history, angle, claim, evidence, base.venue.name);
     const current = own || reusedLane;
     // A review of this render that left part of its angle unjudged is, for
     // what it did find, the review before the one now asked for.

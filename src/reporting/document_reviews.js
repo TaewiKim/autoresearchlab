@@ -9,7 +9,17 @@ const { figureBuildReasons, unbuiltFigures, mixedStyleReasons } = require("./doc
 const { figureDesignReasons } = require("./document_reviews/figure_design");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
 const { claimDigest, paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
-const { evidenceDigest, significanceHold, significanceRequest } = require("./document_reviews/venue_significance");
+const {
+  evidenceDigest,
+  readVenueHistory,
+  recordAbandonedVenue,
+  retargetAction,
+  returnedToAbandonedVenue,
+  significanceHold,
+  significanceRequest,
+  significanceRoute,
+  venueKey,
+} = require("./document_reviews/venue_significance");
 const { paceWritingActions, writingStages } = require("./document_reviews/writing_rounds");
 const { reviewPace } = require("../policy/review_rounds");
 const path = require("path");
@@ -51,6 +61,7 @@ const {
 const {
   adoptedExperimentFollowupActions,
   experimentChannelExhausted,
+  isSignificanceRequest,
   readExperimentRequests,
   registerSignificanceRequest,
   registerVenueScaleRequest,
@@ -928,8 +939,36 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   // director through the ledger, one request per body of evidence judged
   // (document_reviews/venue_significance.js). Registered before the ledger is
   // read below, so the director's action is in this same review.
+  //
+  // OWNER DECISION 2026-12-04, the same day: one round of extension per venue,
+  // and none for a result far below it; past that the venue was set wrong and
+  // the author retargets the paper (venue_significance.js significanceRoute).
   const significance = refereeReview.significance;
-  const significanceRow = significance?.verdict === "below"
+  const evidenceNow = evidenceDigest(paper);
+  const route = significanceRoute({
+    significance, venue: significance?.venue, requests: readExperimentRequests({ root, cycleId }).requests, evidence: evidenceNow,
+  });
+  if (route?.route === "retarget") {
+    recordAbandonedVenue({ root, cycleId, venue: significance.venue, why: route.why, significance, evidence: evidenceNow });
+  }
+  const venueHistory = readVenueHistory({ root, cycleId });
+  const currentVenue = paper?.target_venue?.name || null;
+  // A paper sent back to a venue it gave up, on the evidence it gave it up on,
+  // is retargeted again before any referee reads it there.
+  const returned = currentVenue && route?.route !== "retarget"
+    ? returnedToAbandonedVenue({ history: venueHistory, venue: currentVenue, evidence: evidenceNow })
+    : null;
+  const retargeting = route?.route === "retarget"
+    ? retargetAction({ venue: significance.venue, why: route.why, significance, history: venueHistory })
+    : returned
+      ? retargetAction({
+        venue: currentVenue,
+        why: `the paper was moved off ${returned.venue} on ${String(returned.abandoned_at).slice(0, 10)} (${returned.why}) and rests on the same runs`,
+        significance: { fits_venue: returned.fits_venue },
+        history: venueHistory,
+      })
+      : null;
+  const significanceRow = route?.route === "extend"
     ? registerSignificanceRequest({
       root, cycleId,
       request: significanceRequest({
@@ -937,11 +976,16 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
         evidence: significance.evidence_sha256, laneId: significance.lane_id,
       }),
     })
-    : null;
+    // Retargeted: the venue's one extension, if it had one, as it ended.
+    : route ? readExperimentRequests({ root, cycleId }).requests
+      .filter((item) => isSignificanceRequest(item) && venueKey(item.venue) === venueKey(significance.venue)).pop() || null
+      : null;
   const significanceBlocker = significanceHold({
-    significance, venue: significance?.venue, laneId: significance?.lane_id, request: significanceRow,
+    significance, venue: significance?.venue, laneId: significance?.lane_id, request: significanceRow, route,
   });
-  const undecided = undecidedExperimentFindings({ root, cycleId });
+  // Only the current venue's extension is asked of the director: a venue given
+  // up asks nothing more.
+  const undecided = undecidedExperimentFindings({ root, cycleId, significanceVenue: currentVenue });
   const standardFindings = venueStandardFindings(paper)
     // Pending: the ledger's undecided-request blocker carries it to the
     // director, so the author is not also asked to answer it. Adopted: the run
@@ -982,7 +1026,9 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     figureRequests,
     threshold: standard.gate_threshold,
     standardFindings,
-    dependencyBlockers: undecided.blockers.concat(significanceBlocker ? [significanceBlocker] : []),
+    dependencyBlockers: undecided.blockers
+      .concat(significanceBlocker ? [significanceBlocker] : [])
+      .concat(returned ? retargeting.blocker_reasons : []),
   });
   // A paper that passes its review as it stands is not sent back to be written
   // again; the stages are for a paper the gate is holding.
@@ -1007,9 +1053,10 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     .concat(guideReview.actions)
     .concat(refereeReview.actions)
     .concat(adoptedExperimentFollowupActions({
-      root, cycleId, currentClaim: paper ? claimDigest(paper) : null, currentEvidence: evidenceDigest(paper),
+      root, cycleId, currentClaim: paper ? claimDigest(paper) : null, currentEvidence: evidenceNow, significanceVenue: currentVenue,
     }))
-    .concat(undecided.actions);
+    .concat(undecided.actions)
+    .concat(retargeting ? [retargeting] : []);
   // What the reviews of this render suggested to each writer without requiring
   // it: the presentation reviewer's minor findings and the referees' SHOULD and
   // COULD. They ride with a round that opens for a finding and open none.
@@ -1057,10 +1104,13 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     venue_significance: significance ? {
       ...significance,
       holds_paper: significance.verdict === "below",
+      route: route?.route || null,
+      route_why: route?.why || null,
       extension_request: significanceRow
         ? { status: significanceRow.status || "pending", decision: significanceRow.decision || null }
         : null,
     } : null,
+    venues_given_up: venueHistory.abandoned,
     writing_rounds: paced.summary,
     // How many reviews this paper has had against the number the cycle aims to
     // pass within (policy/review_rounds.js). A target, not a limit: a paper

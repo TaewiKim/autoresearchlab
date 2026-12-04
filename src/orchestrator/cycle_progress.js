@@ -32,6 +32,7 @@ const path = require("path");
 const { createHash } = require("node:crypto");
 
 const { writeJson } = require("../shared/json");
+const { currentAnalysisContract, contractMeasurements } = require("../policy/analysis_contract");
 
 // A lane runs for 2-15 minutes, so 90 minutes of no progress is a dozen lanes
 // spent going nowhere. The guard against a false alarm is not a long clock but
@@ -576,6 +577,34 @@ function analysisEvidence(ctx) {
   return ctx.analysisEvidence;
 }
 
+function gateEvidenceEpoch(ctx) {
+  if (ctx.gateEvidenceEpoch) return ctx.gateEvidenceEpoch;
+  const analysis = analysisEvidence(ctx);
+  const root = researchRoot(ctx.cwd);
+  const contract = currentAnalysisContract(root, ctx.cycleId);
+  if (!contract?.operational_spec) return (ctx.gateEvidenceEpoch = { ms: analysis.ms });
+  // MEASURED ON cycle-a-20260919, 2026-12-04: supporting Runners
+  // 881/882 moved the time of the aggregate analysis projections past the
+  // gate's last history row. The gate still reviewed primary Runner 872 and
+  // had no changed review to append. Read the primary basis published by
+  // the gate itself and look for the history entry bound to that measurement.
+  const gate = ctx.read("gate-review").value;
+  const basis = gate?.review_measurement;
+  const runMs = sourceLaneFinishedMs(ctx, basis?.validation_lane_id);
+  if (basis?.under_contract !== true || basis.measured !== true
+      || basis.analysis_contract_id !== contract.contract_id || !runMs || runMs < experimentData(ctx).ms) {
+    return (ctx.gateEvidenceEpoch = { ms: 0 });
+  }
+  const gateMs = parseMs(gate.ts);
+  // A newly published primary measurement still makes an older projection
+  // stale until the gate resolves its basis on the next refresh.
+  if (analysis.ms > gateMs && contractMeasurements(root, ctx.cycleId, contract)
+    .some((run) => sourceLaneFinishedMs(ctx, run.lane_id) > gateMs)) {
+    return (ctx.gateEvidenceEpoch = { ms: 0 });
+  }
+  return (ctx.gateEvidenceEpoch = { ms: runMs, basis });
+}
+
 /**
  * One read of the cycle's state, shared by every milestone predicate.
  *
@@ -1067,14 +1096,17 @@ function gateRoundForCurrentEvidence(ctx) {
   const analysis = analysisEvidence(ctx);
   if (!analysis.strict_epoch) return gateRoundAfterLead(ctx);
   if (analysis.order_audit_only) return { ms: 0, rounds: 0 };
-  const afterMs = analysis.ms;
-  if (!afterMs) return { ms: 0, rounds: 0 };
+  const epoch = gateEvidenceEpoch(ctx);
+  if (!epoch.ms) return { ms: 0, rounds: 0 };
+  const afterMs = epoch.basis ? Math.max(epoch.ms, selectedLeadMs(ctx)) : epoch.ms;
   const rows = ctx.readJsonl("gate-review-history").rows;
   let newest = 0;
   let rounds = 0;
   for (const row of rows) {
     const ms = parseMs(row?.ts);
-    if (ms > afterMs) {
+    const revision = row?.evidence_revision;
+    if (ms > afterMs && (!epoch.basis || (revision?.analysis_contract_id === epoch.basis.analysis_contract_id
+        && revision?.validation_lane_id === epoch.basis.validation_lane_id))) {
       rounds += 1;
       if (ms > newest) newest = ms;
     }
@@ -1097,14 +1129,15 @@ function conclusionForCurrentEvidence(ctx) {
   const analysis = analysisEvidence(ctx);
   if (!analysis.strict_epoch) return published || ctx.read("gate-review").value?.gate_passed === true;
   const gateMs = gateRoundForCurrentEvidence(ctx).ms;
+  if (!gateMs || !published) return false;
   // MEASURED ON cycle-a-20260919, 2026-10-04: conclusion-review was
   // built from gatekeeper-187 at 17:06:25, then the same refresh appended its
   // derived gate history at 17:06:28. Comparing sibling write times made that
   // current conclusion permanently stale. Freshness belongs to the gatekeeper
   // source evidence; history time remains the fallback for legacy snapshots.
   const sourceMs = gateSourceEvidenceMs(ctx);
-  const freshnessMs = Math.max(analysis.ms, sourceMs || gateMs);
-  return gateMs > 0 && published && parseMs(review?.ts) > freshnessMs;
+  const freshnessMs = Math.max(gateEvidenceEpoch(ctx).ms, sourceMs || gateMs);
+  return parseMs(review?.ts) > freshnessMs;
 }
 
 // ---------------------------------------------------------------------------

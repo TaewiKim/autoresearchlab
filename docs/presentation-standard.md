@@ -113,11 +113,31 @@ A8 score how the paper argues for the result it has. Whether that result is
 large enough for the venue is a second judgement by the same referee: by what
 the venue asks its reviewers to score for significance, and by the reach of the
 evaluations in papers the venue accepted on the nearest topics. A result judged
-below that bar holds the paper, and no wording raises it. The referee's
-proposed extensions go to the lab director as a request to extend the
-experiments, one request for each set of runs the paper rests on, and the
-paper is read against the bar again when it rests on new runs or its claim
-changes.
+below that bar holds the paper, and no wording raises it.
+
+How far below decides what happens next (owner decision 2026-12-04: a result
+far below the target venue means the venue was set wrong, and experiments are
+not extended without end to reach it):
+
+- **Far below**: one round of extensions the programme can run with what it
+  has (simulation, released benchmarks and datasets, its compute) would not
+  reach the bar, because reaching it takes several rounds, means the programme
+  lacks (physical robots, data it cannot obtain), or a different result. A
+  referee who recommends reject has said the same. The paper is retargeted at
+  once, with no extension.
+- **Near**: one round would reach it. The venue gets that one round: the
+  referee's proposed extensions go to the lab director as a request to extend
+  the experiments. If the director declines it, or the result is still below
+  the bar once the extension has run and the paper rests on it, the paper is
+  retargeted.
+- **Retargeted**: the author moves the paper to a venue whose accepted papers
+  on the nearest topic report the reach this result has (the referee names one)
+  and rewrites it to that venue. A venue given up is recorded and is not chosen
+  again on the same runs. Only the significance bar follows the venue: the
+  gate's threshold does not.
+
+The paper is read against the bar again when it rests on new runs, its claim
+changes, or it names another venue.
 
 | | Dimension | At the bar | Signs it is under the bar |
 |---|---|---|---|
@@ -301,9 +321,10 @@ raise with the first two is a required change for the author; one that only new
 data would raise is recorded as a gap and no writer is asked for it. The same
 referee says whether the result, however well argued, meets the venue's bar for
 significance (section 3.1); a result below it holds the paper and returns to
-the lab director as a request to extend the experiments. The referee is asked
-again only when the claim changes or, for a result below the bar, when the
-paper rests on new runs.
+the lab director as a request to extend the experiments, or, far below it,
+sends the paper to another venue. The referee is asked again only when the
+claim or the venue changes or, for a result below the bar, when the paper
+rests on new runs.
 
 A reviewer who gives every figure the bar without naming what was looked at has
 not reviewed. Two reviewers of one render should name the same required changes;

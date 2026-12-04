@@ -7,6 +7,7 @@ const path = require("path");
 
 const {
   SIGNIFICANCE_SOURCE, evidenceDigest, significanceHold, significanceOf, significanceRequest,
+  significanceRoute, readVenueHistory, recordAbandonedVenue, retargetAction, returnedToAbandonedVenue,
 } = require("../src/reporting/document_reviews/venue_significance");
 const {
   EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES, adoptedExperimentFollowupActions, decideExperimentRequest, experimentChannelExhausted,
@@ -86,17 +87,18 @@ test("a result below the bar becomes one request to the lab director per claim j
   assert.deepEqual(pending.actions.map((action) => [action.type, action.preferred_role, action.priority, action.required_for_gate]),
     [["experiment_request_decision_followup", "lab-director", "critical", true]]);
   assert.match(pending.actions[0].description, /novelty referee judged the result below RSS 2027's bar for significance: One simulated task/);
-  assert.match(pending.actions[0].description, /A decline does not release the paper/);
+  assert.match(pending.actions[0].description, /This is the one extension RSS 2027 is given/);
+  assert.match(pending.actions[0].description, /or decline it, and the author moves the paper to a venue whose bar the result meets/);
   assert.match(pending.actions[0].description, /copying claim_it_would_support verbatim \("The result meets RSS 2027's bar for significance \(claim c0ffee012345\)\."\)/);
   assert.match(significanceHold({ significance: BELOW, venue: "RSS 2027", laneId: "followup-gatekeeper-2477", request: row }),
-    /^the result is below RSS 2027's bar for significance \(novelty referee followup-gatekeeper-2477\): One simulated task and two compact recipes\. Wording does not raise it and no writer is asked to \(owner decision 2026-12-04\): the request to extend the experiments is with the lab director$/);
+    /^the result is below RSS 2027's bar for significance \(novelty referee followup-gatekeeper-2477\): One simulated task and two compact recipes\. Wording does not raise it and no writer is asked to \(owner decision 2026-12-04\): the request for the one extension RSS 2027 is given is with the lab director$/);
 
   // A claim that changed and is still below the bar is a new question.
   registerSignificanceRequest({ root, cycleId: "cyc", request: request("beef000000000000") });
   assert.equal(undecidedExperimentFindings({ root, cycleId: "cyc" }).actions.length, 2);
 });
 
-test("a closed author channel does not close the request, and declining it does not release the paper", () => {
+test("a closed author channel does not close the request, and declining it retargets the paper", () => {
   const root = lab();
   const authored = Array.from({ length: EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES }, (_, index) => ({
     claim_it_would_support: `claim ${index}`, experiment: `refit ${index}`,
@@ -119,8 +121,66 @@ test("a closed author channel does not close the request, and declining it does 
   }).request;
   assert.equal(closed().declined, EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES, "not counted among the author's refusals");
   assert.deepEqual(undecidedExperimentFindings({ root, cycleId: "cyc" }), { blockers: [], actions: [] });
-  assert.match(significanceHold({ significance: BELOW, venue: "RSS 2027", laneId: "followup-gatekeeper-2477", request: declined }),
-    /the lab director declined the referee's extension \(a released-benchmark audit is ordered instead\); the paper stays held until its claim rests on evidence the referee judges at the bar$/);
+  const route = significanceRoute({ significance: BELOW, venue: "RSS 2027", requests: readExperimentRequests({ root, cycleId: "cyc" }).requests });
+  assert.equal(route.route, "retarget");
+  assert.match(significanceHold({ significance: BELOW, venue: "RSS 2027", laneId: "followup-gatekeeper-2477", request: declined, route }),
+    /the lab director declined the one extension RSS 2027 is given \(a released-benchmark audit is ordered instead\); the paper goes to a venue whose bar the result meets, and the author retargets it$/);
+});
+
+test("far below the venue retargets at once; near gets one round of extension for the venue", () => {
+  const far = significanceOf({ recommendation: "weak_reject", venue_significance: {
+    verdict: "below", gap: "far", shortfall: "one task", fits_venue: { name: "IEEE RA-L", why: "accepts single-task evaluation audits" },
+  } });
+  assert.deepEqual([far.gap, far.fits_venue.name], ["far", "IEEE RA-L"]);
+  assert.deepEqual(significanceRoute({ significance: far, venue: "RSS 2027", requests: [] }).route, "retarget");
+  const rejected = significanceOf({ recommendation: "Reject", venue_significance: { verdict: "below" } });
+  assert.equal(significanceRoute({ significance: rejected, venue: "RSS 2027", requests: [] }).route, "retarget");
+  const near = significanceOf({ recommendation: "weak_reject", venue_significance: { verdict: "below", gap: "near" } });
+  assert.equal(significanceRoute({ significance: near, venue: "RSS 2027", requests: [] }).route, "extend");
+  // No gap given: one round, as for near.
+  assert.equal(significanceRoute({ significance: BELOW, venue: "RSS 2027", requests: [] }).route, "extend");
+  assert.equal(significanceRoute({ significance: significanceOf({ venue_significance: { verdict: "meets" } }), venue: "RSS 2027", requests: [] }), null);
+
+  // Adopted: the venue waits for its one round, then judges it.
+  const asked = { raised_by: SIGNIFICANCE_SOURCE, venue: "RSS 2027", evidence_sha256: "e1", decision: { adopt: true } };
+  assert.equal(significanceRoute({ significance: near, venue: "RSS 2027", requests: [asked], evidence: "e1" }).route, "extend");
+  const ran = { ...asked, executed_by: [{ lane_id: "followup-runner-900" }] };
+  assert.equal(significanceRoute({ significance: near, venue: "RSS 2027", requests: [ran], evidence: "e1" }).route, "extend",
+    "run, but not yet in the paper: the referee has not read it");
+  assert.match(significanceRoute({ significance: near, venue: "RSS 2027", requests: [ran], evidence: "e2" }).why,
+    /the extension adopted for RSS 2027 has run and the paper rests on it, and the result is still below the bar/);
+  // Another venue's round is not this venue's.
+  assert.equal(significanceRoute({ significance: near, venue: "IEEE RA-L", requests: [ran], evidence: "e2" }).route, "extend");
+});
+
+test("a venue given up is recorded once and is not chosen again on the same runs", () => {
+  const root = lab();
+  const far = significanceOf({ recommendation: "reject", venue_significance: {
+    verdict: "below", gap: "far", fits_venue: { name: "IEEE RA-L", why: "single-task evaluation audits" },
+  } });
+  recordAbandonedVenue({ root, cycleId: "cyc", venue: "RSS 2027", why: "far below", significance: far, evidence: "e1", at: "2026-12-04T07:00:00Z" });
+  recordAbandonedVenue({ root, cycleId: "cyc", venue: "rss  2027", why: "far below", significance: far, evidence: "e1" });
+  const history = readVenueHistory({ root, cycleId: "cyc" });
+  assert.deepEqual(history.abandoned.map((item) => [item.venue, item.evidence_sha256, item.fits_venue.name]), [["RSS 2027", "e1", "IEEE RA-L"]]);
+  assert.ok(returnedToAbandonedVenue({ history, venue: "RSS-2027", evidence: "e1" }));
+  assert.equal(returnedToAbandonedVenue({ history, venue: "RSS 2027", evidence: "e2" }), null, "new runs may go back");
+  assert.equal(returnedToAbandonedVenue({ history, venue: "IEEE RA-L", evidence: "e1" }), null);
+  const action = retargetAction({ venue: "RSS 2027", why: "the novelty referee judged the result far below RSS 2027's bar", significance: far, history });
+  assert.deepEqual([action.type, action.preferred_role, action.priority, action.required_for_gate],
+    ["venue_retarget_followup", "author", "critical", true]);
+  assert.equal(action.blocker_reasons[0], action.description, "a round hands its lane the finding itself");
+  assert.match(action.description, /^RETARGET THE PAPER \(owner decision 2026-12-04\): the novelty referee judged the result far below RSS 2027's bar, so RSS 2027 is set above what this result is/);
+  assert.match(action.description, /the novelty referee named IEEE RA-L \(single-task evaluation audits\) -- and not one given up \(RSS 2027\)/);
+});
+
+test("a venue given up asks the director nothing more and designs nothing more", () => {
+  const root = lab();
+  const row = registerSignificanceRequest({ root, cycleId: "cyc", request: request() });
+  assert.equal(undecidedExperimentFindings({ root, cycleId: "cyc", significanceVenue: "IEEE RA-L" }).actions.length, 0);
+  assert.equal(undecidedExperimentFindings({ root, cycleId: "cyc", significanceVenue: "RSS 2027" }).actions.length, 1);
+  decideExperimentRequest({ root, cycleId: "cyc", claim: row.claim_it_would_support, adopt: true, reason: "one round" });
+  assert.equal(adoptedExperimentFollowupActions({ root, cycleId: "cyc", significanceVenue: "IEEE RA-L" }).length, 0);
+  assert.equal(adoptedExperimentFollowupActions({ root, cycleId: "cyc", significanceVenue: "RSS 2027" }).length, 1);
 });
 
 test("an adopted extension is designed by an analyst, and reported by the author until the claim has changed", () => {
@@ -130,7 +190,7 @@ test("an adopted extension is designed by an analyst, and reported by the author
     root, cycleId: "cyc", claim: row.claim_it_would_support, adopt: true, reason: "the audit is the cheapest route to reach",
   }).request;
   assert.match(significanceHold({ significance: BELOW, venue: "RSS 2027", laneId: "followup-gatekeeper-2477", request: adopted }),
-    /the lab director adopted the extension, and the paper is read against the bar again when its claim rests on the new evidence$/);
+    /the lab director adopted the extension, and the paper is read against the bar again when it rests on the new runs$/);
   const design = adoptedExperimentFollowupActions({ root, cycleId: "cyc" });
   assert.deepEqual(design.map((action) => [action.type, action.preferred_role, action.required_for_gate]),
     [["author_requested_experiment", "analyst", true]]);

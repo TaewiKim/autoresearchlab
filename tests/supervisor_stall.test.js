@@ -55,6 +55,7 @@ const { applyDirectorExperimentDecisions, decideExperimentRequest, recordExperim
 const hypothesisProgress = require("../src/reporting/hypothesis_progress");
 const { validationOfCurrentLead } = require("../src/reporting/reviews/gate/build/progress");
 const { runnerLeadMatchScore } = require("../src/agents/shared/lead_evidence_match");
+const { currentAnalysisContract } = require("../src/policy/analysis_contract");
 
 const CYCLE = "stall-cycle";
 const LEAD_MS = Date.parse("2026-09-20T06:02:55.267Z");
@@ -2195,7 +2196,7 @@ test("concept-review churn ends when the author's caption finding leaves artwork
   assert.equal(held.paper_gate_passed, false);
   assert.deepEqual(held.paper_blockers.map((blocker) => blocker.replace(/ \(novelty referee [^)]+\)/, "")), [
     "the result is below Image-based proceedings's bar for significance: One simulated task and two compact recipes."
-    + " Wording does not raise it and no writer is asked to (owner decision 2026-12-04): the request to extend the experiments is with the lab director",
+    + " Wording does not raise it and no writer is asked to (owner decision 2026-12-04): the request for the one extension Image-based proceedings is given is with the lab director",
   ]);
   assert.deepEqual(held.recommended_followup_actions.map(({ type, preferred_role, required_for_gate }) => [type, preferred_role, required_for_gate]),
     [["experiment_request_decision_followup", "lab-director", true]], "the director is asked, and no writer");
@@ -2203,15 +2204,23 @@ test("concept-review churn ends when the author's caption finding leaves artwork
     ["below", true, "pending"]);
   const asked = held.recommended_followup_actions[0].experiment_request;
   assert.equal(asked.raised_by, "paper-gate:venue-significance");
-  // The director orders something else: the request is answered, nobody is
-  // asked again, and the paper is still held.
+  // OWNER DECISION 2026-12-04, the same day: the venue gets that one
+  // extension. The director declines it, so the venue was set above the
+  // result: the author retargets the paper, and nobody runs more experiments
+  // to reach this venue.
   assert.equal(decideExperimentRequest({ root, cycleId: CYCLE, claim: asked.claim_it_would_support, adopt: false,
-    reason: "a second benchmark is ordered instead" }).ok, true);
+    reason: "the venue asks for more than one round can show" }).ok, true);
   const declined = review();
   assert.equal(declined.paper_gate_passed, false);
-  assert.deepEqual(declined.recommended_followup_actions, []);
-  assert.match(declined.paper_blockers[0], /the lab director declined the referee's extension \(a second benchmark is ordered instead\); the paper stays held/);
-  assert.equal(declined.venue_significance.extension_request.status, "declined");
+  assert.match(declined.paper_blockers[0],
+    /the lab director declined the one extension Image-based proceedings is given \(the venue asks for more than one round can show\); the paper goes to a venue whose bar the result meets, and the author retargets it$/);
+  assert.deepEqual(declined.recommended_followup_actions.map(({ preferred_role, required_for_gate }) => [preferred_role, required_for_gate]),
+    [["author", true]], "the author is asked, and the director is not asked again");
+  assert.match(declined.recommended_followup_actions[0].blocker_reasons.join(" "), /^RETARGET THE PAPER \(owner decision 2026-12-04\)/);
+  assert.deepEqual([declined.venue_significance.route, declined.venue_significance.extension_request.status], ["retarget", "declined"]);
+  assert.deepEqual(declined.venues_given_up.map((item) => item.venue), ["Image-based proceedings"]);
+  // Read again, the venue is given up once.
+  assert.equal(review().venues_given_up.length, 1);
 });
 
 test("paper review consumes the Director's decision through its existing handoff", (t) => {
@@ -3549,6 +3558,119 @@ test("fresh evidence for a selected materialized bundle reopens a stale conclusi
   assert.deepEqual(progress.waiting_on, [
     "gate_review_not_published: gate-review-history has not been written",
   ]);
+});
+
+test("supporting analyses leave a selected lead's published gate and document reviews current", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-04: Runners 881/882
+  // published supporting results after the gate reviewed primary Runner 872.
+  // The progress file returned to analysis while four interpretations finished
+  // and report and paper reviews were already being published.
+  const cwd = buildCycle("analysis");
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const root = path.join(cwd, ".research-lab");
+  const relativeCsv = `.research-lab/datasets/${CYCLE}/simulations/selected/episodes.csv`;
+  const csv = path.join(cwd, relativeCsv);
+  fs.mkdirSync(path.dirname(csv), { recursive: true });
+  fs.writeFileSync(csv, "episode_id,success\n1,1\n");
+  const manifest = path.join(path.dirname(csv), "manifest.json");
+  writeJson(manifest, {
+    request_id: "selected", rows: 1,
+    in_support_validation: { passed: true, arms: [{ in_support_success_rate: 1 }] },
+  });
+  const bundleTime = new Date("2026-11-30T17:00:00Z");
+  fs.utimesSync(csv, bundleTime, bundleTime);
+  fs.utimesSync(manifest, bundleTime, bundleTime);
+  writeState(cwd, "lab-director-hypothesis", {
+    status: "selected",
+    selected_at_epoch_ms: Date.parse("2026-11-30T16:00:44Z"),
+    validation_data_status: "materialized",
+    selected_hypothesis: {
+      primary_family: "paired_cut", statement: "The paired gap changes with the observation cut.",
+      identification_strategy: { materialized_dataset: { path: relativeCsv, rows: 1 } },
+    },
+  });
+  writeState(cwd, "analysis-contract-policy", {
+    enabled: true, specs: { paired_cut: { comparator: "baseline", required_contrast_ids: ["gap"] } },
+  });
+  const contractId = currentAnalysisContract(root, CYCLE).contract_id;
+  const runners = [];
+  function finishRunner(number, finishedAt, evidenceRole) {
+    const lane_id = `followup-runner-${number}`;
+    const dir = addFinishedLane(cwd, { laneId: lane_id, actionType: "methods_followup", finishedMs: Date.parse(finishedAt) });
+    if (evidenceRole === "primary") writeJson(path.join(dir, "analysis-contract-preflight.json"), { contract_id: contractId });
+    writeJson(path.join(dir, "result.json"), {
+      status: "completed", analysis_contract_validation: {
+        contract_id: contractId, evidence_role: evidenceRole,
+        status: evidenceRole === "primary" ? "verified" : "supporting",
+      },
+    });
+    runners.push(lane_id);
+    writeState(cwd, "cycle-run-state", { lane_statuses: runners.map((id) => ({ lane_id: id, status: "completed" })) });
+    writeState(cwd, "validation-results", { validation_results: runners.map((id) => ({ provenance: { lane_id: id } })) });
+    writeState(cwd, "evidence-packets", { evidence_packets: [{ provenance: [...runners] }] });
+    return lane_id;
+  }
+  const primary = finishRunner(872, "2026-11-30T21:27:03Z", "primary");
+  const reachedAt = "2026-12-04T03:59:34.000Z";
+  finishRunner(881, reachedAt, "supporting");
+  const interpretations = [[2383, "04:35:53"], [2384, "04:37:42"],
+    [2386, "05:38:29"], [2387, "05:40:18"]].map(([id, time]) => {
+    const laneId = `followup-analyst-${id}`;
+    addFinishedLane(cwd, {
+      laneId, actionType: "runner_result_interpretation_followup",
+      finishedMs: Date.parse(`2026-12-04T${time}Z`),
+    });
+    return laneId;
+  });
+  finishRunner(882, "2026-12-04T05:36:53Z", "supporting");
+  const now = Date.parse("2026-12-04T06:11:25Z");
+  const reviewRound = (ts, validation_lane_id) => appendJsonl(cwd, "gate-review-history", [{
+    ts, score: 77, pass: true, evidence_revision: { analysis_contract_id: contractId, validation_lane_id },
+  }]);
+  const publishGate = (ts, validation_lane_id) => writeState(cwd, "gate-review", {
+    ts, gate_passed: true, independent_gate_passed: false,
+    gate_scientific_blockers: ["Coverage limitation remains."],
+    review_measurement: {
+      under_contract: true, measured: true, analysis_contract_id: contractId, validation_lane_id,
+    },
+  });
+  publishGate("2026-12-04T06:08:55Z", primary);
+  writeState(cwd, "conclusion-review", { ts: "2026-12-04T06:08:26Z", conclusion_gate_passed: true });
+  for (const [kind, counter] of [["paper", "paper"], ["report", "research-report"]]) {
+    const document = path.join(root, `${kind}s`, `${CYCLE}-${counter}-v0218.json`);
+    writeJson(document, { content_hash: "paired-cut", generated_at: "2026-12-04T05:55:00Z" });
+    writeState(cwd, `${kind}-review`, {
+      ts: "2026-12-04T06:08:21Z", [`${kind}_path`]: document, [`${kind}_gate_passed`]: false,
+      [`${kind}_blockers`]: ["Independent document review requires a disclosure repair."],
+    });
+  }
+
+  const config = supervisorConfig({});
+  const signature = "lane_churn:analysis:runner_result_interpretation_followup";
+  const unreconciled = deriveProgress({ cwd, cycleId: CYCLE, now, pinnedReachedAtMs: Date.parse(reachedAt) });
+  assert.equal(unreconciled.current_milestone, "analysis");
+  assert.deepEqual(stallFindings({ progress: unreconciled, config, now }).find((r) => r.signature === signature)?.lane_ids, interpretations);
+  writeJson(progressPath({ cwd, cycleId: CYCLE }), unreconciled);
+
+  // The gate's last changed history row predates both supporting runs.
+  reviewRound("2026-12-02T22:19:43Z", primary);
+  const progress = recordProgress({ cwd, cycleId: CYCLE, now }).progress;
+  assert.equal(progress.previous_milestone, "analysis");
+  assert.equal(progress.current_milestone, "document_review");
+  assert.equal(progress.next_milestone, "document_complete");
+  assert.ok(progress.waiting_on.includes("paper_blocker: Independent document review requires a disclosure repair."));
+  publishGate("2026-12-02T22:19:43Z", primary);
+  assert.equal(deriveProgress({ cwd, cycleId: CYCLE, now }).current_milestone, "document_review",
+    "a supporting run also leaves the gate current before its projection refreshes");
+
+  // New verified primary evidence still requires a round for that specific run.
+  const fresh = finishRunner(883, "2026-12-04T06:10:00Z", "primary");
+  assert.equal(deriveProgress({ cwd, cycleId: CYCLE, now }).current_milestone, "analysis");
+  publishGate("2026-12-04T06:10:15Z", fresh);
+  reviewRound("2026-12-04T06:10:30Z", primary);
+  assert.equal(deriveProgress({ cwd, cycleId: CYCLE, now }).current_milestone, "analysis");
+  reviewRound("2026-12-04T06:10:45Z", fresh);
+  assert.equal(deriveProgress({ cwd, cycleId: CYCLE, now }).current_milestone, "gate_review");
 });
 
 test("replacement bundle starts a new experiment-data churn epoch", () => {

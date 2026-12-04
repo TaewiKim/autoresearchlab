@@ -84,6 +84,7 @@ const STATE_PROVENANCE = {
   "evidence-catalog": { class: "derived", why: "rebuilt from the runner lanes' result files on each document build (src/reporting/evidence_catalog.js)" },
   "evidence-packets": { class: "derived", why: "rebuilt from the lane tree and the event log" },
   "experiment-requests": { class: "authoritative", why: "requests between roles; delivery is not re-derivable" },
+  "venue-history": { class: "authoritative", why: "venues the paper gave up and the runs it gave them up on; a decision, not re-derivable" },
   "external-validation-failed-attempt": { class: "authoritative", why: "a failed attempt that no successful rerun reproduces" },
   "external-validation-results": { class: "derived", why: "rebuilt from the lane tree and the event log" },
   "family-nomination": { class: "derived", why: "rebuilt from the lane tree and the event log" },
