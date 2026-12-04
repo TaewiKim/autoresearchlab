@@ -66,6 +66,7 @@ const EXPERIMENT_REQUESTS = defineChannel({
       // The paper gate's request to extend the experiments to the venue's bar
       // for significance travels in the same ledger and is not the author's.
       from_paper_gate: isSignificanceRequest(item),
+      at_floor: Boolean(item.at_floor),
       source_ref: statePath(root, cycleId, "experiment-requests"),
     }));
   },
@@ -76,7 +77,11 @@ const EXPERIMENT_REQUESTS = defineChannel({
       type: "experiment_request_decision_followup",
       preferred_role: "lab-director",
       priority: ignored > 0 ? "critical" : "high",
-      description: item.from_paper_gate
+      description: item.from_paper_gate && item.at_floor
+        ? "decide the extension of the experiments the paper gate's novelty referee proposed: the result is below the"
+          + ` bar of a venue at the owner's floor, so the paper is paused until the research extends it: ${item.subject}`
+          + " -- adopt it, or decline it and order the extension you will run instead; a decline does not release the paper"
+        : item.from_paper_gate
         ? "decide the extension of the experiments the paper gate's novelty referee proposed, the result being below the"
           + ` venue's bar for significance: ${item.subject} -- adopt it if one round can reach the bar, or decline it and`
           + " the paper is retargeted to a venue its result meets; the venue gets this one extension"

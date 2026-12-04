@@ -37,6 +37,15 @@ test("a recorded venue template renders the author's manuscript on the venue's c
   assert.ok(!/Figure Regeneration|generator:|make_fig\.py/.test(tex), "no research process in the paper (R10)");
 });
 
+test("a venue that reviews with names prints the owner's placeholder, never names", () => {
+  // OWNER DECISION 2026-12-04: the owner enters the byline at submission.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "venue-tex-"));
+  const paper = paperWithTemplate(dir);
+  paper.target_venue.format.anonymity = "single-blind";
+  const tex = renderPaperTex(paper);
+  assert.ok(tex.includes("\\author{Author names and affiliations are entered at submission}"));
+});
+
 test("without a template on disk the existing renderer is used", () => {
   const paper = {
     ...paperWithTemplate("/no/such/dir"),

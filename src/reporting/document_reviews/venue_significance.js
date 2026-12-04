@@ -50,6 +50,12 @@
 //   the same evidence. Only the significance bar follows the venue: the gate's
 //   threshold is the owner's floor whatever the venue (venue_standard.js).
 //
+// THE FLOOR (owner decision 2026-12-04, the same day; policy/venue_floor.js):
+// a paper is not moved below the main robotics conferences and journals. A
+// paper moved down goes to one of them, and a result below the bar of one of
+// them stops the paper: no writer works on it, and the request to extend the
+// experiments goes to research, where a decline does not release it.
+//
 // And the other way (owner decision 2026-12-04, the same day): the venue is
 // not set below the result either. MEASURED ON cycle-a-20260919,
 // 2026-12-04: author 353, asked only to rewrite the AI-use statement, read the
@@ -65,6 +71,7 @@ const { createHash } = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { SIGNIFICANCE_SOURCE, isSignificanceRequest } = require("../experiment_requests");
+const { FLOOR_NAMES, isFloorVenue } = require("../../policy/venue_floor");
 
 // The extensions a request carries to the director.
 const MAX_EXTENSIONS = 3;
@@ -165,6 +172,7 @@ function significanceRequest({ significance, venue, claim, evidence = null, lane
     result_that_licenses_the_claim: first?.meets_bar_if || `the result holds at the reach ${name}'s accepted papers report`,
     result_that_refutes_it: first?.does_not_if || "the result does not hold beyond the cases the paper tested",
     venue: name,
+    at_floor: isFloorVenue(name),
     referee_lane: laneId || null,
     claim_sha256: claim || null,
     evidence_sha256: evidence || null,
@@ -182,6 +190,12 @@ function significanceHold({ significance, venue, laneId, request, route = null }
   const decision = request?.decision || null;
   const standing = route?.route === "retarget"
     ? `${route.why}; the paper goes to a venue whose bar the result meets, and the author retargets it`
+    : route?.route === "research"
+      ? `${route.why}: the paper is paused, no writer works on it, and ${
+        !request ? "the request to extend the experiments could not be recorded"
+          : !decision ? "the request to extend the experiments is with the lab director"
+            : decision.adopt === true ? "the lab director adopted the extension; the paper resumes when it rests on the new runs"
+              : `the lab director declined the extension (${clip(decision.reason, 200)}), and the paper stays paused until the research extends it`}`
     : !request ? "the request to extend the experiments could not be recorded"
       : !decision ? `the request for the one extension ${name} is given is with the lab director`
         : "the lab director adopted the extension, and the paper is read against the bar again when it rests on the new runs";
@@ -211,6 +225,14 @@ function significanceRoute({ significance, venue, requests, evidence = null, his
     };
   }
   if (significance?.verdict !== "below") return null;
+  // At the floor there is no venue to go down to: the research extends the
+  // result, however far below the bar it is and whatever the director answers.
+  if (isFloorVenue(name)) {
+    return {
+      route: "research",
+      why: `${name} is at the owner's floor of venues and the result is below its bar`,
+    };
+  }
   if (significance.gap === "far" || significance.recommendation === "reject") {
     return {
       route: "retarget",
@@ -326,14 +348,18 @@ function retargetAction({ venue, why, significance, history }) {
   const name = clip(venue, 80) || "the target venue";
   const given = asArray(history?.abandoned).map((item) => item.venue).filter(Boolean);
   const fits = significance?.fits_venue;
+  const floor = FLOOR_NAMES.join(", ");
+  const named = !fits ? ""
+    : isFloorVenue(fits.name) ? ` -- the novelty referee named ${fits.name}${fits.why ? ` (${fits.why})` : ""}`
+      : ` -- the novelty referee named ${fits.name}, which is below that floor, so go no lower than the floor`;
   // A round hands its lane the findings' blocker_reasons and one description
   // for all of them (writing_rounds.js mergedRoundAction), so the instruction
   // is the finding itself.
   const instruction =
     `RETARGET THE PAPER (owner decision 2026-12-04): ${why}, so ${name} is set above what this result is, and no`
-    + " further experiment is run for it. Choose a venue whose accepted papers on the nearest topic report the reach"
-    + " this result has"
-    + (fits ? ` -- the novelty referee named ${fits.name}${fits.why ? ` (${fits.why})` : ""}` : "")
+    + " further experiment is run for it. Choose the most selective venue whose accepted papers on the nearest topic"
+    + ` report the reach this result has, and no lower than the owner's floor of venues: ${floor}`
+    + named
     + ` -- and not one given up (${given.length ? given.join("; ") : name}). Read its own author guidelines and`
     + " template as in Stage 0, rewrite the manuscript to its format and review criteria, and record the venue you left"
     + " in target_venue.previous_venues. Do not choose above the result to keep the paper ambitious, or below what it reaches.";
@@ -362,4 +388,6 @@ module.exports = {
   significanceRequest,
   significanceRoute,
   venueKey,
+  FLOOR_NAMES,
+  isFloorVenue,
 };

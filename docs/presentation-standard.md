@@ -135,6 +135,13 @@ not extended without end to reach it):
   and rewrites it to that venue. A venue given up is recorded and is not chosen
   again on the same runs. Only the significance bar follows the venue: the
   gate's threshold does not.
+- **The floor**: a paper is not moved below the main robotics conferences and
+  journals -- IEEE Robotics and Automation Letters, ICRA, IROS and CoRL (owner
+  decision 2026-12-04). A paper moved down goes to one of them, whatever lower
+  venue the referee names. A result below the bar of one of them stops the
+  paper: no writer works on it, and the request to extend the experiments (a
+  released benchmark, an independent workload) goes to research, where a
+  decline does not release it.
 - **Set too low**: the venue is not chosen below the result either. When the
   result meets the bar, the referee says whether a clearly more selective venue
   on the nearest topic has accepted papers of this reach, and names it; the

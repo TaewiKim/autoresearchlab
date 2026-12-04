@@ -15,6 +15,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { BYLINE_PLACEHOLDER } = require("../../policy/provenance");
 
 function asArray(value) {
   return Array.isArray(value) ? value : value == null ? [] : [value];
@@ -381,7 +382,7 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}, { floatAt
     ...(framedLinks ? ["\\hypersetup{pdfborder={0 0 0}}"] : []),
     ...(probe ? probeFacts : []),
     `\\title{${latexEscape(paper?.title || "")}}`,
-    `\\author{${anonymous ? "Anonymous" : latexEscape(paper?.authors_line || "")}}`,
+    `\\author{${anonymous ? "Anonymous" : latexEscape(paper?.authors_line || BYLINE_PLACEHOLDER)}}`,
     "\\begin{document}",
     "\\maketitle",
     "\\begin{abstract}",

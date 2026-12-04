@@ -375,10 +375,18 @@ function significanceDecisionAction(item) {
       `the paper gate's novelty referee judged the result below ${venue}'s bar for significance:`
       + ` ${text(item.why_current_evidence_is_short).slice(0, 300)} The paper is held on it, and wording does not raise it`
       + " (owner decision 2026-12-04). Decide the extension of the experiments the referee proposes:"
-      + ` ${text(item.experiment).slice(0, 400)} -- adopt it, and an analyst designs it; or decline it, and the author`
-      + ` moves the paper to a venue whose bar the result meets. This is the one extension ${venue} is given: if the`
-      + " result is still below the bar once it has run, the paper is retargeted too, so adopt it only when you judge"
-      + " that one round can reach the bar. Answer in experiment_request_decisions, copying"
+      + ` ${text(item.experiment).slice(0, 400)} -- `
+      + (item.at_floor
+        // At the owner's floor of venues there is nowhere lower to go
+        // (policy/venue_floor.js): the research extends the result.
+        ? `${venue} is at the owner's floor of venues, so the paper does not move down: it is paused until the result`
+          + " reaches the bar. Adopt the extension, and an analyst designs it; or decline it and order in your reason the"
+          + " extension you will run in its place -- a released benchmark, an independent workload. A decline does not"
+          + " release the paper."
+        : "adopt it, and an analyst designs it; or decline it, and the author moves the paper to a venue whose bar the"
+          + ` result meets. This is the one extension ${venue} is given: if the result is still below the bar once it has`
+          + " run, the paper is retargeted too, so adopt it only when you judge that one round can reach the bar.")
+      + " Answer in experiment_request_decisions, copying"
       + ` claim_it_would_support verbatim ("${text(item.claim_it_would_support).slice(0, 160)}")`,
     blocker_reasons: [text(item.claim_it_would_support)],
     experiment_request: item,

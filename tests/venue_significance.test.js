@@ -8,7 +8,7 @@ const path = require("path");
 const {
   SIGNIFICANCE_SOURCE, evidenceDigest, significanceHold, significanceOf, significanceRequest,
   significanceRoute, readVenueHistory, recordAbandonedVenue, retargetAction, returnedToAbandonedVenue,
-  raiseAction, recordRaisedVenue,
+  raiseAction, recordRaisedVenue, isFloorVenue,
 } = require("../src/reporting/document_reviews/venue_significance");
 const {
   EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES, adoptedExperimentFollowupActions, decideExperimentRequest, experimentChannelExhausted,
@@ -151,7 +151,7 @@ test("far below the venue retargets at once; near gets one round of extension fo
   assert.match(significanceRoute({ significance: near, venue: "RSS 2027", requests: [ran], evidence: "e2" }).why,
     /the extension adopted for RSS 2027 has run and the paper rests on it, and the result is still below the bar/);
   // Another venue's round is not this venue's.
-  assert.equal(significanceRoute({ significance: near, venue: "IEEE RA-L", requests: [ran], evidence: "e2" }).route, "extend");
+  assert.equal(significanceRoute({ significance: near, venue: "IEEE SMC 2027", requests: [ran], evidence: "e2" }).route, "extend");
 });
 
 test("a venue given up is recorded once and is not chosen again on the same runs", () => {
@@ -205,6 +205,39 @@ test("a venue set below the result sends the paper up, once on the same runs", (
   recordAbandonedVenue({ root, cycleId: "cyc", venue: "IEEE Robotics and Automation Letters", why: "far below", significance: null, evidence: "e2" });
   assert.equal(significanceRoute({ significance: tooLow, venue: "IEEE SMC 2027", requests: [], evidence: "e2", history: history() }), null);
   assert.equal(history().abandoned.length, 1, "the two lists are kept side by side");
+});
+
+test("the owner's floor of venues: a paper moved down goes to one, and below one it returns to research", () => {
+  for (const name of ["IEEE Robotics and Automation Letters", "IEEE RA-L", "ICRA 2027",
+    "2027 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS)", "Conference on Robot Learning 2027"]) {
+    assert.equal(isFloorVenue(name), true, name);
+  }
+  for (const name of ["IEEE International Conference on Systems, Man, and Cybernetics 2027", "ECTI-CON 2027",
+    "Robotics: Science and Systems 2027", "Moral Philosophy Quarterly"]) {
+    assert.equal(isFloorVenue(name), false, name);
+  }
+  const far = significanceOf({ recommendation: "weak_reject", venue_significance: {
+    verdict: "below", gap: "far", fits_venue: { name: "ECTI-CON 2027", why: "one MuJoCo push-box task" },
+  } });
+  // Above the floor, a far result moves down -- and only as far as the floor.
+  assert.equal(significanceRoute({ significance: far, venue: "IEEE SMC 2027", requests: [] }).route, "retarget");
+  const action = retargetAction({ venue: "IEEE SMC 2027", why: "far below", significance: far, history: { abandoned: [] } });
+  assert.match(action.description, /no lower than the owner's floor of venues: IEEE Robotics and Automation Letters \(RA-L\), IEEE International Conference on Robotics and Automation \(ICRA\)/);
+  assert.match(action.description, /the novelty referee named ECTI-CON 2027, which is below that floor, so go no lower than the floor/);
+  // At the floor there is nowhere lower: research, whatever the gap or the director.
+  const atFloor = significanceRoute({ significance: far, venue: "IEEE Robotics and Automation Letters", requests: [] });
+  assert.deepEqual(atFloor, { route: "research", why: "IEEE Robotics and Automation Letters is at the owner's floor of venues and the result is below its bar" });
+  const declined = [{ raised_by: SIGNIFICANCE_SOURCE, venue: "IEEE Robotics and Automation Letters", decision: { adopt: false, reason: "no" } }];
+  assert.equal(significanceRoute({ significance: far, venue: "IEEE Robotics and Automation Letters", requests: declined }).route, "research");
+  assert.match(significanceHold({ significance: far, venue: "IEEE Robotics and Automation Letters", laneId: "g", request: declined[0], route: atFloor }),
+    /the paper is paused, no writer works on it, and the lab director declined the extension \(no\), and the paper stays paused until the research extends it$/);
+  const asked = significanceRequest({ significance: far, venue: "IEEE Robotics and Automation Letters", claim: "c", evidence: "e" });
+  assert.equal(asked.at_floor, true);
+  const root = lab();
+  registerSignificanceRequest({ root, cycleId: "cyc", request: asked });
+  const [director] = undecidedExperimentFindings({ root, cycleId: "cyc" }).actions;
+  assert.match(director.description, /is at the owner's floor of venues, so the paper does not move down: it is paused until the result reaches the bar/);
+  assert.match(director.description, /A decline does not release the paper\./);
 });
 
 test("a venue given up asks the director nothing more and designs nothing more", () => {

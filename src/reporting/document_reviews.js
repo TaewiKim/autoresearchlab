@@ -21,6 +21,7 @@ const {
   significanceRequest,
   significanceRoute,
   venueKey,
+  isFloorVenue,
 } = require("./document_reviews/venue_significance");
 const { paceWritingActions, writingStages } = require("./document_reviews/writing_rounds");
 const { reviewPace } = require("../policy/review_rounds");
@@ -963,9 +964,21 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   const currentVenue = paper?.target_venue?.name || null;
   // A paper sent back to a venue it gave up, on the evidence it gave it up on,
   // is retargeted again before any referee reads it there.
-  const returned = currentVenue && route?.route !== "retarget"
+  // ... and so is a paper moved down to a venue below the owner's floor
+  // (policy/venue_floor.js): once a venue has been given up, the paper goes
+  // down only to one of the floor's venues.
+  const belowFloor = currentVenue && !route && venueHistory.abandoned.length > 0 && !isFloorVenue(currentVenue)
+    && !venueHistory.raised.some((item) => venueKey(item.to) === venueKey(currentVenue));
+  const givenUp = currentVenue && route?.route !== "retarget"
     ? returnedToAbandonedVenue({ history: venueHistory, venue: currentVenue, evidence: evidenceNow })
     : null;
+  const returned = givenUp ? {
+    why: `the paper was moved off ${givenUp.venue} on ${String(givenUp.abandoned_at).slice(0, 10)} (${givenUp.why}) and rests on the same runs`,
+    fits_venue: givenUp.fits_venue,
+  } : belowFloor ? {
+    why: `${currentVenue} is below the owner's floor of venues, and a paper moved down goes to one of the floor's venues`,
+    fits_venue: null,
+  } : null;
   const retargeting = route?.route === "raise"
     ? raiseAction({ venue: significance.venue, why: route.why, significance, history: venueHistory })
     : route?.route === "retarget"
@@ -973,12 +986,12 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     : returned
       ? retargetAction({
         venue: currentVenue,
-        why: `the paper was moved off ${returned.venue} on ${String(returned.abandoned_at).slice(0, 10)} (${returned.why}) and rests on the same runs`,
+        why: returned.why,
         significance: { fits_venue: returned.fits_venue },
         history: venueHistory,
       })
       : null;
-  const significanceRow = route?.route === "extend"
+  const significanceRow = route?.route === "extend" || route?.route === "research"
     ? registerSignificanceRequest({
       root, cycleId,
       request: significanceRequest({
@@ -1066,7 +1079,13 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
       root, cycleId, currentClaim: paper ? claimDigest(paper) : null, currentEvidence: evidenceNow, significanceVenue: currentVenue,
     }))
     .concat(undecided.actions)
-    .concat(retargeting ? [retargeting] : []);
+    .concat(retargeting ? [retargeting] : [])
+    // At the floor and below its bar, the paper is paused: nobody rewrites a
+    // paper whose result has to change first. The author still writes in an
+    // extension that has run.
+    .filter((action) => !(route?.route === "research"
+      && ["author", "illustrator"].includes(action?.preferred_role)
+      && action?.type !== "author_requested_experiment_answered"));
   // What the reviews of this render suggested to each writer without requiring
   // it: the presentation reviewer's minor findings and the referees' SHOULD and
   // COULD. They ride with a round that opens for a finding and open none.
