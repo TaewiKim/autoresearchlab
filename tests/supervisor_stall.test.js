@@ -20,7 +20,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const test = require("node:test");
-const { CITES_MAIN_FLOATS, MAIN_FLOATS, LANE_FLOATS, writeLaneFloats } = require("./helpers/main_floats");
+const { CASE_AT_THE_BAR, CITES_MAIN_FLOATS, MAIN_FLOATS, LANE_FLOATS, writeLaneFloats } = require("./helpers/main_floats");
 
 const {
   MILESTONE_IDS,
@@ -980,7 +980,7 @@ require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " 
   const passed = review();
   assert.equal(passed.paper_gate_passed, true, JSON.stringify(passed.paper_blockers));
   assert.equal(passed.decision_reason,
-    "high-impact manuscript gate passed; referees: novelty and significance 7/10 accept; experiments and statistics 7/10 accept;"
+    "high-impact manuscript gate passed; referees: novelty and significance 7/10 accept, case for the claim lowest 4/5; experiments and statistics 7/10 accept;"
       + " the concept figure lowest criterion 4/5",
     "a pass reports what the referees would decide");
   assert.equal(passed.referee_review.mean_score, 7);
@@ -1875,7 +1875,7 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
     receipt(n, experiments, -120 + i, { ...priorExperiments, paper_hash: `earlier-${n}` }, { score: 5, must: [] });
   }
   receipt(2424, guideAction, -50, prior.writing_guide_review_request, guideVerdict(prior.writing_guide_review_request, findings));
-  receipt(2425, novelty, -42, request(prior, novelty), { score: 5, must: [] });
+  receipt(2425, novelty, -42, request(prior, novelty), { score: 5, must: [], criteria: CASE_AT_THE_BAR });
   receipt(2423, concept, -44, request(prior, concept), conceptAtTheBar);
   receipt(2426, experiments, -26, priorExperiments, { score: 5, must: [
     { owner: "author", where: "Abstract", issue: "The uncertainty lacks its seed model." },
@@ -2058,7 +2058,7 @@ test("concept-review churn ends when the author's caption finding leaves artwork
     writeJson(path.join(dir, "referee-review.json"), { paper_hash: request.paper_hash, angle: request.angle,
       review_evidence: { tex_sha256: request.tex_sha256, pdf_sha256: request.pdf_sha256 },
       referee_review: { score: 6, must: [], concept_figure: "Figure 1a",
-        criteria: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`C${i + 1}`, 4])) } });
+        criteria: { ...CASE_AT_THE_BAR, ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`C${i + 1}`, 4])) } } });
   };
   const guideReceipt = (n, at, request, guide_review) => {
     const dir = finish(n, "gatekeeper", "writing_guide_review", at, { guide_review_request: request });

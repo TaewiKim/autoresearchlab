@@ -92,6 +92,51 @@ it.
 | **W8** | Finish | Consistent notation, units, tense and reference format; no placeholder, internal identifier, path or typesetting fault on any page; floats near their first citation | A figure three pages from its citation; an overfull line; "TODO"; a file path in a caption |
 | **W9** | Tables and algorithms | The procedure the paper introduces or runs is stated as a numbered algorithm a reader could implement; the values the text compares, and every system where the systems split, are printed in a table built from committed results; each is cited in the sentence that reads it, and the body spends the venue's pages on this evidence | A method told only in prose; a comparison read off bars; exact values only in the supplement; a table that repeats a figure; a body pages short of the limit (owner decision 2026-12-04) |
 
+### 3.1 The case for the claim
+
+The same result is judged new and important, or narrow and incremental, by how
+the paper defines its problem, states what the result changes, and brings its
+reader to agree (owner decision 2026-12-04). A referee does not score the
+result; a referee scores whether they were brought to agree with the claim. The
+case is scored 1 to 5 on each dimension below, **4 the bar**, by the referee
+who judges novelty and significance (section 5). A score under 4 names the
+passage and the change that would raise it.
+
+The dimensions are properties of an argument, not an outline: they say what the
+reader must be able to state at a point of the paper, never which sentence goes
+where. Nothing here licenses a claim beyond the evidence. Every dimension is
+met with what was measured and what the published record holds, and what only
+new data would settle is recorded as a gap, not written around.
+
+| | Dimension | At the bar | Signs it is under the bar |
+|---|---|---|---|
+| **A1** | The field's problem | Within the abstract's first three sentences and the introduction's first paragraph the reader can state the problem in their own vocabulary, as something they themselves do or rely on: a practice named with the works that follow it, a belief the field holds, or a capability an outside referent has and the field lacks | The paper opens on its own experiment, method or number; the problem arrives pages later in the authors' vocabulary; the reader cannot say whose problem it is |
+| **A2** | The gap, shown before the contribution | Before the paper's own result is given, the reader agrees something is missing or wrong, on grounds they can check without trusting the authors: a count of the works that do the thing, an inconsistency in the published record, a named failure of the best known approach, one concrete instance, or a thought experiment | "Little studied"; a gap asserted from the authors' experience; the gap first appears as the paper's own result |
+| **A3** | One claim | One sentence states a proposition the experiments could have refuted, with its number and its scope and a verb at the strength of the evidence; the abstract, the introduction, the opening of the results and the discussion state the same sentence | An activity in place of a proposition ("we evaluate", "we study"); a claim that grows or shrinks between sections; a yardstick the authors defined for themselves |
+| **A4** | Stakes in the field's currency | The magnitude is restated in the units by which the reader already judges work: a fraction or multiple of the improvements the field publishes, a ranking, an attribution or a significance that changes, a bar somebody else set. A named reader decides something differently, and the statement is tied to a measurement | The effect only in its raw units; "important for robotics"; an impact no measurement supports; no reader who would act differently |
+| **A5** | Evidence in the order of the reader's doubts | The headline result comes first. Each result after it opens with the question it answers, and that question is the one a sceptical reader has at that point. Every failure or gap the introduction named returns as a result. Where the claim is about the field's practice, the evidence is built on the field's own artefacts (reference code, default settings, public benchmarks, other authors' runs) | Results in the order the work was done; an experiment whose question is never stated; an introduction that promises what no result returns to; a setup the reader can dismiss as the authors' own |
+| **A6** | Rival explanations eliminated | The explanations a sceptic would offer in place of the claim are named, and each is given a test that could have confirmed it. What is not excluded is stated as the scope of the claim, once, where the claim is defined, and the limits of the work take one or two sentences of the Discussion, which does not end on them | The obvious alternative is never named; controls that could not have failed; a reviewer finds the unexcluded explanation before the paper states it |
+| **A7** | Reach | The paper argues why the finding holds or matters outside the cases it tested, by something stronger than assertion: a mechanism it measured, a formal argument, breadth across independent settings, or a re-analysis of other authors' data. Where the base is narrow, the scope is in the title and the design isolates the cause | One setting and no cause; reach asserted in a closing sentence; a general title over a single case |
+| **A8** | What the reader does next | The paper ends in something a reader can adopt: a protocol, a reporting rule, a tool, a dataset, a change that drops into existing work, stated with what it costs to adopt | An observation with no consequence for anyone's next paper |
+
+**The venue's own criteria.** A venue tells its reviewers what to score. Read
+its reviewer guidelines and review form with its author instructions, record
+the criteria and their scales in the venue profile, and write the paper so that
+each is answerable from the abstract and introduction. The referee scores the
+paper on those criteria as well as on A1 to A8.
+
+**How these were arrived at.** On 2026-12-04 thirteen papers were read for how
+they bring a reader to agree, not for what they found: four in Nature and
+Science Robotics (arXiv 2010.11251, 1901.08652, 2201.08117; Nature 620, 982),
+five whose contribution is a finding about evaluation or practice (arXiv
+1709.06560, 2108.13264, 1812.07035, 1902.10811, 2005.12729), and four from RSS
+and CoRL (arXiv 2303.04137, 2109.00137, 2108.03298, 2304.13705), with the
+reviewer guidelines of RSS, NeurIPS, CoRL and Nature. The moves that recurred
+across them are the dimensions above. They are a reading of how those papers
+argue; which move earned which paper its standing was not measured. For another
+field or venue, repeat the reading (section 1, field idiom) before relying on
+them.
+
 ## 4. Figures
 
 A figure is designed, not plotted. Each main figure and the set are scored 1 to
@@ -219,7 +264,7 @@ PDF and every figure file, and never the writers' reasoning:
 
 1. Runs the first-reading tests G1 to G6 and records, for each, what they were
    able to say - in their own words, before reading the body.
-2. Scores W1 to W8 on the text and F1 to F9 on each main figure, and F10 on the
+2. Scores W1 to W9 on the text and F1 to F9 on each main figure, and F10 on the
    set, with the passage, panel or mark that fixed each score under 4 and the
    change that would raise it.
 3. Checks the figures against the paper's own venue profile and style sheet:
@@ -235,6 +280,15 @@ writes down what the picture says the idea and the novelty are; then reads the
 title, abstract and introduction; then scores C1 to C8 on what is drawn. A
 criterion under 4 is a required change, and it says what the picture has to
 make visible, never how to draw it.
+
+The case for the claim (section 3.1) is scored by the referee who judges
+novelty and significance. That referee reads the paper as a reviewer of its
+venue, scores A1 to A8 and the venue's own review criteria, and says what would
+raise its score: a change to the writing, evidence the work already holds, or
+data only a new experiment would give. A dimension under 4 that the writers can
+raise with the first two is a required change for the author; one that only new
+data would raise is recorded as a gap and holds nothing. The referee is asked
+again only when the claim changes.
 
 A reviewer who gives every figure the bar without naming what was looked at has
 not reviewed. Two reviewers of one render should name the same required changes;

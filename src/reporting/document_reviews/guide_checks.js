@@ -89,6 +89,32 @@ const RETRACTION = [
   ["limitation or caveat framing", /\b(a\s+limitation\s+of|this\s+work\s+does\s+not\s+establish|we\s+cannot\s+rule\s+out|should\s+be\s+interpreted\s+with\s+caution|hypothesis-generating)\b/gi],
 ];
 
+// OWNER DECISION 2026-12-04 (replacing, on this point, the decision of
+// 2026-12-01 that no sentence states a limit): the Discussion states the
+// limits of the work in one or two sentences. There is still no limitations
+// section, and no such sentence in the abstract, the introduction or the
+// results. A third sentence of limits in the Discussion is one too many, and
+// the Discussion does not end on them: its last sentence, and the paper's,
+// states what the result establishes (writing guide section 7).
+const LIMIT_SENTENCE = /\b(limitations?\b|a\s+limit\s+of|limited\s+to\b|does\s+not\s+establish|cannot\s+rule\s+out|(?:was|were|is|are|remains?)\s+(?:not\s+|un)(?:tested|measured|evaluated)|beyond\s+the\s+scope|should\s+be\s+interpreted\s+with\s+caution)/i;
+const MAX_LIMIT_SENTENCES = 2;
+
+function discussionTexts(paper) {
+  const authored = asArray(asArray(paper?.authored_sections).length ? paper.authored_sections : paper?.sections)
+    .filter((section) => /discussion|conclusion/i.test(String(section?.heading || "")))
+    .map((section) => String(section.text ?? section.body ?? ""));
+  return [...authored, flatText(paper?.discussion).join(" ")].filter((text) => text.trim());
+}
+
+function discussionLimitSentences(paper) {
+  return sentences(discussionTexts(paper).join(" ")).filter((sentence) => LIMIT_SENTENCE.test(sentence));
+}
+
+// The closing sentence of a Discussion or Conclusion, when it is a limit.
+function closingLimitSentences(paper) {
+  return discussionTexts(paper).map((text) => sentences(text).at(-1)).filter((sentence) => sentence && LIMIT_SENTENCE.test(sentence));
+}
+
 // R19. Negative comparatives that read as weaknesses.
 const NEGATIVE_COMPARATIVE = [
   ["second to", /\bsecond\s+to\b/gi],
@@ -149,7 +175,12 @@ function scoreFromViolations(count, perViolation = 10, floor = 0) {
 function guideChecks(paper) {
   const { body, all } = manuscriptText(paper);
   const process = hits(all, RESEARCH_PROCESS);
-  const retraction = hits(all, RETRACTION);
+  // The one or two sentences of limits the Discussion carries are not read as
+  // retractions; everything else is.
+  const limits = discussionLimitSentences(paper);
+  const closingLimits = closingLimitSentences(paper);
+  const retraction = hits(limits.slice(0, MAX_LIMIT_SENTENCES)
+    .reduce((text, sentence) => text.replace(sentence, " "), all.replace(/\s+/g, " ")), RETRACTION);
   const negative = hits(all, NEGATIVE_COMPARATIVE);
   const novelty = hits(all, NOVELTY_AND_INTERPRETATION);
   const register = hits(body, REGISTER);
@@ -188,10 +219,16 @@ function guideChecks(paper) {
       {
         name: "strong_results_only",
         rule: "R6, R11, section 7",
-        score: scoreFromViolations(retraction.length + (limitationsSection ? 1 : 0), 12),
+        score: scoreFromViolations(retraction.length + (limitationsSection ? 1 : 0) + (limits.length > MAX_LIMIT_SENTENCES ? 1 : 0)
+          + closingLimits.length, 12),
         reasons: [
           ...retraction.map((item) => `R6/R11: a sentence shrinks or excuses the paper's own result: ${item}`),
-          ...(limitationsSection ? ["Section 7: the paper carries a limitations section; scope is defined once where the problem is, and a weakness is answered with an experiment"] : []),
+          ...(limitationsSection ? ["Section 7: the paper carries a limitations section; scope is defined once where the problem is, a weakness is answered with an experiment, and the limits of the work take one or two sentences of the Discussion"] : []),
+          ...(limits.length > MAX_LIMIT_SENTENCES
+            ? [`Section 7 (owner decision 2026-12-04): the Discussion states limits of the work in ${limits.length} sentences; one or two, after the claim is restated`]
+            : []),
+          ...closingLimits.map((sentence) => `Section 7 (owner decision 2026-12-04): the Discussion ends on a limit of the work ("${sentence.length > 120 ? `${sentence.slice(0, 117)}...` : sentence}");`
+            + " the one or two sentences of limits sit before its close, and its last sentence states what the result establishes or what its reader does with it"),
         ],
       },
       {

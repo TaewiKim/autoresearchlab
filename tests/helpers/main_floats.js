@@ -43,4 +43,8 @@ function writeLaneFloats(laneDir) {
   return laneDir;
 }
 
-module.exports = { CITES_MAIN_FLOATS, MAIN_FLOATS, LANE_FLOATS, writeLaneFloats };
+// The case for the claim at the bar, as a novelty referee scores it
+// (presentation standard, section 3.1).
+const CASE_AT_THE_BAR = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`A${index + 1}`, 4]));
+
+module.exports = { CASE_AT_THE_BAR, CITES_MAIN_FLOATS, MAIN_FLOATS, LANE_FLOATS, writeLaneFloats };

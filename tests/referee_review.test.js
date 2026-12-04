@@ -21,6 +21,10 @@ const T0 = Date.parse("2026-12-03T10:00:00Z");
 const MIN = 60_000;
 const [NOVELTY, EXPERIMENTS, CONCEPT] = ANGLES;
 const AT_THE_BAR = Object.fromEntries(CONCEPT.criteria.map((name) => [name, 4]));
+// The case the paper makes for its claim (presentation standard, section 3.1),
+// as the novelty referee scores it; the other referees' reviews carry no such
+// scores and none is read from them.
+const CASE_AT_THE_BAR = Object.fromEntries(NOVELTY.criteria.map((name) => [name, 4]));
 
 // `concept`: the concept-figure reviewer has already read every render these
 // tests assess and found it at the bar, so a test of the two referees of the
@@ -88,7 +92,7 @@ function lab({ guide = true, concept = true } = {}) {
 const must = (issue, extra = {}) => ({ where: "Results", issue, evidence: "runs.csv row 3", fix: "state it at the measured strength", owner: "author", ...extra });
 const review = (extra = {}) => ({
   summary: "s", strengths: ["a"], weaknesses: ["w"], must: [], should: ["x"], could: [], score: 6, confidence: 4,
-  recommendation: "weak_accept", ...extra,
+  recommendation: "weak_accept", criteria: CASE_AT_THE_BAR, ...extra,
 });
 
 test("without the owner's guide, or a render published as a snapshot, there is no referee review", () => {
@@ -190,7 +194,7 @@ test("a MUST the meta-reviewer did not check stays open, and referees with no MU
   assert.deepEqual(passed.items.map((item) => [item.score, item.blocking]), [[100, false], [100, false]]);
   assert.equal(
     refereeStanding(passed.review),
-    "referees: novelty and significance 7/10 accept; experiments and statistics 5/10 weak_reject, 1 gap(s) only new data would settle;"
+    "referees: novelty and significance 7/10 accept, case for the claim lowest 4/5; experiments and statistics 5/10 weak_reject, 1 gap(s) only new data would settle;"
       + " the concept figure lowest criterion 4/5",
     "a pass says no fixable MUST is left, and what the referees would decide is said beside it",
   );
@@ -286,6 +290,59 @@ test("the novelty referee is not asked again about a render whose claim is uncha
   const again = assess("h5", { title: "claim with a gap" });
   assert.equal(again.actions[0].type, NOVELTY.action);
   assert.deepEqual(again.actions[0].referee_review_request.previous_musts.map((item) => item.issue), ["the closest prior work is not cited"]);
+});
+
+// OWNER DECISION 2026-12-04: the same result is judged new and important, or
+// not, by how the paper defines its problem, states what the result changes,
+// and brings its reader to agree. MEASURED ON cycle-a-20260919,
+// 2026-12-04: sixteen novelty reviews scored 5 of 10 for "practical
+// significance" and sent that reason to nobody.
+test("the novelty referee scores the case the paper makes for its claim, and a dimension under the bar goes to the author", () => {
+  assert.deepEqual([NOVELTY.criteria.length, NOVELTY.bar, EXPERIMENTS.criteria], [8, 4, undefined]);
+  const { assess, answer } = lab();
+  const asked = assess("h1").actions;
+  assert.equal(asked[0].referee_review_request.venue.review_criteria, null, "the venue's own criteria, when the author recorded them");
+  answer("followup-gatekeeper-3201", asked[0], T0, review({
+    score: 5, recommendation: "weak_reject",
+    criteria: { ...CASE_AT_THE_BAR, A1: 2, A4: 3, A7: 2 },
+    // A1 is named by the referee, with the change; A4 is scored and not named.
+    must: [must("the introduction opens on the measured number before the reader knows whose comparison it bears on",
+      { where: "Introduction, paragraph 1", criterion: "A1", fix: "open on the practice: benchmarks that report one yaw convention" })],
+    // A7 would take data the cycle does not hold: recorded, and holds nothing.
+    experiment_gaps: [{ gap: "how often a convention changes a comparison elsewhere", would_settle: "a second benchmark", criterion: "A7" }],
+    venue_criteria: [{ criterion: "Value of Hypothesis", scale: "1-4", score: 2, why: "the value is not motivated" }],
+    score_levers: [{ change: "state whose practice the result bears on", raises: "A1", kind: "framing" }],
+  }));
+  // The experiments referee's criteria are nobody's: that angle has none.
+  answer("followup-gatekeeper-3202", asked[1], T0, review({ criteria: { A1: 1 } }));
+  const pending = assess("h1");
+  assert.match(pending.pending_blocker, /2 MUST finding\(s\).*await the meta-reviewer/);
+  assert.deepEqual(pending.actions[0].referee_review_request.musts.map(({ id, criterion, owner }) => [id, criterion, owner]),
+    [["N1", "A1", "author"], ["N-A4", "A4", "author"]]);
+  answer("followup-gatekeeper-3203", pending.actions[0], T0 + 20 * MIN, { checks: [{ id: "N1", status: "confirmed" }, { id: "N-A4", status: "confirmed" }] });
+  const held = assess("h1");
+  assert.equal(held.items[0].blocking, true);
+  assert.deepEqual(held.items[0].reasons.map((reason) => reason.replace(/ -- .*$/, "")), [
+    "referee (novelty and significance) MUST (Introduction, paragraph 1) [A1]: the introduction opens on the measured number before the reader knows whose comparison it bears on",
+    "referee (novelty and significance) MUST (novelty and significance) [A4]: A4 scored 3 of 5; the bar is 4",
+  ]);
+  const novelty = held.review.referees.find((referee) => referee.angle === NOVELTY.key);
+  assert.deepEqual([novelty.criteria.A1, novelty.criteria.A7, novelty.bar], [2, 2, 4]);
+  assert.deepEqual(novelty.venue_criteria, [{ criterion: "Value of Hypothesis", scale: "1-4", score: 2, why: "the value is not motivated" }]);
+  assert.deepEqual(novelty.score_levers, [{ change: "state whose practice the result bears on", kind: "framing", raises: "A1" }]);
+  assert.equal(novelty.concept_figure, undefined);
+  assert.equal(held.review.referees.find((referee) => referee.angle === EXPERIMENTS.key).criteria, undefined);
+  assert.match(refereeStanding(held.review), /novelty and significance 5\/10 weak_reject, case for the claim lowest 2\/5/);
+});
+
+test("a novelty review made before the case was scored does not stand for a later render", () => {
+  const { assess, answer } = lab();
+  const first = assess("h1", { title: "same claim" });
+  answer("followup-gatekeeper-3301", first.actions[0], T0, review({ criteria: undefined }));
+  answer("followup-gatekeeper-3302", first.actions[1], T0, review());
+  assert.equal(assess("h1", { title: "same claim" }).pending_blocker, null);
+  // The claim is unchanged, but nobody has judged the case made for it.
+  assert.equal(assess("h2", { title: "same claim" }).actions[0].type, NOVELTY.action);
 });
 
 test("a review is bound to the render it was asked about, and the first review of a render stands", () => {

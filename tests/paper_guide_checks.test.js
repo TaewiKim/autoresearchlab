@@ -29,6 +29,40 @@ test("a limitations section and hedges fail section 7; novelty words fail R28; n
   assert.ok(item(checks, "positive_comparatives").reasons.length >= 2);
 });
 
+// OWNER DECISION 2026-12-04: the Discussion states the limits of the work in
+// one or two sentences; nowhere else, never a third, and never as its last word.
+test("the Discussion states the limits of the work in one or two sentences, and does not end on them", () => {
+  const limits = [
+    "This work does not establish the effect outside simulated planar pushing.",
+    "A second task with its own reset distribution was not tested.",
+    "The claim is limited to the two recipes compared.",
+  ];
+  const paper = (discussion, results = "", close = closing) => ({ sections: [
+    { heading: "Results", text: `${prose(20)} ${results}` },
+    { heading: "Discussion", text: `The paired comparison measures how much the convention changes the gap. ${discussion} ${close}` },
+  ] });
+  const closing = "A benchmark that reports both conventions lets its reader compare policies across papers.";
+  const strong = (value) => item(guideChecks(value), "strong_results_only");
+  // One or two sentences of limits in the Discussion are the paper's limits, not retractions.
+  assert.deepEqual(strong(paper(limits.slice(0, 2).join(" "))).reasons, []);
+  assert.equal(strong(paper(limits[0])).score, 100);
+  // The same two sentences as the Discussion's last word are held.
+  const ending = strong(paper(limits.slice(0, 2).join(" "), "", ""));
+  assert.deepEqual(ending.reasons.map((reason) => reason.replace(/ \("[^"]*"\);/, ";")), [
+    "Section 7 (owner decision 2026-12-04): the Discussion ends on a limit of the work; the one or two sentences of limits sit before its close,"
+      + " and its last sentence states what the result establishes or what its reader does with it",
+  ]);
+  assert.ok(ending.score < 100);
+  // A third is one too many.
+  const three = strong(paper(limits.join(" ")));
+  assert.ok(three.reasons.some((reason) => /^Section 7 \(owner decision 2026-12-04\): the Discussion states limits of the work in 3 sentences; one or two/.test(reason)));
+  assert.ok(three.score < 100);
+  // The same sentence in the results is still a sentence that shrinks the result.
+  assert.ok(strong(paper("", limits[0])).reasons.some((reason) => /^R6\/R11: .*limitation or caveat framing/.test(reason)));
+  // And a limitations section is still not a way to say it.
+  assert.ok(strong({ ...paper(limits[0]), limitations: ["single task"] }).reasons.some((reason) => /limitations section/.test(reason)));
+});
+
 test("R27 counts are taken on the body and stage-setting is flagged", () => {
   const choppy = `${prose(10)} ${"Gated calls; out of scope: yes - no. ".repeat(40)} Put differently, notably, the key question is this.`;
   const register = item(guideChecks({ results: [choppy] }), "prose_register");

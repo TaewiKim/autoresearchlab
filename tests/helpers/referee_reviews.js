@@ -29,12 +29,14 @@ function refereesAccept(root, cycleId, request, firstLane = 9700) {
     write("result.json", {});
     write("referee-review.json", {
       paper_hash: request.paper_hash, angle: angle.key, review_evidence: { tex_sha256: request.tex_sha256 },
-      referee_review: angle.criteria ? {
+      referee_review: angle.picture ? {
         summary: "The first panel shows the idea and what is new.", concept_figure: "Figure 1a",
         criteria: Object.fromEntries(angle.criteria.map((name) => [name, angle.bar])), must: [], should: [], could: [],
       } : {
         summary: "The claim is supported at the strength stated.", strengths: ["paired design"], weaknesses: [],
         must: [], should: [], could: [], score: 7, confidence: 4, recommendation: "accept",
+        // The novelty referee also scores the case the paper makes for its claim.
+        ...(angle.criteria ? { criteria: Object.fromEntries(angle.criteria.map((name) => [name, angle.bar])) } : {}),
       },
     });
   });

@@ -51,6 +51,19 @@ const ANGLES = [
     // OWNER DECISION 2026-12-04: the novelty referee reads the paper again
     // only when what the paper claims has changed (claimDigest below).
     reuse: "claim",
+    // OWNER DECISION 2026-12-04: the same result is judged new and important,
+    // or not, by how the paper defines the problem, states what the result
+    // changes, and brings its reader to agree. The referee scores the case
+    // the paper makes for its claim (docs/presentation-standard.md, section
+    // 3.1, A1 to A8); a criterion under the bar is a required change, unless
+    // the referee records that only new data would raise it.
+    //
+    // MEASURED ON cycle-a-20260919, 2026-12-04: sixteen novelty
+    // reviews gave 5 of 10 weak_reject and, after the fourth, almost no MUST:
+    // "practical significance" was the reason for the score every time and
+    // was sent to nobody. The introduction opened on the measured number and
+    // never named whose practice it bears on or what a reader does next.
+    criteria: ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"], bar: 4,
   },
   {
     key: "experiments_statistics", label: "experiments and statistics",
@@ -67,6 +80,7 @@ const ANGLES = [
     // review is not bound to the archive's bytes.
     archive: false,
     criteria: ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"], bar: 4,
+    picture: true,
   },
 ];
 const META_ACTION = "paper_referee_meta_review";
@@ -254,6 +268,9 @@ function sameClaimReview(lanes, angle, claim) {
   const newest = same.reduce((a, b) => (b.launched_ms > a.launched_ms ? b : a));
   const lane = reviewOf(lanes, angle.action, newest.render);
   if (!lane || claimOf(lane) !== claim) return null;
+  // A review made before the referee scored the case for the claim did not
+  // judge it, and does not stand for a render that has to be judged on it.
+  if (Object.values(criteriaOf(lane, angle) || {}).some((score) => score == null)) return null;
   return outstandingMusts(lane, angle, reviewOf(lanes, META_ACTION, lane.render)).length ? null : lane;
 }
 
@@ -288,8 +305,12 @@ function mustsOf(lane, angle) {
   // wrote a finding for it (guide_review.js does the same with a presentation
   // score): a 2 with nothing said is not a pass.
   const scores = criteriaOf(lane, angle) || {};
+  // What only new data would raise is recorded with the gap and holds nothing
+  // (a MUST never orders an experiment).
+  const needsData = new Set(asArray(lane.review.experiment_gaps).flatMap((gap) => asArray(gap?.criterion ?? gap?.criteria))
+    .map((name) => String(name).trim()));
   const unnamed = Object.entries(scores)
-    .filter(([name, score]) => score != null && score < angle.bar
+    .filter(([name, score]) => score != null && score < angle.bar && !needsData.has(name)
       && !named.some((must) => must.criterion === name || new RegExp(`\\b${name}\\b`).test(`${must.where} ${must.issue}`)))
     .map(([name, score]) => ({
       id: `${angle.prefix}-${name}`, angle: angle.key, owner: angle.owner || "author", where: angle.label,
@@ -383,6 +404,8 @@ function baseRequest({ root, cycleId, paper, guideRequest }) {
     venue: {
       name: paper?.target_venue?.name || null,
       guidelines_url: paper?.target_venue?.guidelines_url || null,
+      // What the venue asks its own reviewers to score, as the author read it.
+      review_criteria: paper?.target_venue?.review_criteria || null,
       length_limit: format.length_limit || null,
       section_structure: format.section_structure || null,
     },
@@ -430,11 +453,21 @@ function refereeSummary(angle, lane, { earlier, open, reused = false }) {
     recomputed_disagreeing: asArray(review.recomputed).filter((item) => item && item.agrees === false).length,
     // The concept-figure review: what the reviewer took the picture to be, what
     // it said before reading the paper, and each criterion's score.
-    ...(angle.criteria && {
+    ...(angle.picture && {
       concept_figure: clip(review.concept_figure, 80) || null,
       first_look: clip(typeof review.first_look === "object" && review.first_look ? JSON.stringify(review.first_look) : review.first_look, 900),
-      criteria: criteriaOf(lane, angle),
-      bar: angle.bar,
+    }),
+    ...(angle.criteria && { criteria: criteriaOf(lane, angle), bar: angle.bar }),
+    // The novelty referee: the venue's own review criteria as it scored them,
+    // and what would raise its score, by whether writing, evidence in hand or
+    // only new data would do it.
+    ...(angle.reuse === "claim" && {
+      venue_criteria: asArray(review.venue_criteria).slice(0, 6).map((item) => ({
+        criterion: clip(item?.criterion, 80), scale: clip(item?.scale, 40), score: finiteOrNull(item?.score), why: clip(item?.why, 300),
+      })).filter((item) => item.criterion),
+      score_levers: asArray(review.score_levers).slice(0, 8).map((item) => ({
+        change: clip(item?.change, 300), kind: clip(item?.kind, 24), raises: clip(item?.raises, 60),
+      })).filter((item) => item.change),
     }),
   };
 }
@@ -631,12 +664,13 @@ function refereeStanding(review) {
   const parts = asArray(review?.referees).filter((referee) => !referee.earlier_render).map((referee) => {
     const label = ANGLES.find((angle) => angle.key === referee.angle)?.label || referee.angle;
     const gaps = referee.experiment_gaps.length;
-    if (referee.criteria) {
-      const scores = Object.values(referee.criteria).filter((score) => score != null);
+    const scores = Object.values(referee.criteria || {}).filter((score) => score != null);
+    if (referee.criteria && referee.score == null) {
       return `${label} ${scores.length ? `lowest criterion ${Math.min(...scores)}/5` : "unscored"}`;
     }
     return `${label} ${referee.score == null ? "unscored" : `${referee.score}/10`}`
       + `${referee.recommendation ? ` ${referee.recommendation}` : ""}`
+      + `${scores.length ? `, case for the claim lowest ${Math.min(...scores)}/5` : ""}`
       + `${gaps ? `, ${gaps} gap(s) only new data would settle` : ""}`;
   });
   return parts.length ? `referees: ${parts.join("; ")}` : "";

@@ -174,7 +174,7 @@ function buildPaperReviewComments(paper, rubric, editorialRisk = null) {
   const SECTIONS = {
     title_abstract_framing: ["title_abstract", "The title and abstract follow the venue's form and the abstract reports the strongest measured result with its number (writing guide R1, section 2)."],
     no_research_process: ["research_process", "The paper, its captions and its supplement describe the final method under the final protocol and nothing about how the work got there (R10, section 10 step 0)."],
-    strong_results_only: ["claim_strength", "Only strong results that agree with the claim are reported, at the strength their evidence supports; no sentence shrinks or excuses the result and there is no limitations section (R6, R11, section 7)."],
+    strong_results_only: ["claim_strength", "Only strong results that agree with the claim are reported, at the strength their evidence supports; no sentence shrinks or excuses the result, there is no limitations section, and the limits of the work take one or two sentences of the Discussion, which does not end on them (R6, R11, section 7)."],
     positive_comparatives: ["comparatives", "Results about the method are stated in positive or neutral form, with both compared values printed (R19)."],
     one_story_dry_results: ["one_story", "The abstract, introduction and discussion tell one problem, bottleneck and solution; no novelty words, and no interpretation is added to a number (R28)."],
     prose_register: ["prose", "Sentences are written the way the field writes them, with connectives instead of semicolons, colons and dashes, no conversational frames and no stage-setting (R17, R27)."],
