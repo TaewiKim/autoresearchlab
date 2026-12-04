@@ -348,10 +348,11 @@ function violationText(item) {
   return `${rule}${where ? ` (${where})` : ""}: ${quote.slice(0, 200)}${fix ? ` -- fix: ${fix.slice(0, 200)}` : ""}`;
 }
 
-function ownerOf(item) {
+function ownerOf(item, fallback) {
   const owner = String(item?.owner || "").toLowerCase();
   if (owner === "illustrator") return "illustrator";
   if (owner === "author") return "author";
+  if (fallback) return fallback;
   if (/^W\d+\b/i.test(String(item?.rule || ""))) return "author";
   return /^R(7|8|9|15|16|18|20)\b|^F\d+|section 8|figure/i.test(`${item?.rule || ""} ${item?.where || ""}`)
     ? "illustrator"
@@ -470,7 +471,13 @@ function reviewFindings(review) {
   const violations = asArray(review.violations).map((item) => (typeof item === "object" && item ? item : { quote: String(item) }));
   for (const figure of asArray(review.figures)) {
     const items = asArray(figure?.violations).map((item) => (typeof item === "object" && item ? item : { quote: String(item) }));
-    for (const item of items) violations.push({ ...item, owner: "illustrator", where: figure?.figure_id || item?.where });
+    // MEASURED ON cycle-a-20260919, 2026-12-04: Guide 2454 assigned
+    // a caption correction to the author inside Figure 1's findings. Replacing
+    // that owner sent Illustrator 228 to redraw the independently reviewed panel.
+    for (const item of items) {
+      violations.push({ ...item, owner: ownerOf(item, "illustrator"),
+        where: item.where || figure?.figure_id, figure_id: figure?.figure_id });
+    }
     if (String(figure?.verdict || "").toLowerCase() !== "yes" && !items.length) {
       violations.push({ rule: VERDICT_ALONE_RULE, owner: "illustrator", where: figure?.figure_id, quote: `figures-only verdict "${figure?.verdict || "none"}"` });
     }
@@ -504,7 +511,8 @@ function unnamedPresentationFindings(review, named) {
   if (!scores) return [];
   const names = (rule, where) => named.some((item) =>
     String(item?.rule || "").toUpperCase().split(/[^A-Z0-9]+/).includes(rule)
-    && (!where || String(item?.where || "").includes(where)));
+    && (!where || (item?.figure_id != null
+      ? String(item.figure_id) === where : String(item?.where || "").includes(where))));
   const under = (score) => `scored ${score} of 5; the bar is ${PRESENTATION_BAR}`;
   const findings = [];
   for (const { test, passed } of scores.first_reading) {

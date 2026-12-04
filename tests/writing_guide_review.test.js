@@ -39,6 +39,27 @@ function review(root, lane, paperHash, guideReview, { request = {}, mtime = null
   if (mtime) fs.utimesSync(path.join(dir, "result.json"), new Date(mtime), new Date(mtime));
 }
 
+test("a figure review preserves the owner and location of each finding", (t) => {
+  // MEASURED ON cycle-a-20260919, 2026-12-04: Guide 2454's F9 score
+  // and author-owned caption finding described the same issue on Figure 1.
+  const { root, paper, paperPath } = lab();
+  t.after(() => fs.rmSync(path.dirname(root), { recursive: true, force: true }));
+  review(root, "followup-gatekeeper-2454", renderedPaperHash(paper, paperPath), {
+    verdict: "fail",
+    figures: [
+      { figure_id: "1", verdict: "partly", violations: [
+        { rule: "F9", owner: "author", where: "Page 2, caption, panel c", quote: "two intervals", fix: "Name each interval." },
+      ] },
+      { figure_id: "3", verdict: "partly", violations: [{ rule: "R18", quote: "missing key" }] },
+    ],
+    presentation: { figures: ["1", "2"].map((figure_id) => ({ figure_id, scores: { F9: 3 } })) },
+  });
+  const { items } = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
+  assert.deepEqual(items[0].reasons, ["F9 (Page 2, caption, panel c): two intervals -- fix: Name each interval."]);
+  assert.deepEqual(items[1].reasons, ["R18 (3): missing key", "F9 (2): scored 3 of 5; the bar is 4"]);
+  assert.ok(items.every((item) => item.blocking));
+});
+
 test("a revision with no guide review is not passed, and asks for one", () => {
   const { root, paper, paperPath } = lab();
   const assessment = guideReviewAssessment({ root, cycleId: "c", paper, paperPath });
