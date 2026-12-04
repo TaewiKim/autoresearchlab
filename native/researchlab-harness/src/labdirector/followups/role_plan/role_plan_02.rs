@@ -1,6 +1,23 @@
 #![allow(unused_imports)]
 use super::*;
 
+// Keep in step with gateAnalystAssignment in src/policy/analysis_contract.js.
+pub(crate) fn is_gate_analyst_assignment(action: &Value) -> bool {
+    action.get("brief_id").and_then(Value::as_str) == Some("gate-review")
+        && matches!(
+            action.get("type").and_then(Value::as_str),
+            Some(
+                "methods_followup"
+                    | "baseline_confounder_waiver_followup"
+                    | "transportability_decision_followup"
+            )
+        )
+        && action
+            .get("description")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+}
+
 pub(crate) fn validation_blueprints_have_code(value: &Value) -> bool {
     value
         .as_array()

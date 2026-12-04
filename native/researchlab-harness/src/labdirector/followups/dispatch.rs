@@ -1148,7 +1148,14 @@ pub fn dispatch_followup_lanes(
         let analyst_budget_blocked = preferred_dispatch_role == "analyst"
             && !analyst_repair_must_stay_analyst
             && !role_available("analyst", action_type, &created_by_role, &created_by_action);
-        if analyst_budget_blocked && (analyst_handoff_required || analyst_handoff_action_pending) {
+        // MEASURED ON cycle-a-20260919, 2026-12-04: the gate's
+        // transportability decision fell back to Runner 879, which could only
+        // wait for an analyst handoff for a decision it could not make.
+        if analyst_budget_blocked
+            && (analyst_handoff_required
+                || analyst_handoff_action_pending
+                || is_gate_analyst_assignment(&action))
+        {
             trace_dropped_action(&action, line!());
             continue;
         }

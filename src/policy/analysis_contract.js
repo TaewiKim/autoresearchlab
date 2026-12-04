@@ -221,17 +221,31 @@ function directorOrder(plan) {
   return order?.work_order_id && asked ? { id: order.work_order_id, asked } : null;
 }
 
+// MEASURED ON cycle-a-20260919, 2026-12-04: Analyst 2372 was opened
+// to audit seed provenance, but interpreted Runner 869 instead. The same
+// rewrite replaced the gate's waiver and transportability assignments.
+// Keep in step with is_gate_analyst_assignment in role_plan_02.rs.
+function gateAnalystAssignment(plan) {
+  const action = plan.planner_metadata?.review_action;
+  if (action?.brief_id !== "gate-review" || typeof action.description !== "string" || !action.description.trim()) return null;
+  return ["methods_followup", "baseline_confounder_waiver_followup", "transportability_decision_followup"].includes(action.type)
+    ? action : null;
+}
+
 function bindAnalystPlan(plan, contract, recovery = null, measurements = []) {
   plan.planner_metadata ||= {};
   const staleContextCleared = clearStaleAnalysisContext(plan, contract.contract_id, measurements[0]);
   const previous = plan.planner_metadata?.analysis_contract;
   const measurementIdentity = (item) => [item.lane_id, item.contract_id];
   const measuredBy = measurements.map(measurementIdentity);
+  const contractMeasured = measurements.length >= CONTRACT_MEASUREMENTS_BEFORE_HOLD;
+  const gateAssignment = contractMeasured ? gateAnalystAssignment(plan) : null;
   const contractBound = previous?.contract_id === contract.contract_id
       && JSON.stringify(plan.assigned_hypotheses) === JSON.stringify([contract.statement])
       && plan.planner_metadata.analysis_contract_binding_version === 7
       && JSON.stringify((plan.planner_metadata.analysis_contract_measurements || []).map(measurementIdentity)) === JSON.stringify(measuredBy)
-      && (contract.operational_spec || plan.followup_description?.includes("--register-spec"));
+      && (contract.operational_spec || plan.followup_description?.includes("--register-spec"))
+      && (!gateAssignment || (plan.action_type === gateAssignment.type && plan.source_brief_id === gateAssignment.brief_id));
   const recoveryBound = !recovery || (plan.planner_metadata?.analysis_contract_recovery?.lane_id === recovery.lane_id
     && JSON.stringify(plan.planner_metadata.analysis_contract_recovery.problems) === JSON.stringify(recovery.analysis_contract_validation.problems));
   if (contractBound && recoveryBound && !staleContextCleared) return false;
@@ -253,7 +267,6 @@ function bindAnalystPlan(plan, contract, recovery = null, measurements = []) {
   // Old scientific assignments must not compete with the canonical contract.
   plan.planner_metadata.blocker_reasons = [];
   plan.analysis_goals = contract.estimands;
-  const contractMeasured = measurements.length >= CONTRACT_MEASUREMENTS_BEFORE_HOLD;
   plan.followup_description = contractMeasured
     ? MEASURED_CONTRACT_INSTRUCTION
     : ANALYST_CONTRACT_INSTRUCTION;
@@ -264,6 +277,14 @@ function bindAnalystPlan(plan, contract, recovery = null, measurements = []) {
     // The measurement is an input to the order, not a replacement for it: the
     // lane keeps the action type and brief its order is recognised by.
     plan.followup_description = `${ordered.asked} This is LabDirector's standing order ${ordered.id}, addressed to this lane: carry out what it asks, within the conditions and limits it states, and report the result for LabDirector.`;
+  } else if (gateAssignment) {
+    plan.action_type = gateAssignment.type;
+    plan.source_brief_id = gateAssignment.brief_id;
+    plan.followup_description = gateAssignment.description;
+    if (plan.planner_metadata.analysis_request?.source === "measured-contract-interpretation") {
+      delete plan.planner_metadata.analysis_request;
+      delete plan.planner_metadata.validation_results;
+    }
   } else if (contractMeasured) {
     // MEASURED ON cycle-a-20260919, 2026-10-29: analyst 1335 was
     // told the contract was already measured, but its assignment still began
@@ -327,10 +348,9 @@ function bindAnalystPlan(plan, contract, recovery = null, measurements = []) {
 // gate_ready=true. They had been dispatched for 10 distinct actions.
 //
 // dispatch-task.md is the task as dispatched. dispatch-binding.json names the
-// contract and the measurements a lane was bound to interpret; the dispatcher
-// holds the same action back only while those are the current ones. A lane
-// that carries out its own assignment has no such record: a director's order
-// and an adopted experiment request count their own attempts
+// contract and the measurements a lane used; the dispatcher holds the same
+// action back only while those are the current ones. A director's order and
+// an adopted experiment request count their own attempts
 // (work_orders.rs, reporting/experiment_requests.js).
 const CANONICAL_TASK_HEADING = "# Canonical analysis assignment";
 const measuredBinding = (contract, measurements) => ({
@@ -348,7 +368,8 @@ function keepDispatchRecord(dir, plan, contract, measurements) {
   const bindingPath = path.join(dir, "dispatch-binding.json");
   const interprets = plan.planner_metadata?.analysis_request?.source === "measured-contract-interpretation"
     && plan.planner_metadata?.review_action?.type !== "author_requested_experiment";
-  if (interprets) writeJson(bindingPath, measuredBinding(contract, measurements));
+  const gateAssignment = measurements.length >= CONTRACT_MEASUREMENTS_BEFORE_HOLD && gateAnalystAssignment(plan);
+  if (interprets || gateAssignment) writeJson(bindingPath, measuredBinding(contract, measurements));
   else fs.rmSync(bindingPath, { force: true });
 }
 

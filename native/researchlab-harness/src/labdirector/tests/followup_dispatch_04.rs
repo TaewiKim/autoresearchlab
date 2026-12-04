@@ -474,3 +474,163 @@ fn changing_paper_counts_do_not_make_a_failed_literature_lineage_unbounded() {
         "the targeted pivot must remain available to advance the cycle"
     );
 }
+
+#[test]
+fn measured_gate_methods_assignment_is_dispatched_after_an_interpretation() {
+    // MEASURED ON cycle-a-20260919, 2026-12-04: Analyst 2372
+    // completed an interpretation of Runner 869 in place of the gate's seed
+    // provenance audit. Its saved dispatch task suppressed the audit while
+    // Runners 874–879 waited for an analyst handoff and no analyst was open.
+    let temp = TempDir::new().unwrap();
+    let paths = build_paths(&temp.path().join(".research-lab"));
+    let cycle = "cycle-a-20260919";
+    let state = state_root(&paths);
+    let health = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src/orchestrator/pipeline_health.js")
+        .canonicalize()
+        .unwrap();
+    let absent_analyst = || -> Value {
+        let output = std::process::Command::new("node")
+            .args(["-e", r#"
+                const { pipelineHealthFindings } = require(process.argv[1]);
+                const findings = pipelineHealthFindings({
+                    cwd: process.argv[2], cycleId: process.argv[3],
+                    now: Date.parse("2026-12-04T01:48:11.083Z"), env: {},
+                });
+                process.stdout.write(JSON.stringify(findings.find(
+                    (finding) => finding.signature === "pipeline_health:awaited_role_absent:analyst"
+                )?.lane_ids ?? []));
+            "#])
+            .arg(&health)
+            .arg(&paths.project_root)
+            .arg(cycle)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let date_contract = |dir: &Path, created_at: u64| {
+        fs::File::options()
+            .write(true)
+            .open(dir.join("lane-contract.json"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(created_at))
+            .unwrap();
+    };
+    let script = paths.project_root.join("src/policy/analysis_contract.js");
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    fs::write(&script, include_str!("../../../../../src/policy/analysis_contract.js")).unwrap();
+    let bind = |arg: &str| -> Value {
+        let output = std::process::Command::new("node")
+            .arg(&script)
+            .arg(&paths.project_root)
+            .arg(cycle)
+            .arg(arg)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    write_json(&state.join(format!("{cycle}-analysis-contract-policy.json")), &json!({
+        "enabled": true, "specs": {"paired_observation_cut_intervention": {"comparator": "chunked_bc"}}
+    })).unwrap();
+    write_json(&state.join(format!("{cycle}-lab-director-hypothesis.json")), &json!({
+        "status": "selected", "selected_hypothesis": {
+            "primary_family": "paired_observation_cut_intervention", "statement": "The paired yaw cut changes the success gap."
+        }
+    })).unwrap();
+    let contract = bind("--current");
+    let measured_by = ["followup-runner-869", "followup-runner-871", "followup-runner-872"];
+    let mut lane_statuses = Vec::new();
+    for lane in measured_by {
+        let dir = lane_root(&paths, cycle, lane);
+        write_json(&dir.join("analysis-contract-preflight.json"), &json!({"contract_id": contract["contract_id"]})).unwrap();
+        write_json(&dir.join("result.json"), &json!({"analysis_contract_validation": {
+            "contract_id": contract["contract_id"], "status": "verified", "evidence_role": "primary"
+        }})).unwrap();
+        lane_statuses.push(json!({"lane_id": lane, "role": "lab-runner", "status": "completed"}));
+    }
+    let mut skipped = Vec::new();
+    for (number, created_at) in [
+        (877, 1_796_210_412),
+        (874, 1_796_113_892),
+        (875, 1_796_114_071),
+        (876, 1_796_114_267),
+        (878, 1_796_235_763),
+        (879, 1_796_318_724),
+    ] {
+        let lane = format!("followup-runner-{number}");
+        create_lane_contract(&paths, cycle, &lane, "lab-runner", "external-driver", "driver-exec", "wait for a handoff").unwrap();
+        date_contract(&lane_root(&paths, cycle, &lane), created_at);
+        lane_statuses.push(json!({"lane_id": lane, "role": "lab-runner", "status": "pending"}));
+        skipped.push(json!({
+            "lane_id": lane, "awaited_role": "analyst",
+            "reason": "waiting-for-analyst-handoff no_completed_analyst_handoff=true",
+            "clears_when": "an analyst lane completes and emits a handoff"
+        }));
+    }
+    write_json(&plans_root(&paths).join(format!("{cycle}-run-summary.json")), &json!({
+        "pass_summaries": [{"skipped": skipped}]
+    })).unwrap();
+    let run_state = state.join(format!("{cycle}-cycle-run-state.json"));
+    write_json(&run_state, &json!({"lane_statuses": lane_statuses})).unwrap();
+    write_stage_gate_search_inputs(&paths, cycle);
+    write_stage_gate_kg(&paths, cycle);
+    let description = "Audit seed generation and qualification. If contemporaneous provenance is unavailable, use a prospectively specified independent fit-seed schedule and regenerate paired rollouts.";
+    write_json(&state.join(format!("{cycle}-gate-review.json")), &json!({
+        "hypothesis_gate_passed": true, "recommended_followup_actions": [{
+            "type": "methods_followup", "preferred_role": "analyst", "target_rubric": "gate_independence",
+            "priority": "high", "description": description, "latest_validation_lane_id": "followup-runner-872"
+        }]
+    })).unwrap();
+    let dispatch_audit = || {
+        dispatch_followup_lanes(&paths, cycle, 4).unwrap().into_iter()
+            .find(|lane| lane["role"] == "analyst" && lane["source_brief_id"] == "gate-review")
+    };
+    let first = dispatch_audit().expect("the gate requests an analyst audit");
+    let first_id = first["lane_id"].as_str().unwrap();
+    let first_dir = lane_root(&paths, cycle, first_id);
+    let mut first_plan = read_json(&first_dir.join("role-plan.json")).unwrap();
+    first_plan["action_type"] = json!("runner_result_interpretation_followup");
+    first_plan["source_brief_id"] = json!("followup-runner-869");
+    write_json(&first_dir.join("role-plan.json"), &first_plan).unwrap();
+    fs::rename(first_dir.join("task.md"), first_dir.join("dispatch-task.md")).unwrap();
+    fs::write(first_dir.join("task.md"), "# Canonical analysis assignment\n\nInterpret Runner 869.").unwrap();
+    write_json(&first_dir.join("dispatch-binding.json"), &json!({
+        "contract_id": contract["contract_id"], "measured_by": measured_by
+    })).unwrap();
+    write_json(&first_dir.join("final-status.json"), &json!({
+        "status": "completed", "completed_at": "2026-12-03T18:48:20Z"
+    })).unwrap();
+    date_contract(&first_dir, 1_796_319_987);
+    lane_statuses.push(json!({"lane_id": first_id, "role": "analyst", "status": "completed"}));
+    let latest = "followup-analyst-2379";
+    create_lane_contract(&paths, cycle, latest, "analyst", "codex-agent", "read-write-scoped", "interpret Runner 869").unwrap();
+    let latest_dir = lane_root(&paths, cycle, latest);
+    date_contract(&latest_dir, 1_796_326_361);
+    write_json(&latest_dir.join("final-status.json"), &json!({
+        "status": "completed", "completed_at": "2026-12-03T19:39:30Z"
+    })).unwrap();
+    lane_statuses.push(json!({"lane_id": latest, "role": "analyst", "status": "completed"}));
+    write_json(&run_state, &json!({"lane_statuses": lane_statuses})).unwrap();
+    let waiters: Vec<_> = skipped.iter().map(|item| &item["lane_id"]).collect();
+    assert_eq!(absent_analyst(), json!(waiters));
+
+    let retry = dispatch_audit().expect("Runner 869's interpretation did not answer the gate audit");
+    let retry_id = retry["lane_id"].as_str().unwrap();
+    assert_ne!(first_id, retry_id);
+    bind(retry_id);
+    let retry_dir = lane_root(&paths, cycle, retry_id);
+    date_contract(&retry_dir, 1_796_348_891);
+    assert_eq!(absent_analyst(), json!([]));
+    let plan = read_json(&retry_dir.join("role-plan.json")).unwrap();
+    assert_eq!(plan["action_type"], "methods_followup");
+    assert_eq!(plan["source_brief_id"], "gate-review");
+    let assigned = plan["followup_description"].as_str().unwrap();
+    assert!(assigned.starts_with(description));
+    assert!(assigned.contains("runs no further primary execution of this measurement specification"));
+    assert!(assigned.contains("analysis_evidence_role=supporting"));
+
+    write_json(&retry_dir.join("final-status.json"), &json!({"status": "completed"})).unwrap();
+    assert!(dispatch_audit().is_none(), "an analyst assigned the audit already completed");
+}

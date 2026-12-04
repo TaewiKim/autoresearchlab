@@ -1874,8 +1874,7 @@ pub fn existing_task_signatures(paths: &AppPaths, cycle_id: &str) -> Result<Hash
 pub(crate) const REBOUND_DISPATCH_BINDING: &str = "dispatch-binding.json";
 pub(crate) const REBOUND_DISPATCH_TASK: &str = "dispatch-task.md";
 
-/// Signatures of the tasks that were dispatched to analyst lanes and then
-/// rebound to the interpretation of the current measurement.
+/// Dispatch signatures of analyst tasks bound to the current measurement.
 ///
 /// The analysis contract (src/policy/analysis_contract.js) rewrites an analyst
 /// lane's task.md with the canonical assignment, and task.md is this
@@ -1891,8 +1890,8 @@ pub(crate) const REBOUND_DISPATCH_TASK: &str = "dispatch-task.md";
 ///
 /// The binding keeps the dispatched task beside the lane and names the
 /// contract and measurements it bound the lane to. While those are still the
-/// current ones, an action whose lane delivered that interpretation is not
-/// dispatched again; a new contract or a new measurement opens it once more.
+/// current ones, the dispatcher recognizes an answered action. A new
+/// contract or a new measurement opens it once more.
 /// A lane that failed or was aborted delivered nothing and holds nothing back.
 pub(crate) fn rebound_dispatch_signatures(
     lane_dirs: &[PathBuf],
@@ -1919,6 +1918,22 @@ pub(crate) fn rebound_dispatch_signatures(
             .is_some_and(|status| status.get("status").and_then(Value::as_str) != Some("completed"))
         {
             continue;
+        }
+        // MEASURED ON cycle-a-20260919, 2026-12-04: Analyst 2372's
+        // completion was for interpreting Runner 869. Treating its original
+        // dispatch signature as answered dropped the gate's seed provenance
+        // audit on every pass, along with other gate analysis assignments.
+        if let Ok(plan) = read_json(&lane_dir.join("role-plan.json")) {
+            if let Some(action) = plan
+                .pointer("/planner_metadata/review_action")
+                .filter(|action| is_gate_analyst_assignment(action))
+            {
+                if plan.get("action_type") != action.get("type")
+                    || plan.get("source_brief_id") != action.get("brief_id")
+                {
+                    continue;
+                }
+            }
         }
         let Ok(body) = fs::read_to_string(lane_dir.join(REBOUND_DISPATCH_TASK)) else {
             continue;
