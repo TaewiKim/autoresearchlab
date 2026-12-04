@@ -20,9 +20,11 @@ function asArray(value) {
   return Array.isArray(value) ? value : value == null ? [] : [value];
 }
 
+// The braces of \textbackslash{} are written after the text's own braces are
+// escaped; written first, they printed as "\{}" behind every backslash.
 function latexEscape(value) {
   return String(value || "")
-    .replace(/\\/g, "\\textbackslash{}")
+    .replace(/\\/g, "\u0001")
     .replace(/&/g, "\\&")
     .replace(/%/g, "\\%")
     .replace(/\$/g, "\\$")
@@ -42,7 +44,33 @@ function latexEscape(value) {
     .replace(/\u2264/g, "$\\le$")
     .replace(/\u2265/g, "$\\ge$")
     .replace(/\u2248/g, "$\\approx$")
-    .replace(/\u00b0/g, "$^{\\circ}$");
+    .replace(/\u00b0/g, "$^{\\circ}$")
+    .replace(/\u0001/g, "\\textbackslash{}");
+}
+
+// Math the author writes between $...$ in an algorithm or a table cell is
+// kept as TeX; every other character is escaped. A command that reads or
+// writes files, or redefines one, is not math, and the span is escaped whole.
+const UNSAFE_MATH = /\\(?:input|include|openin|openout|read|write|immediate|def|edef|gdef|xdef|let|catcode|csname|newcommand|renewcommand|special|usepackage|documentclass|end|begin)\b/;
+
+function latexWithMath(value) {
+  return String(value || "").split(/(\$[^$\n]+\$)/g)
+    .map((part, index) => (index % 2 === 1 && !UNSAFE_MATH.test(part) ? part : latexEscape(part)))
+    .join("");
+}
+
+// A caption that opens with a **bold title** prints the title in bold.
+function captionTex(caption) {
+  const text = String(caption || "");
+  const boldOpening = /^\*\*([^*]+)\*\*([\s\S]*)$/.exec(text);
+  return boldOpening ? `\\textbf{${latexEscape(boldOpening[1])}}${latexEscape(boldOpening[2])}` : latexEscape(text);
+}
+
+// A column whose every body cell holds a number is set flush right, so that
+// the digits of the values a reader compares line up.
+function numericColumn(rows, column) {
+  const cells = rows.slice(1).map((row) => String(row[column] ?? "").trim()).filter(Boolean);
+  return cells.length > 0 && cells.every((cell) => /\d/.test(cell) && !/[A-Za-z]{4,}/.test(cell));
 }
 
 function venueLatexTemplate(paper) {
@@ -93,6 +121,24 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}, { floatAt
     number: index + 1,
     label: `fig:${String(figure?.id || `figure-${index + 1}`).replace(/[^A-Za-z0-9:-]/g, "-")}`,
   })).filter(({ figure }) => figure?.path && fs.existsSync(path.resolve(String(figure.path))));
+  // OWNER DECISION 2026-12-04: the main text carries tables and algorithms.
+  // MEASURED ON cycle-a-20260919, 2026-12-04: the paper printed
+  // three figures and nothing else -- no table, no algorithm -- because this
+  // renderer had no way to print one; every table the author wrote went to the
+  // supplement (S1 to S7), and the body ended on page 5 of the 8 the venue
+  // allows. A table is printed from the CSV the author's generator wrote
+  // (authored.js reads it into `rows`); an algorithm from its steps.
+  const floatLabel = (prefix, id, index) => `${prefix}:${String(id || `${prefix}-${index + 1}`).replace(/[^A-Za-z0-9:-]/g, "-")}`;
+  const tableEntries = asArray(paper?.tables).map((table, index) => ({
+    table,
+    number: index + 1,
+    label: floatLabel("tab", table?.id, index),
+  })).filter(({ table }) => Array.isArray(table?.rows) && table.rows.length >= 2 && Array.isArray(table.rows[0]));
+  const algorithmEntries = asArray(paper?.algorithms).map((algorithm, index) => ({
+    algorithm,
+    number: index + 1,
+    label: floatLabel("alg", algorithm?.id, index),
+  })).filter(({ algorithm }) => asArray(algorithm?.steps).some((step) => String(step?.text ?? step ?? "").trim()));
   const referenceEntries = asArray(paper?.references).map((item, index) => ({
     item,
     key: String(item?.key || `ref${index + 1}`).replace(/[^A-Za-z0-9:-]/g, "") || `ref${index + 1}`,
@@ -107,6 +153,10 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}, { floatAt
       if (!byFigureId.has(String(id))) byFigureId.set(String(id), label);
     }
   }
+  const byTable = new Map(tableEntries.flatMap(({ table, number, label }) => [[String(table.id || ""), label], [String(number), label]]));
+  const byAlgorithm = new Map(algorithmEntries.flatMap(({ algorithm, number, label }) => [[String(algorithm.id || ""), label], [String(number), label]]));
+  byTable.delete("");
+  byAlgorithm.delete("");
   // "Figure 2b" cites panel b of Figure 2: the letter is kept behind the number.
   const figureReference = (target) => {
     const whole = byFigureId.get(target) || byFigureNumber.get(target);
@@ -155,20 +205,75 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}, { floatAt
         `\\end{${float}}`,
       ].join("\n")];
     }));
+  // A table prints its caption above it, as the venues' classes set tables,
+  // and an algorithm its caption in its top rule. Each is numbered as it is
+  // listed, the number the text calls it by.
+  const bodyMark = referenceEntries.length ? [BODY_PAGE_MARK] : [];
+  for (const { table, number, label } of tableEntries) {
+    const width = Math.max(...table.rows.map((row) => (Array.isArray(row) ? row.length : 0)));
+    const rows = table.rows.map((row) => Array.from({ length: width }, (_, column) => latexWithMath(Array.isArray(row) ? row[column] ?? "" : "")));
+    const align = Array.from({ length: width }, (_, column) => (column > 0 && numericColumn(table.rows, column) ? "r" : "l")).join("");
+    const float = table.span === "text" ? "table*" : "table";
+    const line = (cells) => `${cells.join(" & ")} \\\\`;
+    figureBlocks.set(label, [
+      `\\setcounter{table}{${number - 1}}`,
+      `\\begin{${float}}[t]`,
+      "\\centering",
+      `\\caption{${captionTex(table.caption)}}`,
+      `\\label{${label}}`,
+      "\\small",
+      // A table wider than its column is set at the column's width.
+      `\\resizebox{\\ifdim\\width>\\linewidth\\linewidth\\else\\width\\fi}{!}{%`,
+      `\\begin{tabular}{${align}}`,
+      "\\toprule",
+      line(rows[0]),
+      "\\midrule",
+      ...rows.slice(1).map(line),
+      "\\bottomrule",
+      "\\end{tabular}}",
+      ...bodyMark,
+      `\\end{${float}}`,
+    ].join("\n"));
+  }
+  for (const { algorithm, number, label } of algorithmEntries) {
+    const io = (command, items) => (asArray(items).length
+      ? [`\\${command} ${asArray(items).map((item) => latexWithMath(item)).join("; ")}`] : []);
+    figureBlocks.set(label, [
+      `\\setcounter{algorithm}{${number - 1}}`,
+      "\\begin{algorithm}[t]",
+      `\\caption{${captionTex(algorithm.caption)}}`,
+      `\\label{${label}}`,
+      "\\begin{algorithmic}[1]",
+      ...io("Require", algorithm.inputs),
+      ...io("Ensure", algorithm.outputs),
+      ...asArray(algorithm.steps).map((step) => {
+        const text = String(step?.text ?? step ?? "").trim();
+        const depth = Math.max(0, Math.min(6, Math.floor(Number(step?.depth) || 0)));
+        return text ? `\\State ${depth ? `\\hspace*{${depth}\\algorithmicindent}` : ""}${latexWithMath(text)}` : null;
+      }).filter(Boolean),
+      "\\end{algorithmic}",
+      ...bodyMark,
+      "\\end{algorithm}",
+    ].join("\n"));
+  }
   const citedLabels = [];
-  const wideLabels = new Set(figureEntries.filter(({ figure }) => figure.span === "text").map(({ label }) => label));
+  const wideLabels = new Set(figureEntries.filter(({ figure }) => figure.span === "text").map(({ label }) => label)
+    .concat(tableEntries.filter(({ table }) => table.span === "text").map(({ label }) => label)));
   const probeCited = new Set();
   let inBody = false;
   const renderText = (value) => String(value || "")
-    .split(/(\[[\w:-]+\]|\b(?:Figure|Fig\.)[ \t]+[\w-]+(?::[\w-]+)*)/g)
+    .split(/(\[[\w:-]+\]|\b(?:Figure|Fig\.|Table|Algorithm|Alg\.)[ \t]+[\w-]+(?::[\w-]+)*)/g)
     .map((token, index) => {
       if (index % 2 === 0) return latexEscape(token);
       if (token.startsWith("[")) {
         const key = citationKeys.get(token.slice(1, -1));
         return key ? `\\cite{${key}}` : latexEscape(token);
       }
-      const [, prefix, target] = /^(Figure|Fig\.)[ \t]+(.+)$/.exec(token);
-      const reference = figureReference(target);
+      const [, prefix, target] = /^(Figure|Fig\.|Table|Algorithm|Alg\.)[ \t]+(.+)$/.exec(token);
+      const numbered = prefix === "Table" ? byTable : prefix === "Figure" || prefix === "Fig." ? null : byAlgorithm;
+      const reference = numbered
+        ? (numbered.get(target) ? { label: numbered.get(target), panel: "" } : null)
+        : figureReference(target);
       if (!reference) return latexEscape(token);
       citedLabels.push(reference.label);
       // The page of the first citation in the body, for the probe.
@@ -255,7 +360,9 @@ function renderVenuePaperTex(paper, template, recordFigure = () => {}, { floatAt
       .filter(Boolean);
     return `\\bibitem{${key}} ${latexEscape(parts.join(". "))}.${doi}`;
   });
-  const extraPackages = ["graphicx", "url"]
+  const extraPackages = ["graphicx", "url",
+    ...(tableEntries.length ? ["booktabs"] : []),
+    ...(algorithmEntries.length && !loadsPackage(template.preamble, "algorithmic") ? ["algorithm", "algpseudocode"] : [])]
     .filter((name) => !loadsPackage(template.preamble, name))
     .map((name) => `\\usepackage{${name}}`);
   // A link is drawn on screen with a coloured frame unless the venue's

@@ -30,7 +30,7 @@ const { panelEvidence } = require("./figure_build");
 const GUIDE_PATH = "docs/writing-guide/how_to_write_a_paper_v15.md";
 // OWNER DECISION 2026-12-03: writing and figures that would not carry the paper
 // past its first reading hold it. The harness's own presentation standard
-// defines that bar (first-reading tests G1 to G6, writing W1 to W8, figures F1
+// defines that bar (first-reading tests G1 to G6, writing W1 to W9, figures F1
 // to F10, each scored 1 to 5 with 4 the bar), and the same independent reviewer
 // judges it on the same render. MEASURED ON cycle-a-20260919,
 // 2026-12-03: the reviewer gave all four figures of paper v0215 "yes" and

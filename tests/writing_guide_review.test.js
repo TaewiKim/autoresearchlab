@@ -222,7 +222,7 @@ test("a review with only minor findings and every previous finding fixed passes"
 // OWNER DECISION 2026-12-03: writing and figures that would not carry the paper
 // past its first reading hold it. The harness's own presentation standard
 // (docs/presentation-standard.md) defines the bar: first-reading tests G1 to
-// G6, writing W1 to W8, figures F1 to F10, 1 to 5 with 4 the bar.
+// G6, writing W1 to W9, figures F1 to F10, 1 to 5 with 4 the bar.
 function standardLab({ guide = true } = {}) {
   const made = lab({ guide });
   const docs = path.join(path.dirname(made.root), "docs");

@@ -186,6 +186,7 @@ function buildPaperReviewComments(paper, rubric, editorialRisk = null) {
     figure_design_process: ["figures_tables", "Every figure is designed from a brief against alternatives, drawn with the paper's one style sheet and critiqued at printed size before it is finished (presentation standard, sections 1 and 4.1)."],
     figure_captions_and_panel_citations: ["figures_tables", "Every panel is cited in the text at the sentence it supports, and every caption opens with a bold title phrase and describes each panel by its letter (writing guide section 8.8)."],
     venue_page_limit: ["venue_format", "The body of the compiled paper ends within the venue's page limit, and every figure fits a page with its caption (writing guide section 8.8, section 10 step 3)."],
+    tables_and_algorithms: ["figures_tables", "The main text states its procedure as an algorithm and prints the values it compares in tables built from committed results, each cited in the text (OWNER DECISION 2026-12-04; writing guide R20, section 8.8)."],
     data_code_availability: ["data_code_availability", "Data and code availability is stated with stable identifiers."],
     writing_guide_text: ["writing_guide", "An independent reviewer read the rendered paper against the owner's writing guide v15 (docs/writing-guide/author.md); each item names its rule and where it is."],
     writing_guide_figures: ["figures_tables", "An independent reviewer read every figure against the writing guide's figure protocol (section 8, docs/writing-guide/illustrator.md); each item names its rule and figure."],

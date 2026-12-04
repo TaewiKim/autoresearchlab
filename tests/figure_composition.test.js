@@ -391,16 +391,26 @@ test("the body of the compiled paper ends within the venue's page limit", (t) =>
   assert.deepEqual(pageLimitReasons(paper({ length_limit: "none", body_page_limit: null }, build(5))), []);
   assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 4 }, { attempted: true, passed: false })), []);
   assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 4 }, undefined)), []);
-  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 8 }, build(6, { floats_too_large: 2 }))), [
+  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 8 }, build(7, { floats_too_large: 2 }))), [
     "Section 8.8 (Space): 2 floats are taller than the page in the compiled paper; a figure and its caption fit on one page",
   ]);
 
   const { paperRubric } = require("../src/reporting/document_reviews");
   // OWNER DECISION 2026-12-04: a paper has no blank space.
-  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 8 }, build(6, { blank_space: [] }))), []);
-  const blank = pageLimitReasons(paper({ body_page_limit: 8 }, build(6, { blank_space: [{ page: 5, column: "right", blank_fraction: 0.62 }] })));
+  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 8 }, build(7, { blank_space: [] }))), []);
+  const blank = pageLimitReasons(paper({ body_page_limit: 8 }, build(7, { blank_space: [{ page: 5, column: "right", blank_fraction: 0.62 }] })));
   assert.equal(blank.length, 1);
   assert.match(blank[0], /^Section 8\.8 \(Space\): page 5 of the compiled paper leaves 62% of its right column empty; a paper has no blank space before its last page/);
+  // OWNER DECISION 2026-12-04: a paper uses the space its venue gives it.
+  // One page short of the limit is a finished paper; two pages short leaves
+  // out evidence the venue had room for, and the reason says what is missing.
+  assert.deepEqual(pageLimitReasons(paper({ body_page_limit: 8 }, build(7))), []);
+  const short = pageLimitReasons({
+    ...paper({ body_page_limit: 8 }, build(5)),
+    supplementary_material: [{ id: "S1", kind: "table" }, { id: "S2", kind: "protocol" }],
+  });
+  assert.equal(short.length, 1);
+  assert.match(short[0], /^Section 8\.8 \(Space\): the body of the compiled paper ends on page 5 and the venue allows 8; .*as an algorithm \(the paper has none\), print the values the text compares in a table \(the paper has none\), .*supplement \(S1, S2\), .*never pad/);
   const rubric = paperRubric(paper({ body_page_limit: 8 }, build(9)));
   const item = rubric.find(({ name }) => name === "venue_page_limit");
   assert.deepEqual([item.score, item.blocking, item.reasons.length], [80, true, 1]);

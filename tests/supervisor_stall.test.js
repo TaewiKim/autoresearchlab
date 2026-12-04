@@ -20,6 +20,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const test = require("node:test");
+const { CITES_MAIN_FLOATS, MAIN_FLOATS, LANE_FLOATS, writeLaneFloats } = require("./helpers/main_floats");
 
 const {
   MILESTONE_IDS,
@@ -474,7 +475,7 @@ test("document review keeps the integrated figure set through scoped repairs and
   const rebuild = () => {
     const authored = collectAuthoredDocument({ root, cycleId: CYCLE });
     const document = applyAuthoredDocument({
-      ...output,
+      ...output, ...MAIN_FLOATS,
       title: "Paired observation cuts change the policy gap",
       abstract: { background: prose, methods: prose, results: `The correlation was 0.984. ${prose}`, interpretation: prose },
       results: [...figures.map(({ id }, index) => `Figure ${index + 1} (${id}) shows the measured contrast for each eligible fit on the shared panel of starts.`),
@@ -583,7 +584,7 @@ test("document review advances when figure verdicts read the pinned inputs", (t)
   }));
   const prose = "The paired comparison holds each physical start and checkpoint fixed and measures two policies under each convention.";
   const paper = applyAuthoredDocument({
-    ...pair,
+    ...pair, ...MAIN_FLOATS,
     target_venue: { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines",
       checked_on: "2026-12-03", format: { figure_submission: "direct_image_files" },
       standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-03", acceptance_rate: 0.85,
@@ -736,7 +737,7 @@ test("document review keeps verified panels when citation-only work returned a r
   const manifestPath = path.join(root, "figure-deck.json");
   writeJson(manifestPath, { pptx_generation_method: "python-pptx", slides: [] });
   const basePaper = {
-    ...output,
+    ...output, ...MAIN_FLOATS,
     title: "Paired observation cuts change the policy gap",
     abstract: { background: prose, methods: prose, results: `The correlation was 0.984. ${prose}`, interpretation: prose },
     references: Array.from({ length: 5 }, (_, index) => ({
@@ -880,14 +881,15 @@ require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " 
   const title = "A paired observation audit measures the policy gap";
   const actionType = "paper_high_impact_followup";
   lane("followup-illustrator-49", "paper_integration_followup", 148, { figures });
-  lane("followup-author-89", actionType, 147, {
+  writeLaneFloats(lane("followup-author-89", actionType, 147, {
     contribution_type: "method", controls_that_reproduce_the_result: [],
     supplementary_material: [{ id: "S1", kind: "table", title: "Model feasibility", source_artifact: csv }],
     manuscript: {
       title,
       abstract: { background: prose, methods: prose, results: `The correlation was 0.984. ${prose}`, interpretation: prose },
+      ...LANE_FLOATS,
       sections: [
-        { heading: "Results", body: [...figures.map(({ id }) => `Figure ${id} shows the measured contrast across eligible physical starts.`),
+        { heading: "Results", body: [CITES_MAIN_FLOATS, ...figures.map(({ id }) => `Figure ${id} shows the measured contrast across eligible physical starts.`),
           ...Array(12).fill(prose)].join("\n\n") },
         { heading: "Data and Code Availability", body: `The repository contains the data and scripts that regenerate the reported statistics. ${prose} The supplement links each figure to its analysis table and provides the command to rebuild it.` },
       ],
@@ -895,7 +897,7 @@ require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " 
         title: `Indexed study ${n}`, type: "article", pmid: String(n + 1), cited_by_count: 300,
       })),
     },
-  });
+  }));
   const first = build();
   const review = () => buildPaperReview({ cwd, cycleId: CYCLE, documentArtifacts: first }).review;
   writeState(cwd, "report-review", { ts: gateReview.ts, report_path: first.report_path, report_gate_passed: true });
@@ -1108,7 +1110,7 @@ test("completed document drafts leave submitted work available for the paper gat
     figure_id: "figure-1-primary-signal", ppt_text_boxes: [],
   }] });
   const paper = applyAuthoredDocument({
-    ...pair,
+    ...pair, ...MAIN_FLOATS,
     target_venue: { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines",
       checked_on: "2026-12-02", format: { figure_submission: "direct_image_files" },
       standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-02", acceptance_rate: 0.85,
@@ -1205,7 +1207,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
       claim_carried: prose, ...COMPOSITE, layout_check: { text_overlaps: 0, text_over_data_overlaps: 0, clipped_artists: 0, min_font_pt: 8 } };
   });
   const base = {
-    ...pair,
+    ...pair, ...MAIN_FLOATS,
     target_venue: { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines",
       checked_on: "2026-12-02", format: { figure_submission: "direct_image_files" },
       standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-02", acceptance_rate: 0.85,
@@ -1430,7 +1432,7 @@ test("an author can resolve a caption finding after the full figure set has been
   const { renderPaperTex } = require("../src/reporting/document_artifacts/renderers");
   const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
   const publish = () => {
-    const paper = applyAuthoredDocument({ ...pair,
+    const paper = applyAuthoredDocument({ ...pair, ...MAIN_FLOATS,
       target_venue: { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines",
         checked_on: "2026-12-03", format: { figure_submission: "direct_image_files" },
         standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-03", acceptance_rate: 0.85,
@@ -1633,7 +1635,7 @@ test("the same paper can clear referee churn through its submitted reproducibili
   zip(draft, false);
   const { renderPaperTex } = require("../src/reporting/document_artifacts/renderers");
   const publish = () => {
-    const paper = applyAuthoredDocument({ ...pair, evaluation_scale: { matches_venue_norm: true },
+    const paper = applyAuthoredDocument({ ...pair, ...MAIN_FLOATS, evaluation_scale: { matches_venue_norm: true },
       data_code_availability: ["The archive reproduction.zip contains the input tables and analysis scripts. Its README maps the supplementary labels to their files. Run the analysis from the archive directory to recompute the paired contrasts and intervals from the included outcomes."],
       category_normalized_tests: [], validation_panels: [],
       paper_pdf_build: { passed: true, body_pages: 5 },
@@ -1702,7 +1704,7 @@ test("the same paper can clear referee churn through its submitted reproducibili
 
   const repair = finish("followup-author-339", "paper_high_impact_followup", 1, {}, {
     status: "submitted", reproduction_archive: "reproduction.zip",
-    target_venue: { ...venue, format: { ...venue.format, body_page_limit: 8 } },
+    target_venue: { ...venue, format: { ...venue.format, body_page_limit: 6 } },
   });
   const archive = zip(repair, true);
   t.mock.timers.setTime(now + 2 * MINUTE);
@@ -1833,7 +1835,7 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
   finish("followup-author-338", FULL_DRAFT_ACTION, -150, stage(key), {
     status: "submitted", contribution_type: "method", controls_that_reproduce_the_result: [],
     target_venue: { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines", checked_on: "2026-12-03",
-      format: { figure_submission: "direct_image_files", body_page_limit: 8 },
+      format: { figure_submission: "direct_image_files", body_page_limit: 6 },
       standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-03", acceptance_rate: 0.85,
         evaluation_norm: { described: "Matched policy comparisons" }, accepts_contribution_types: ["method"] } },
     manuscript: { title: "Paired observation cuts change the policy gap", sections: body(false),
@@ -1846,7 +1848,7 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
   finish("followup-illustrator-220", FULL_FIGURE_SET_ACTION, -63, figureStage, { status: "submitted", figures: figures(1), ...DRAWN_SET });
   const { renderPaperTex } = require("../src/reporting/document_artifacts/renderers");
   const publish = () => {
-    const paper = applyAuthoredDocument({ ...pair, evaluation_scale: { matches_venue_norm: true },
+    const paper = applyAuthoredDocument({ ...pair, ...MAIN_FLOATS, evaluation_scale: { matches_venue_norm: true },
       data_code_availability: [`The results and executable scripts are archived with the paired values. ${prose}`],
       category_normalized_tests: [], validation_panels: [],
       paper_pdf_build: { passed: true, body_pages: 5 },

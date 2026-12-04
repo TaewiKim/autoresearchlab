@@ -90,6 +90,7 @@ it.
 | **W6** | Sentences | A concrete subject and an active verb; one idea per sentence; terms defined at first use and never renamed; exact quantities in place of adjectives | Noun stacks; "significantly" without a test; three names for one configuration; hedges stacked on a measured number |
 | **W7** | Economy | Nothing said twice; length fits the venue and the weight of each part; the methods can be reproduced and are no longer than that needs | Padding to length; a discussion that repeats the results; a body far short of the venue's limit while verified results go unused |
 | **W8** | Finish | Consistent notation, units, tense and reference format; no placeholder, internal identifier, path or typesetting fault on any page; floats near their first citation | A figure three pages from its citation; an overfull line; "TODO"; a file path in a caption |
+| **W9** | Tables and algorithms | The procedure the paper introduces or runs is stated as a numbered algorithm a reader could implement; the values the text compares, and every system where the systems split, are printed in a table built from committed results; each is cited in the sentence that reads it, and the body spends the venue's pages on this evidence | A method told only in prose; a comparison read off bars; exact values only in the supplement; a table that repeats a figure; a body pages short of the limit (owner decision 2026-12-04) |
 
 ## 4. Figures
 

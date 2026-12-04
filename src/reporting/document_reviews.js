@@ -3,6 +3,7 @@
 const fs = require("fs");
 const {
   guideChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, figureTextReasons, pageLimitReasons,
+  tableAndAlgorithmReasons,
 } = require("./document_reviews/guide_checks");
 const { figureBuildReasons, unbuiltFigures, mixedStyleReasons } = require("./document_reviews/figure_build");
 const { figureDesignReasons } = require("./document_reviews/figure_design");
@@ -651,6 +652,7 @@ function paperRubric(paper) {
   // A deck venue's panels are slides, cited as figures and captioned there.
   const figureText = venueUsesDirectFigureInsertion(paper) ? figureTextReasons(paper) : { reasons: [], findings: 0 };
   const pageLimit = pageLimitReasons(paper);
+  const tablesAndAlgorithms = tableAndAlgorithmReasons(paper);
   const figureCount = venueUsesDirectFigureInsertion(paper)
     ? asArray(paper?.figures).length
     : Math.max(asArray(paper?.figure_panels).length, asArray(paper?.tables_and_figures).length);
@@ -736,6 +738,12 @@ function paperRubric(paper) {
     {
       ...scoreItem("venue_page_limit", Math.max(0, 100 - pageLimit.length * 20), pageLimit),
       blocking: pageLimit.length > 0,
+    },
+    {
+      // The author's: the tables and algorithms are written in the manuscript
+      // (requests.js paperAuthorRubric).
+      ...scoreItem("tables_and_algorithms", Math.max(0, 100 - tablesAndAlgorithms.length * 20), tablesAndAlgorithms),
+      blocking: tablesAndAlgorithms.length > 0,
     },
     scoreItem(
       "data_code_availability",

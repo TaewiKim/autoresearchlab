@@ -24,6 +24,7 @@ const { figureSourceTables } = require("../figure_sources");
 const { fileSha256 } = require("../document_reviews/guide_review");
 const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, writerLanes } = require("../document_reviews/writing_rounds");
 const { zipMemberNames } = require("../../shared/zip_members");
+const { laneTables } = require("./main_tables");
 
 function asArray(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -289,7 +290,8 @@ function foldAuthoredResults(entries, drawnFigures = []) {
     if (revision && typeof revision === "object") {
       for (const [key, value] of Object.entries(revision)) {
         if (supplied(key, value)) {
-          manuscript[key] = value;
+          // A table's CSV is named by a path inside this lane (main_tables.js).
+          manuscript[key] = key === "tables" ? laneTables(entry.path, value) : value;
           published = true;
         }
       }
@@ -735,6 +737,15 @@ function applyAuthoredDocument(paper, authored) {
           .map((item) => `${item.id}: ${item.title || "supplementary table"}`),
       );
   }
+  // The tables and algorithms of the main text (venue_tex.js); the inventory
+  // lists the tables with the figures.
+  if (asArray(manuscript?.tables).length) {
+    paper.tables = asArray(manuscript.tables);
+    paper.tables_and_figures = asArray(paper.tables_and_figures).concat(
+      paper.tables.map((table, index) => `Table ${table.id || index + 1}: ${table.caption || "table"}`),
+    );
+  }
+  if (asArray(manuscript?.algorithms).length) paper.algorithms = asArray(manuscript.algorithms);
   if (asArray(authored.numbers_manifest).length) {
     paper.numbers_manifest = authored.numbers_manifest;
   }

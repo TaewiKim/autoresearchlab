@@ -459,6 +459,22 @@ function pageLimitReasons(paper) {
       + " target_venue.format.body_page_limit, the number of pages the venue allows the body of this submission,"
       + ` so that the compiled paper (its body ends on page ${body}) is checked against it`);
   }
+  // OWNER DECISION 2026-12-04: a paper uses the space its venue gives it.
+  // MEASURED ON cycle-a-20260919, 2026-12-04: the body (2,340
+  // words, three figures, no table, no algorithm) ended on page 5 of the 8 the
+  // venue allows, while the supplement held seven items, four of them tables.
+  // A body that ends two pages or more short of the limit leaves out evidence
+  // the venue had room for; one page short is a finished paper.
+  if (Number.isInteger(limit) && limit > 0 && body <= limit - 2) {
+    const tables = asArray(paper?.tables).filter((table) => Array.isArray(table?.rows)).length;
+    const algorithms = asArray(paper?.algorithms).length;
+    const supplement = asArray(paper?.supplementary_material).map((item) => item?.id).filter(Boolean);
+    reasons.push(`Section 8.8 (Space): the body of the compiled paper ends on page ${body} and the venue allows ${limit};`
+      + " a submission spends the space its venue gives it on evidence a reader needs to check the claim: state the procedure"
+      + ` as an algorithm${algorithms ? "" : " (the paper has none)"}, print the values the text compares in a table${tables ? "" : " (the paper has none)"},`
+      + ` bring into the main text the results a reviewer would ask for that now sit only in the supplement${supplement.length ? ` (${supplement.join(", ")})` : ""},`
+      + " and give each figure the sentences its panels support; never pad, repeat a result, or lengthen a caption to fill a page");
+  }
   const oversize = Number(build.floats_too_large) || 0;
   if (oversize) {
     reasons.push(`Section 8.8 (Space): ${oversize} ${oversize === 1 ? "float is" : "floats are"} taller than the page in the compiled paper;`
@@ -478,7 +494,78 @@ function pageLimitReasons(paper) {
   return reasons;
 }
 
+// "Table 2" and "Algorithm 1" cite the table or algorithm of that id or of
+// that place in the list (venue_tex.js resolves both).
+function citesNumbered(prose, word, id, number) {
+  const names = [...new Set([String(id || ""), String(number)].filter(Boolean))]
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(`\\b${word}[ \\t]+(?:${names.join("|")})(?![\\w-])`).test(prose);
+}
+
+// OWNER DECISION 2026-12-04: the main text carries tables and algorithms.
+// MEASURED ON cycle-a-20260919, 2026-12-04: three figures and no
+// table or algorithm; the guide's R20 sends a comparison where the systems
+// split to a table, and the paper had nowhere to print one. A paper states
+// the procedure it introduces or runs as an algorithm, and prints the values
+// its text compares in a table built from committed results (main_tables.js).
+const MAX_TABLE_ROWS = 25;
+function tableAndAlgorithmReasons(paper) {
+  if (paper?.document_source !== "lane-authored") return [];
+  const tables = asArray(paper?.tables);
+  const algorithms = asArray(paper?.algorithms);
+  const prose = figureCitationText(paper);
+  const reasons = [];
+  if (!algorithms.length) {
+    reasons.push("Section 4 (Methods): the paper states its procedure only in prose; state the procedure the paper introduces"
+      + " or runs - the method, or for an evaluation the protocol that produces its numbers - as Algorithm 1"
+      + " (manuscript.algorithms: caption, inputs, outputs, numbered steps with their depth), cited in the Methods");
+  }
+  if (!tables.length) {
+    reasons.push("Section 8.8: the main text has no table; print the values the text compares - every system on the"
+      + " headline measures, a comparison where the systems split (R20), or the settings a reader needs to reproduce the"
+      + " result - as a table (manuscript.tables: caption, csv written by a generator from committed results, source_artifacts)");
+  }
+  tables.forEach((table, index) => {
+    const name = `Table ${table?.id || index + 1}`;
+    if (table?.problem) {
+      reasons.push(`Section 8.8: ${name} is not printed because ${table.problem}`);
+      return;
+    }
+    const rows = Array.isArray(table?.rows) ? table.rows : [];
+    const width = Math.max(0, ...rows.map((row) => (Array.isArray(row) ? row.length : 0)));
+    const widest = table?.span === "text" ? 12 : 7;
+    if (rows.length - 1 > MAX_TABLE_ROWS) {
+      reasons.push(`Section 8.8: ${name} has ${rows.length - 1} rows; a main-text table holds the rows the text compares`
+        + ` (at most ${MAX_TABLE_ROWS}), and the full listing goes to the supplement`);
+    }
+    if (width > widest) {
+      reasons.push(`Section 8.8: ${name} has ${width} columns, more than ${table?.span === "text" ? "the text width" : "one column"}`
+        + ` sets legibly (at most ${widest}${table?.span === "text" ? "" : "; span: text sets it across both columns"})`);
+    }
+    if (!/^\*\*[^*]+\*\*/.test(String(table?.caption || ""))) {
+      reasons.push(`Section 8.8: the caption of ${name} does not open with a bold title phrase stating what the table shows`);
+    }
+    if (!citesNumbered(prose, "Table", table?.id, index + 1)) {
+      reasons.push(`Section 8.8: ${name} is not cited in the text; a table is the subject of the sentence that reads it`);
+    }
+  });
+  algorithms.forEach((algorithm, index) => {
+    const name = `Algorithm ${algorithm?.id || index + 1}`;
+    const steps = asArray(algorithm?.steps).filter((step) => String(step?.text ?? step ?? "").trim());
+    if (steps.length < 3) {
+      reasons.push(`Section 4 (Methods): ${name} states ${steps.length} step${steps.length === 1 ? "" : "s"}; an algorithm states`
+        + " the procedure a reader would implement, step by step");
+    }
+    if (!String(algorithm?.caption || "").trim()) reasons.push(`Section 4 (Methods): ${name} has no caption naming the procedure`);
+    if (!citesNumbered(prose, "Algorithm", algorithm?.id, index + 1)) {
+      reasons.push(`Section 4 (Methods): ${name} is not cited in the text; the Methods cite it where the procedure is described`);
+    }
+  });
+  return reasons;
+}
+
 module.exports = {
+  tableAndAlgorithmReasons,
   guideChecks, manuscriptText, proseStatistics, figureCitationChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, uncitedPanels,
   captionPanelLetters, captionContractProblems, figureTextReasons, pageLimitReasons, RESEARCH_PROCESS,
 };
