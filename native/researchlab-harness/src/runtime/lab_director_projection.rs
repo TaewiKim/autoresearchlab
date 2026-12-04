@@ -792,9 +792,11 @@ fn lead_selection_gate_reasons(
     paths: &AppPaths,
     cycle_id: &str,
     lead: &Value,
+    research_problem: Option<&Value>,
     first_selection: bool,
 ) -> Vec<String> {
-    let mut reasons = if crate::labdirector::field_landscape_gate_enabled() {
+    let mut reasons = real_world_problem_reasons(research_problem);
+    reasons.extend(if crate::labdirector::field_landscape_gate_enabled() {
         crate::labdirector::lead_landscape_rejection_reasons(
             lead,
             &crate::labdirector::field_landscape_status(paths, cycle_id),
@@ -802,7 +804,7 @@ fn lead_selection_gate_reasons(
         )
     } else {
         Vec::new()
-    };
+    });
     reasons.extend(crate::labdirector::lead_expert_selection_rejection_reasons(
         paths,
         cycle_id,
@@ -812,6 +814,67 @@ fn lead_selection_gate_reasons(
     // And the cycle's own record: a design it rejected is not selected again
     // without what changed (labdirector::decision_ledger).
     reasons.extend(crate::labdirector::decision_ledger::lead_rejected_design_reasons(paths, cycle_id, lead));
+    reasons
+}
+
+/// OWNER DECISION 2026-12-04: a research problem is a problem in the real
+/// world, defined before the hypotheses that would solve it.
+///
+/// MEASURED ON cycle-a-20260919: director 2412 (2026-11-30) selected a
+/// scalar yaw-cut audit on the cycle's own simulated panel. It named an open
+/// problem of the field landscape and cited its papers, so the landscape gate
+/// passed it, and it named "benchmark authors" as who it served. Nothing showed
+/// that any of them faces the problem: the released Push-T policies take images
+/// or keypoints, not the scalar angle. The paper it produced was judged far
+/// below RA-L's bar for significance, and the owner called it AI slop.
+///
+/// This checks that the field is filled -- who faces the problem, where it
+/// occurs, a citation or release showing that it occurs there, and what would
+/// change. Whether the evidence shows what it claims is the gate reviewers'
+/// judgment (the impact rubric, src/reporting/reviews/gate/constants.js).
+fn real_world_problem_reasons(research_problem: Option<&Value>) -> Vec<String> {
+    let rule = "real_world_problem (owner decision 2026-12-04)";
+    let Some(problem) = research_problem
+        .and_then(|problem| problem.get("real_world_problem"))
+        .filter(|problem| problem.is_object())
+    else {
+        return vec![format!(
+            "{rule}: research_problem.real_world_problem is missing -- name who faces the problem now, the real system, released benchmark or practice where it occurs, a citation or release showing that it occurs there, and what would change with the answer; a question that exists only inside the cycle's own experiment is not a research problem"
+        )];
+    };
+    let filled = |key: &str| {
+        problem
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|text| !text.is_empty())
+    };
+    let mut reasons = Vec::new();
+    for (key, what) in [
+        ("who_faces_it", "who has this problem now"),
+        ("where_it_occurs", "the real system, released benchmark or practice where it occurs"),
+        ("what_changes_if_answered", "what those people would do differently with the answer"),
+    ] {
+        if !filled(key) {
+            reasons.push(format!("{rule}: real_world_problem.{key} is empty -- name {what}"));
+        }
+    }
+    let evidence = problem
+        .get("occurrence_evidence")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|item| !item.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+    if evidence == 0 {
+        reasons.push(format!(
+            "{rule}: real_world_problem.occurrence_evidence is empty -- cite a paper, DOI, arXiv ID, release or repository showing that the problem occurs there now"
+        ));
+    }
     reasons
 }
 
@@ -863,7 +926,7 @@ fn refuse_lead_written_during_lane(paths: &AppPaths, contract: &LaneContract) ->
     let Some(statement) = hypothesis_statement(lead) else {
         return Ok(());
     };
-    let reasons = lead_selection_gate_reasons(paths, &contract.cycle_id, lead, true);
+    let reasons = lead_selection_gate_reasons(paths, &contract.cycle_id, lead, file.get("research_problem"), true);
     if reasons.is_empty() {
         return Ok(());
     }
@@ -1085,7 +1148,13 @@ pub(crate) fn project_lab_director_payload_to_hypothesis(
         });
         let first_selection = (existing_statement.trim().is_empty() && !previously_selected)
             || !existing_written_here;
-        let reasons = lead_selection_gate_reasons(paths, &contract.cycle_id, lead, first_selection);
+        let reasons = lead_selection_gate_reasons(
+            paths,
+            &contract.cycle_id,
+            lead,
+            decision.get("research_problem"),
+            first_selection,
+        );
         if !reasons.is_empty() {
             let requery_decision = decision
                 .get("requery_decision")

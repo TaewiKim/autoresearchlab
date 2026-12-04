@@ -87,6 +87,47 @@
         assert_eq!(found.as_deref(), Some(codex_home.as_path()));
     }
 
+    // OWNER DECISION 2026-12-04: a selected lead answers a real-world problem
+    // (lab_director_projection::real_world_problem_reasons). The tests in this
+    // file are about the projection's other gates, so their decisions carry one;
+    // the requirement itself is tested in
+    // a_lead_without_a_real_world_problem_is_refused.
+    fn with_real_world_problem(payload: &serde_json::Value) -> serde_json::Value {
+        let mut payload = payload.clone();
+        let problem = json!({
+            "who_faces_it": "groups that compare released imitation policies",
+            "where_it_occurs": "a released manipulation benchmark",
+            "occurrence_evidence": ["doi:10.1/sf0-c0"],
+            "what_changes_if_answered": "which policy they deploy"
+        });
+        let add = |decision: &mut serde_json::Value| {
+            if !decision.is_object() {
+                return;
+            }
+            if !decision.get("research_problem").is_some_and(|value| value.is_object()) {
+                decision["research_problem"] = json!({});
+            }
+            if decision["research_problem"].get("real_world_problem").is_none() {
+                decision["research_problem"]["real_world_problem"] = problem.clone();
+            }
+        };
+        if let Some(decision) = payload.get_mut("extracted_json") {
+            add(decision);
+        }
+        if payload.get("selected_hypothesis").is_some() {
+            add(&mut payload);
+        }
+        payload
+    }
+
+    fn project_real_world(
+        paths: &AppPaths,
+        contract: &LaneContract,
+        payload: &serde_json::Value,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        project_lab_director_payload_to_hypothesis(paths, contract, &with_real_world_problem(payload))
+    }
+
     // The lead projection now refuses a selection until a valid field landscape
     // exists and the lead cites it (labdirector::field_landscape). The tests below
     // exercise what the projection does AFTER that gate -- dataset identity, the
@@ -131,7 +172,7 @@
         payload: &serde_json::Value,
     ) -> anyhow::Result<Option<PathBuf>> {
         write_valid_test_landscape(paths);
-        project_lab_director_payload_to_hypothesis(paths, contract, &cite_test_landscape(payload))
+        project_real_world(paths, contract, &cite_test_landscape(payload))
     }
 
     #[test]
@@ -149,7 +190,7 @@
                 "selected_hypothesis": { "statement": "guard termination overstates the checkpoint", "primary_family": "f" }
             }
         }));
-        let projected = project_lab_director_payload_to_hypothesis(&paths, &contract, &payload).unwrap();
+        let projected = project_real_world(&paths, &contract, &payload).unwrap();
         assert!(projected.is_none());
         assert!(!hypothesis_path.exists(), "a lead was selected with no landscape");
         let rejections: serde_json::Value = serde_json::from_str(
@@ -162,9 +203,62 @@
 
         // With the landscape in place the same selection goes through.
         write_valid_test_landscape(&paths);
-        project_lab_director_payload_to_hypothesis(&paths, &contract, &payload).unwrap();
+        project_real_world(&paths, &contract, &payload).unwrap();
         let lead: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&hypothesis_path).unwrap()).unwrap();
         assert_eq!(lead["statement"], json!("guard termination overstates the checkpoint"));
+    }
+
+    #[test]
+    fn a_lead_without_a_real_world_problem_is_refused() {
+        // OWNER DECISION 2026-12-04, after cycle-a-20260919's yaw-cut
+        // lead: it cited the landscape and passed, and answered a question that
+        // existed only inside the cycle's own simulated panel.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(dir.path());
+        write_valid_test_landscape(&paths);
+        let hypothesis_path = paths.runtime_root.join("state").join("cycle-test-lab-director-hypothesis.json");
+        let contract = test_contract("lab-director", PathBuf::from("task.md"));
+        let selection = |research_problem: serde_json::Value| {
+            cite_test_landscape(&json!({ "status": "completed", "extracted_json": {
+                "requery_decision": "replace",
+                "research_problem": research_problem,
+                "selected_hypothesis": { "statement": "moving the scalar yaw cut changes the gap", "primary_family": "f" }
+            }}))
+        };
+        let last_reasons = || -> Vec<String> {
+            let rejections: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(crate::labdirector::lead_selection_rejections_path(&paths, "cycle-test")).unwrap(),
+            )
+            .unwrap();
+            let last = rejections["rejections"].as_array().unwrap().last().unwrap().clone();
+            last["reasons"].as_array().unwrap().iter().map(|r| r.as_str().unwrap().to_string()).collect()
+        };
+
+        // Called straight, not through project_real_world, which would supply one.
+        let missing = selection(json!({ "question": "does the cut change the gap?", "who_or_what_it_blocks": "benchmark authors" }));
+        assert!(project_lab_director_payload_to_hypothesis(&paths, &contract, &missing).unwrap().is_none());
+        assert!(!hypothesis_path.exists(), "a lead was selected with no real-world problem");
+        let reasons = last_reasons();
+        assert!(reasons.iter().any(|r| r.contains("research_problem.real_world_problem is missing")), "{reasons:?}");
+
+        let unevidenced = selection(json!({ "real_world_problem": {
+            "who_faces_it": "benchmark authors", "where_it_occurs": "", "occurrence_evidence": [],
+            "what_changes_if_answered": "they report both cuts"
+        }}));
+        assert!(project_lab_director_payload_to_hypothesis(&paths, &contract, &unevidenced).unwrap().is_none());
+        let reasons = last_reasons();
+        assert!(reasons.iter().any(|r| r.contains("real_world_problem.where_it_occurs is empty")), "{reasons:?}");
+        assert!(reasons.iter().any(|r| r.contains("real_world_problem.occurrence_evidence is empty")), "{reasons:?}");
+
+        let grounded = selection(json!({ "real_world_problem": {
+            "who_faces_it": "groups that evaluate released Push-T policies",
+            "where_it_occurs": "the gym-pusht state observation, which wraps the block angle at 2*pi",
+            "occurrence_evidence": ["https://github.com/huggingface/gym-pusht"],
+            "what_changes_if_answered": "whether they report results on that observation"
+        }}));
+        project_lab_director_payload_to_hypothesis(&paths, &contract, &grounded).unwrap();
+        let lead: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&hypothesis_path).unwrap()).unwrap();
+        assert_eq!(lead["statement"], json!("moving the scalar yaw cut changes the gap"));
     }
 
     #[test]
@@ -176,7 +270,7 @@
         let contract = test_contract("lab-director", PathBuf::from("task.md"));
         let reasons_for = |lead: serde_json::Value| -> Vec<String> {
             let payload = json!({ "status": "completed", "extracted_json": { "requery_decision": "replace", "selected_hypothesis": lead } });
-            assert!(project_lab_director_payload_to_hypothesis(&paths, &contract, &payload).unwrap().is_none());
+            assert!(project_real_world(&paths, &contract, &payload).unwrap().is_none());
             assert!(!hypothesis_path.exists());
             let rejections: serde_json::Value = serde_json::from_str(
                 &std::fs::read_to_string(crate::labdirector::lead_selection_rejections_path(&paths, "cycle-test")).unwrap(),
@@ -222,7 +316,7 @@
             "status": "completed",
             "extracted_json": { "requery_decision": "replace", "selected_hypothesis": { "statement": "an instrument-first idea" } }
         });
-        project_lab_director_payload_to_hypothesis(&paths, &contract, &replacement).unwrap();
+        project_real_world(&paths, &contract, &replacement).unwrap();
         let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&hypothesis_path).unwrap()).unwrap();
         assert_eq!(kept["statement"], json!("the landscape lead"));
         assert_eq!(kept["replacement_deferred"][0]["reason"], json!("field_landscape_gate"));
@@ -234,7 +328,7 @@
             "extracted_json": { "requery_decision": "uphold", "selected_hypothesis": { "statement": "the landscape lead" } }
         });
         std::fs::remove_file(crate::labdirector::field_landscape_state_path(&paths, "cycle-test")).unwrap();
-        project_lab_director_payload_to_hypothesis(&paths, &contract, &uphold).unwrap();
+        project_real_world(&paths, &contract, &uphold).unwrap();
         let upheld: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&hypothesis_path).unwrap()).unwrap();
         assert_eq!(upheld["statement"], json!("the landscape lead"));
     }
@@ -251,7 +345,7 @@
             "status": "completed",
             "extracted_json": { "requery_decision": "uphold", "selected_hypothesis": { "statement": "self-written lead" } }
         });
-        assert!(project_lab_director_payload_to_hypothesis(&paths, &contract, &payload).unwrap().is_none());
+        assert!(project_real_world(&paths, &contract, &payload).unwrap().is_none());
         assert!(!hypothesis_path.exists(), "the self-written lead still stands");
         assert!(paths
             .runtime_root
@@ -273,7 +367,7 @@
         lead_hold_tick();
         lead_hold_write(&before, json!({ "statement": "an instrument-first lead written by hand" }));
         let payload = json!({ "status": "completed", "extracted_json": { "decision_status": "final", "summary": "wrote the lead file" } });
-        assert!(project_lab_director_payload_to_hypothesis(&paths, &contract, &payload).unwrap().is_none());
+        assert!(project_real_world(&paths, &contract, &payload).unwrap().is_none());
         assert!(!before.exists(), "the hand-written lead bypassed the landscape gate");
         let rejections: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(crate::labdirector::lead_selection_rejections_path(&paths, "cycle-test")).unwrap(),
@@ -286,7 +380,7 @@
         lead_hold_tick();
         let lane_dir2 = crate::core::support::lane_root(&paths2, "cycle-test", "lab-director-01");
         lead_hold_write(&lane_dir2.join("execution-context.json"), json!({}));
-        project_lab_director_payload_to_hypothesis(&paths2, &contract, &payload).unwrap();
+        project_real_world(&paths2, &contract, &payload).unwrap();
         assert!(hypothesis2.exists());
     }
 
@@ -453,7 +547,7 @@
         let contract = test_contract("lab-director", PathBuf::from("task.md"));
         let withdrawal = json!({"extracted_json": {"requery_decision": "restart", "selected_hypothesis": null,
             "replacement_hypotheses": [], "rationale": "impact cannot be answered here", "next_actions": []}});
-        project_lab_director_payload_to_hypothesis(&paths, &contract, &withdrawal).unwrap();
+        project_real_world(&paths, &contract, &withdrawal).unwrap();
         let kept = lead_hold_read(&hypothesis_path);
         assert_eq!(kept["statement"], incumbent["statement"]);
         assert_eq!(kept["status"], json!("selected"));
@@ -523,9 +617,9 @@
             "next_actions": []
         }});
         let silent = json!({"extracted_json": {"requery_decision": "uphold", "selected_hypothesis": null}});
-        assert!(project_lab_director_payload_to_hypothesis(&paths, &contract, &silent).unwrap().is_none());
+        assert!(project_real_world(&paths, &contract, &silent).unwrap().is_none());
         // Withdrawal cannot evade the existing evidence hold or clear its orders.
-        project_lab_director_payload_to_hypothesis(&paths, &contract, &withdrawal).unwrap();
+        project_real_world(&paths, &contract, &withdrawal).unwrap();
         assert_eq!(lead_hold_read(&hypothesis_path)["statement"], incumbent["statement"]);
         assert!(super::super::lab_director_projection::project_lab_director_simulation_orders(&paths, &contract, &withdrawal).unwrap().is_none());
         let handoff = paths.runtime_root.join("lanes/cycle-test/followup-analyst-01/handoff-validation-plan.json");
@@ -540,7 +634,7 @@
         stale_contract.lane_id = "followup-lab-director-1810".to_string();
         lead_hold_write(&paths.runtime_root.join("lanes/cycle-test/followup-lab-director-1810/execution-context.json"), json!({}));
         lead_hold_tick();
-        project_lab_director_payload_to_hypothesis(&paths, &contract, &withdrawal).unwrap();
+        project_real_world(&paths, &contract, &withdrawal).unwrap();
         super::super::lab_director_projection::project_lab_director_simulation_orders(&paths, &contract, &withdrawal).unwrap();
         let retired = lead_hold_read(&hypothesis_path);
         assert_eq!(retired["status"], json!("withdrawn"));
@@ -548,8 +642,8 @@
         assert_eq!(progress()["progress"]["current_milestone"], json!("owner_selection"));
         // An older in-flight director cannot restore the retired lead or
         // overwrite the new withdrawal epoch, including through simulation orders.
-        assert!(project_lab_director_payload_to_hypothesis(&paths, &stale_contract, &lead_hold_replacement("the old allocation claim")).unwrap().is_none());
-        assert!(project_lab_director_payload_to_hypothesis(&paths, &stale_contract, &withdrawal).unwrap().is_none());
+        assert!(project_real_world(&paths, &stale_contract, &lead_hold_replacement("the old allocation claim")).unwrap().is_none());
+        assert!(project_real_world(&paths, &stale_contract, &withdrawal).unwrap().is_none());
         assert!(super::super::lab_director_projection::project_lab_director_simulation_orders(&paths, &stale_contract, &withdrawal).unwrap().is_none());
         assert_eq!(lead_hold_read(&hypothesis_path), retired);
 
@@ -1474,7 +1568,7 @@
         });
         let incumbent = cite_test_landscape(&incumbent);
         write_valid_test_landscape(&paths);
-        project_lab_director_payload_to_hypothesis(
+        project_real_world(
             &paths,
             &incumbent_contract,
             &incumbent,
@@ -1500,7 +1594,7 @@
                 "simulation_orders": null
             }
         }));
-        project_lab_director_payload_to_hypothesis(
+        project_real_world(
             &paths,
             &replacement_contract,
             &replacement,
@@ -1585,7 +1679,7 @@
                 }]
             }
         }));
-        project_lab_director_payload_to_hypothesis(&paths, &uphold_contract, &uphold).unwrap();
+        project_real_world(&paths, &uphold_contract, &uphold).unwrap();
         super::project_lab_director_simulation_orders(&paths, &uphold_contract, &uphold).unwrap();
 
         let lead = lead_hold_read(
@@ -2539,17 +2633,17 @@
         };
 
         // Before the owner has chosen, nothing is selected -- landscape or not.
-        assert!(project_lab_director_payload_to_hypothesis(&paths, &contract, &selection(json!("cand_equal_budget"))).unwrap().is_none());
+        assert!(project_real_world(&paths, &contract, &selection(json!("cand_equal_budget"))).unwrap().is_none());
         assert!(!hypothesis_path.exists());
         assert!(last_reasons()[0].starts_with("expert_selection_pending"), "{:?}", last_reasons());
 
         write("expert-selection", json!({"engaged_at": "2026-09-19T12:00:00Z", "owner_selection": {"candidate_id": "cand_equal_budget", "released": false}}));
         // A lead chosen alone, from outside the slate, is refused.
-        assert!(project_lab_director_payload_to_hypothesis(&paths, &contract, &selection(serde_json::Value::Null)).unwrap().is_none());
+        assert!(project_real_world(&paths, &contract, &selection(serde_json::Value::Null)).unwrap().is_none());
         assert!(!hypothesis_path.exists());
         assert!(last_reasons().iter().any(|r| r.starts_with("slate_candidate_id is missing")), "{:?}", last_reasons());
         // The owner's pick, citing the landscape, goes through.
-        project_lab_director_payload_to_hypothesis(&paths, &contract, &selection(json!("cand_equal_budget"))).unwrap();
+        project_real_world(&paths, &contract, &selection(json!("cand_equal_budget"))).unwrap();
         let lead: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&hypothesis_path).unwrap()).unwrap();
         assert_eq!(lead["statement"], json!("per-link force dispersion predicts held-lift failure"));
     }

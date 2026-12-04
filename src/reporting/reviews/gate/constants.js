@@ -101,7 +101,12 @@ const GATE_REVIEWER_BRIEFS = {
   impact: {
     standard: "research",
     description:
-      "audit whether the validated findings materially advance the problem area and would matter to researchers or practitioners",
+      "audit whether the validated findings materially advance the problem area and would matter to researchers or practitioners."
+      // OWNER DECISION 2026-12-04: a research problem is a problem in the real world.
+      + " Start from the problem: who faces it now, in which real system, released benchmark or established practice,"
+      + " and whether the cited evidence shows that it occurs there. A problem that exists only inside the experiment"
+      + " the cycle built -- a condition no released system, benchmark or practice has -- does not matter to them,"
+      + " however rigorously it is tested, and caps this rubric below the bar",
   },
   consort_reporting_completeness: {
     standard: "CONSORT",

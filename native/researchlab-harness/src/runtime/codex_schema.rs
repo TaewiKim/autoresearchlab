@@ -336,6 +336,20 @@ pub(crate) fn codex_output_schema(role: &str, action_type: &str) -> Option<Value
                         "why_not_already_answered": { "type": ["string", "null"] },
                         "evidence_of_absence": { "type": ["array", "null"], "items": { "type": "string" } },
                         "who_or_what_it_blocks": { "type": ["string", "null"] },
+                        // OWNER DECISION 2026-12-04: the real-world problem the
+                        // question answers (runtime/lab_director_projection.rs
+                        // real_world_problem_reasons).
+                        "real_world_problem": {
+                            "type": ["object", "null"],
+                            "properties": {
+                                "who_faces_it": { "type": ["string", "null"] },
+                                "where_it_occurs": { "type": ["string", "null"] },
+                                "occurrence_evidence": { "type": ["array", "null"], "items": { "type": "string" } },
+                                "what_changes_if_answered": { "type": ["string", "null"] }
+                            },
+                            "required": ["who_faces_it", "where_it_occurs", "occurrence_evidence", "what_changes_if_answered"],
+                            "additionalProperties": false
+                        },
                         "answerable_here_because": { "type": ["string", "null"] },
                         "instrument_gap": { "type": ["string", "null"] },
                         "methods_tried": {
@@ -360,6 +374,7 @@ pub(crate) fn codex_output_schema(role: &str, action_type: &str) -> Option<Value
                         "why_not_already_answered",
                         "evidence_of_absence",
                         "who_or_what_it_blocks",
+                        "real_world_problem",
                         "answerable_here_because",
                         "instrument_gap",
                         "methods_tried",
