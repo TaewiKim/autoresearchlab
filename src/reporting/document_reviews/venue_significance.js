@@ -49,6 +49,17 @@
 //   in fits_venue). A venue given up is recorded and is not chosen again on
 //   the same evidence. Only the significance bar follows the venue: the gate's
 //   threshold is the owner's floor whatever the venue (venue_standard.js).
+//
+// And the other way (owner decision 2026-12-04, the same day): the venue is
+// not set below the result either. MEASURED ON cycle-a-20260919,
+// 2026-12-04: author 353, asked only to rewrite the AI-use statement, read the
+// referee's "below RSS" in its context and moved the paper to IEEE SMC 2027,
+// whose society reports a 55% acceptance rate, before the lab director had
+// decided the venue's one extension. The author chooses the venue (owner
+// decision 2026-12-01); the referee says when it is set too low, names a
+// clearly more selective venue whose accepted papers report this reach, and
+// the paper goes up -- once per body of evidence, so that a paper cannot be
+// sent up and down between two venues without end.
 
 const { createHash } = require("crypto");
 const fs = require("fs");
@@ -89,6 +100,17 @@ function evidenceDigest(paper) {
   return set.length ? createHash("sha256").update(JSON.stringify(set)).digest("hex") : null;
 }
 
+// Whether a venue the result meets is set below it: level too_low with the
+// more selective venue it also meets. Read only with a verdict of meets.
+function higherVenueOf(said) {
+  if (String(said.verdict || "").trim().toLowerCase() !== "meets") return { level: null, higher_venue: null };
+  const level = String(said.level || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const higher = said.higher_venue && typeof said.higher_venue === "object" ? said.higher_venue : { name: said.higher_venue };
+  const name = clip(higher.name, 120);
+  if (level !== "too_low" || !name) return { level: level === "matched" ? "matched" : null, higher_venue: null };
+  return { level: "too_low", higher_venue: { name, why: clip(higher.why, 300) || null } };
+}
+
 // What the referee decided, or null when it decided nothing: a review that
 // does not say "meets" or "below" did not judge the result against the bar.
 function significanceOf(review) {
@@ -103,6 +125,7 @@ function significanceOf(review) {
     gap: gap === "near" || gap === "far" ? gap : null,
     recommendation: clip(review?.recommendation, 40).toLowerCase() || null,
     fits_venue: clip(fits.name, 120) ? { name: clip(fits.name, 120), why: clip(fits.why, 300) || null } : null,
+    ...higherVenueOf(said),
     basis: clip(said.basis, 500),
     shortfall: clip(said.shortfall, 400),
     comparators: asArray(said.comparators).slice(0, 5)
@@ -174,9 +197,20 @@ function venueKey(name) {
 
 // Extend the experiments for this venue, or retarget the paper. `requests` is
 // the experiment-request ledger; `evidence` the runs the paper rests on now.
-function significanceRoute({ significance, venue, requests, evidence = null }) {
-  if (significance?.verdict !== "below") return null;
+function significanceRoute({ significance, venue, requests, evidence = null, history = null }) {
   const name = clip(venue, 80) || "the target venue";
+  if (significance?.verdict === "meets") {
+    if (significance.level !== "too_low" || !significance.higher_venue) return null;
+    // Up once per body of evidence, and never to a venue given up on it.
+    const raised = asArray(history?.raised).some((item) => (item.evidence_sha256 || null) === (evidence || null));
+    const givenUp = returnedToAbandonedVenue({ history, venue: significance.higher_venue.name, evidence });
+    if (raised || givenUp) return null;
+    return {
+      route: "raise",
+      why: `the novelty referee judged the result above ${name}'s bar: it also meets ${significance.higher_venue.name}'s`,
+    };
+  }
+  if (significance?.verdict !== "below") return null;
   if (significance.gap === "far" || significance.recommendation === "reject") {
     return {
       route: "retarget",
@@ -211,10 +245,34 @@ function venueHistoryPath(root, cycleId) {
 function readVenueHistory({ root, cycleId }) {
   try {
     const history = JSON.parse(fs.readFileSync(venueHistoryPath(root, cycleId), "utf8"));
-    return { abandoned: asArray(history?.abandoned) };
+    return { abandoned: asArray(history?.abandoned), raised: asArray(history?.raised) };
   } catch {
-    return { abandoned: [] };
+    return { abandoned: [], raised: [] };
   }
+}
+
+function writeVenueHistory({ root, cycleId, history }) {
+  fs.mkdirSync(path.dirname(venueHistoryPath(root, cycleId)), { recursive: true });
+  fs.writeFileSync(venueHistoryPath(root, cycleId), JSON.stringify({
+    abandoned: asArray(history.abandoned), raised: asArray(history.raised),
+  }, null, 2));
+}
+
+// A paper sent up from a venue set below its result: once per body of evidence.
+function recordRaisedVenue({ root, cycleId, venue, why, significance, evidence = null, at = new Date().toISOString() }) {
+  const history = readVenueHistory({ root, cycleId });
+  const known = history.raised.find((item) => (item.evidence_sha256 || null) === (evidence || null));
+  if (known) return known;
+  const entry = {
+    from: clip(venue, 120),
+    to: significance?.higher_venue?.name || null,
+    raised_at: at,
+    why: clip(why, 400),
+    referee_lane: significance?.lane_id || null,
+    evidence_sha256: evidence || null,
+  };
+  writeVenueHistory({ root, cycleId, history: { ...history, raised: history.raised.concat([entry]) } });
+  return entry;
 }
 
 // Recorded once per venue and body of evidence.
@@ -230,8 +288,7 @@ function recordAbandonedVenue({ root, cycleId, venue, why, significance, evidenc
     evidence_sha256: evidence || null,
     fits_venue: significance?.fits_venue || null,
   };
-  fs.mkdirSync(path.dirname(venueHistoryPath(root, cycleId)), { recursive: true });
-  fs.writeFileSync(venueHistoryPath(root, cycleId), JSON.stringify({ abandoned: history.abandoned.concat([entry]) }, null, 2));
+  writeVenueHistory({ root, cycleId, history: { ...history, abandoned: history.abandoned.concat([entry]) } });
   return entry;
 }
 
@@ -239,6 +296,29 @@ function recordAbandonedVenue({ root, cycleId, venue, why, significance, evidenc
 function returnedToAbandonedVenue({ history, venue, evidence = null }) {
   return asArray(history?.abandoned).find((item) => venueKey(item.venue) === venueKey(venue)
     && (item.evidence_sha256 || null) === (evidence || null)) || null;
+}
+
+// The author's action when the venue is set below the result.
+function raiseAction({ venue, why, significance, history }) {
+  const name = clip(venue, 80) || "the target venue";
+  const higher = significance?.higher_venue;
+  const given = asArray(history?.abandoned).map((item) => item.venue).filter(Boolean);
+  const instruction =
+    `RETARGET THE PAPER UPWARD (owner decision 2026-12-04): ${why}, so ${name} is set below what this result is.`
+    + ` Move it to ${higher?.name || "the more selective venue the referee named"}${higher?.why ? ` (${higher.why})` : ""}`
+    + " or a venue of the same standing on the nearest topic"
+    + (given.length ? `, not one given up (${given.join("; ")})` : "")
+    + ". Read its own author guidelines and template as in Stage 0, rewrite the manuscript to its format and review"
+    + " criteria, and record the venue you left in target_venue.previous_venues. A paper is sent up once on the same runs.";
+  return {
+    type: "venue_retarget_followup",
+    priority: "critical",
+    preferred_role: "author",
+    target_rubric: "venue_significance",
+    required_for_gate: true,
+    description: instruction,
+    blocker_reasons: [instruction],
+  };
 }
 
 // The author's action: move the paper to a venue the result meets.
@@ -271,8 +351,10 @@ function retargetAction({ venue, why, significance, history }) {
 module.exports = {
   SIGNIFICANCE_SOURCE,
   evidenceDigest,
+  raiseAction,
   readVenueHistory,
   recordAbandonedVenue,
+  recordRaisedVenue,
   retargetAction,
   returnedToAbandonedVenue,
   significanceHold,

@@ -11,8 +11,10 @@ const { guideReviewAssessment } = require("./document_reviews/guide_review");
 const { claimDigest, paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
 const {
   evidenceDigest,
+  raiseAction,
   readVenueHistory,
   recordAbandonedVenue,
+  recordRaisedVenue,
   retargetAction,
   returnedToAbandonedVenue,
   significanceHold,
@@ -945,11 +947,17 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   // the author retargets the paper (venue_significance.js significanceRoute).
   const significance = refereeReview.significance;
   const evidenceNow = evidenceDigest(paper);
+  // The venue is not set below the result either: a referee who finds it too
+  // low sends the paper up, once on the same runs (venue_significance.js).
   const route = significanceRoute({
     significance, venue: significance?.venue, requests: readExperimentRequests({ root, cycleId }).requests, evidence: evidenceNow,
+    history: readVenueHistory({ root, cycleId }),
   });
   if (route?.route === "retarget") {
     recordAbandonedVenue({ root, cycleId, venue: significance.venue, why: route.why, significance, evidence: evidenceNow });
+  }
+  if (route?.route === "raise") {
+    recordRaisedVenue({ root, cycleId, venue: significance.venue, why: route.why, significance, evidence: evidenceNow });
   }
   const venueHistory = readVenueHistory({ root, cycleId });
   const currentVenue = paper?.target_venue?.name || null;
@@ -958,7 +966,9 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   const returned = currentVenue && route?.route !== "retarget"
     ? returnedToAbandonedVenue({ history: venueHistory, venue: currentVenue, evidence: evidenceNow })
     : null;
-  const retargeting = route?.route === "retarget"
+  const retargeting = route?.route === "raise"
+    ? raiseAction({ venue: significance.venue, why: route.why, significance, history: venueHistory })
+    : route?.route === "retarget"
     ? retargetAction({ venue: significance.venue, why: route.why, significance, history: venueHistory })
     : returned
       ? retargetAction({
@@ -1028,7 +1038,7 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     standardFindings,
     dependencyBlockers: undecided.blockers
       .concat(significanceBlocker ? [significanceBlocker] : [])
-      .concat(returned ? retargeting.blocker_reasons : []),
+      .concat(returned || route?.route === "raise" ? retargeting.blocker_reasons : []),
   });
   // A paper that passes its review as it stands is not sent back to be written
   // again; the stages are for a paper the gate is holding.
@@ -1111,6 +1121,7 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
         : null,
     } : null,
     venues_given_up: venueHistory.abandoned,
+    venues_raised_from: venueHistory.raised,
     writing_rounds: paced.summary,
     // How many reviews this paper has had against the number the cycle aims to
     // pass within (policy/review_rounds.js). A target, not a limit: a paper

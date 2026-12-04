@@ -8,6 +8,7 @@ const path = require("path");
 const {
   SIGNIFICANCE_SOURCE, evidenceDigest, significanceHold, significanceOf, significanceRequest,
   significanceRoute, readVenueHistory, recordAbandonedVenue, retargetAction, returnedToAbandonedVenue,
+  raiseAction, recordRaisedVenue,
 } = require("../src/reporting/document_reviews/venue_significance");
 const {
   EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES, adoptedExperimentFollowupActions, decideExperimentRequest, experimentChannelExhausted,
@@ -171,6 +172,39 @@ test("a venue given up is recorded once and is not chosen again on the same runs
   assert.equal(action.blocker_reasons[0], action.description, "a round hands its lane the finding itself");
   assert.match(action.description, /^RETARGET THE PAPER \(owner decision 2026-12-04\): the novelty referee judged the result far below RSS 2027's bar, so RSS 2027 is set above what this result is/);
   assert.match(action.description, /the novelty referee named IEEE RA-L \(single-task evaluation audits\) -- and not one given up \(RSS 2027\)/);
+});
+
+test("a venue set below the result sends the paper up, once on the same runs", () => {
+  const root = lab();
+  // MEASURED 2026-12-04: author 353 moved the paper from RSS 2027 to IEEE SMC
+  // 2027 on its own, on the referee's "below RSS".
+  const tooLow = significanceOf({ recommendation: "accept", venue_significance: {
+    verdict: "meets", level: "too low", higher_venue: { name: "IEEE Robotics and Automation Letters", why: "publishes single-benchmark evaluation audits" },
+  } });
+  assert.deepEqual([tooLow.level, tooLow.higher_venue.name], ["too_low", "IEEE Robotics and Automation Letters"]);
+  assert.equal(significanceOf({ venue_significance: { verdict: "meets", level: "too_low" } }).level, null, "too low names the venue above");
+  assert.equal(significanceOf({ venue_significance: { verdict: "below", level: "too_low", higher_venue: "X" } }).higher_venue, null);
+  const matched = significanceOf({ venue_significance: { verdict: "meets", level: "matched" } });
+  assert.equal(significanceRoute({ significance: matched, venue: "IEEE SMC 2027", requests: [] }), null);
+
+  const history = () => readVenueHistory({ root, cycleId: "cyc" });
+  const route = significanceRoute({ significance: tooLow, venue: "IEEE SMC 2027", requests: [], evidence: "e1", history: history() });
+  assert.equal(route.route, "raise");
+  assert.match(route.why, /above IEEE SMC 2027's bar: it also meets IEEE Robotics and Automation Letters's/);
+  const action = raiseAction({ venue: "IEEE SMC 2027", why: route.why, significance: tooLow, history: history() });
+  assert.deepEqual([action.type, action.preferred_role, action.required_for_gate], ["venue_retarget_followup", "author", true]);
+  assert.match(action.blocker_reasons[0], /^RETARGET THE PAPER UPWARD \(owner decision 2026-12-04\): .* so IEEE SMC 2027 is set below what this result is\. Move it to IEEE Robotics and Automation Letters \(publishes single-benchmark evaluation audits\)/);
+
+  recordRaisedVenue({ root, cycleId: "cyc", venue: "IEEE SMC 2027", why: route.why, significance: tooLow, evidence: "e1" });
+  recordRaisedVenue({ root, cycleId: "cyc", venue: "IEEE SMC 2027", why: route.why, significance: tooLow, evidence: "e1" });
+  assert.deepEqual(history().raised.map((item) => [item.from, item.to]), [["IEEE SMC 2027", "IEEE Robotics and Automation Letters"]]);
+  // Sent up once on these runs: a second "too low" on them moves nothing.
+  assert.equal(significanceRoute({ significance: tooLow, venue: "IEEE SMC 2027", requests: [], evidence: "e1", history: history() }), null);
+  // New runs may go up again, but never to a venue given up on them.
+  assert.equal(significanceRoute({ significance: tooLow, venue: "IEEE SMC 2027", requests: [], evidence: "e2", history: history() }).route, "raise");
+  recordAbandonedVenue({ root, cycleId: "cyc", venue: "IEEE Robotics and Automation Letters", why: "far below", significance: null, evidence: "e2" });
+  assert.equal(significanceRoute({ significance: tooLow, venue: "IEEE SMC 2027", requests: [], evidence: "e2", history: history() }), null);
+  assert.equal(history().abandoned.length, 1, "the two lists are kept side by side");
 });
 
 test("a venue given up asks the director nothing more and designs nothing more", () => {

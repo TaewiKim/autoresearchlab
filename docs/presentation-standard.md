@@ -135,6 +135,13 @@ not extended without end to reach it):
   and rewrites it to that venue. A venue given up is recorded and is not chosen
   again on the same runs. Only the significance bar follows the venue: the
   gate's threshold does not.
+- **Set too low**: the venue is not chosen below the result either. When the
+  result meets the bar, the referee says whether a clearly more selective venue
+  on the nearest topic has accepted papers of this reach, and names it; the
+  paper is then sent up to it, once on the same runs, so that it cannot move up
+  and down between two venues without end. The author chooses the most
+  selective venue whose accepted papers report the reach the result has, and
+  changes it only when a review round asks for it.
 
 The paper is read against the bar again when it rests on new runs, its claim
 changes, or it names another venue.
