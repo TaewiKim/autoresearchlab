@@ -687,8 +687,14 @@ function paperReviewState(guideReview, refereeReview) {
     available: Boolean(guideReview?.available),
     pending_blocker: pending,
     round_anchor_ms: anchor || null,
-    // Which review of the paper the render is at (guide_review.js reviewRound).
+    // Which review of the paper the render is at (guide_review.js reviewRound),
+    // and how many have reported: a writers' round is numbered by the review it
+    // answers (writing_rounds.js withReviewRound). MEASURED ON
+    // cycle-a-20260919, 2026-12-04 03:44: this state carried the
+    // first and not the second, and the round answering review 13 went out
+    // numbered 14 after the fix that reads the second was deployed.
     ...(guideReview?.review_round && { review_round: guideReview.review_round }),
+    ...(guideReview?.reviews_done != null && { reviews_done: guideReview.reviews_done }),
     in_progress: Boolean(pending) && Boolean(refereeReview?.active)
       && (guideCurrent || Number(refereeReview.current_reviews) > 0),
   };

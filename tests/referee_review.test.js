@@ -402,6 +402,19 @@ test("nobody rewrites a render while its reviews are still coming in", () => {
   assert.equal(complete.in_progress, false);
   const round = paceWritingActions({ root, cycleId: "cyc", paperPath: "/p.json", actions: actions.filter((action) => action.preferred_role !== "gatekeeper"), guideReview: complete, now: T0 + 6 * MIN });
   assert.deepEqual(round.actions.map((action) => action.preferred_role), ["author", "illustrator", "analyst"]);
+  assert.equal(round.actions[0].review_round, undefined, "no review count known, none claimed");
+
+  // The writers' round carries the number of the review it answers, through
+  // the state the rounds are paced by: thirteen reviews reported, the next
+  // render will be the fourteenth.
+  const counted = paperReviewState(
+    { ...guide, review_round: { number: 14, target: 20, scope: "revision" }, reviews_done: 13 },
+    { ...referee, pending_blocker: null, current_reviews: 2 },
+  );
+  assert.equal(counted.reviews_done, 13);
+  const numbered = paceWritingActions({ root, cycleId: "cyc", paperPath: "/p.json", actions: actions.filter((action) => action.preferred_role !== "gatekeeper"), guideReview: counted, now: T0 + 6 * MIN });
+  assert.deepEqual(numbered.actions.filter((action) => action.preferred_role !== "analyst").map((action) => action.review_round),
+    [{ number: 13, target: 20 }, { number: 13, target: 20 }]);
 
   // A render no reviewer has read yet is not "in progress": the writers who
   // have not answered the last round still do, as before.
