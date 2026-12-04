@@ -1,0 +1,172 @@
+"use strict";
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const {
+  SIGNIFICANCE_SOURCE, evidenceDigest, significanceHold, significanceOf, significanceRequest,
+} = require("../src/reporting/document_reviews/venue_significance");
+const {
+  EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES, adoptedExperimentFollowupActions, decideExperimentRequest, experimentChannelExhausted,
+  readExperimentRequests, recordExperimentRequests, registerSignificanceRequest, undecidedExperimentFindings,
+} = require("../src/reporting/experiment_requests");
+
+// OWNER DECISION 2026-12-04: a result the novelty referee judges below the
+// venue's bar for significance returns to the research side as a request to
+// extend the experiments, not to the writers as a revision.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-04: the experiment ledger
+// held 19 requests, 18 of them declined, so the author's channel was closed
+// (experimentChannelExhausted) and a request raised through it would have held
+// nothing and been answered "bound the claim". The referees' own gaps were
+// recorded and sent to nobody.
+function lab() {
+  const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "venue-significance-")), ".research-lab");
+  fs.mkdirSync(path.join(root, "state"), { recursive: true });
+  return root;
+}
+
+const BELOW = significanceOf({ venue_significance: {
+  verdict: "below",
+  basis: "Accepted papers report several tasks across benchmarks.",
+  shortfall: "One simulated task and two compact recipes.",
+  extensions: [
+    { experiment: "Run the paired audit on a released benchmark.", establishes: "how often a comparison changes",
+      meets_bar_if: "the comparison changes on an independent workload", does_not_if: "it changes only on the constructed panel" },
+    { experiment: "Cross the wrap with a distance-matched control." },
+  ],
+} });
+const request = (claim = "c0ffee0123456789") => significanceRequest({
+  significance: BELOW, venue: "RSS 2027", claim, laneId: "followup-gatekeeper-2477",
+});
+
+test("the evidence a paper rests on is the runs its numbers come from, not their wording", () => {
+  const cited = (...pairs) => ({ numbers_manifest: pairs.map(([source_artifact, lane_id], index) => ({ value: `${index}`, source_artifact, lane_id })) });
+  assert.equal(evidenceDigest({}), null);
+  assert.equal(evidenceDigest(cited(["a.csv", "runner-1"], ["b.csv", "runner-2"])), evidenceDigest(cited(["c.csv", "runner-2"], ["d.json", "runner-1"])),
+    "another table of the same runs is the same evidence");
+  assert.notEqual(evidenceDigest(cited(["a.csv", "runner-1"])), evidenceDigest(cited(["a.csv", "runner-1"], ["e.csv", "runner-3"])),
+    "a new run written in is new evidence");
+  assert.notEqual(evidenceDigest(cited(["a.csv", ""])), evidenceDigest(cited(["b.csv", ""])), "without lanes the artifacts are the evidence");
+  const below = significanceRequest({ significance: BELOW, venue: "RSS 2027", claim: "c0ffee0123456789", evidence: "e5e5e5e5e5e5e5e5" });
+  assert.equal(below.claim_it_would_support, "The result meets RSS 2027's bar for significance (evidence e5e5e5e5e5e5).");
+  assert.equal(below.evidence_sha256, "e5e5e5e5e5e5e5e5");
+});
+
+test("the referee's verdict is read as it was given, and anything else is no verdict", () => {
+  assert.equal(significanceOf({}), null);
+  assert.equal(significanceOf({ venue_significance: { verdict: "probably" } }), null);
+  assert.equal(significanceOf({ venue_significance: { verdict: " Meets " } }).verdict, "meets");
+  assert.equal(BELOW.extensions.length, 2);
+  assert.equal(significanceRequest({ significance: significanceOf({ venue_significance: { verdict: "meets" } }) }), null);
+  assert.equal(significanceHold({ significance: significanceOf({ venue_significance: { verdict: "meets" } }) }), null);
+  assert.equal(significanceHold({ significance: null }), null);
+});
+
+test("a result below the bar becomes one request to the lab director per claim judged", () => {
+  const root = lab();
+  const asked = request();
+  assert.equal(asked.claim_it_would_support, "The result meets RSS 2027's bar for significance (claim c0ffee012345).");
+  assert.match(asked.experiment, /^\(1\) Run the paired audit on a released benchmark\. \(2\) Cross the wrap/);
+  assert.equal(asked.result_that_licenses_the_claim, "the comparison changes on an independent workload");
+  assert.match(asked.why_current_evidence_is_short, /^One simulated task and two compact recipes\. Accepted papers/);
+
+  const row = registerSignificanceRequest({ root, cycleId: "cyc", request: asked });
+  assert.deepEqual([row.status, row.raised_by, row.decision], ["pending", SIGNIFICANCE_SOURCE, null]);
+  // The same claim asks nothing new, however often the gate is rebuilt.
+  registerSignificanceRequest({ root, cycleId: "cyc", request: request() });
+  assert.equal(readExperimentRequests({ root, cycleId: "cyc" }).requests.length, 1);
+
+  // The director is asked; no line of the ledger holds the paper, because the
+  // referee's verdict does (significanceHold) and one hold says it once.
+  const pending = undecidedExperimentFindings({ root, cycleId: "cyc" });
+  assert.deepEqual(pending.blockers, []);
+  assert.deepEqual(pending.actions.map((action) => [action.type, action.preferred_role, action.priority, action.required_for_gate]),
+    [["experiment_request_decision_followup", "lab-director", "critical", true]]);
+  assert.match(pending.actions[0].description, /novelty referee judged the result below RSS 2027's bar for significance: One simulated task/);
+  assert.match(pending.actions[0].description, /A decline does not release the paper/);
+  assert.match(pending.actions[0].description, /copying claim_it_would_support verbatim \("The result meets RSS 2027's bar for significance \(claim c0ffee012345\)\."\)/);
+  assert.match(significanceHold({ significance: BELOW, venue: "RSS 2027", laneId: "followup-gatekeeper-2477", request: row }),
+    /^the result is below RSS 2027's bar for significance \(novelty referee followup-gatekeeper-2477\): One simulated task and two compact recipes\. Wording does not raise it and no writer is asked to \(owner decision 2026-12-04\): the request to extend the experiments is with the lab director$/);
+
+  // A claim that changed and is still below the bar is a new question.
+  registerSignificanceRequest({ root, cycleId: "cyc", request: request("beef000000000000") });
+  assert.equal(undecidedExperimentFindings({ root, cycleId: "cyc" }).actions.length, 2);
+});
+
+test("a closed author channel does not close the request, and declining it does not release the paper", () => {
+  const root = lab();
+  const authored = Array.from({ length: EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES }, (_, index) => ({
+    claim_it_would_support: `claim ${index}`, experiment: `refit ${index}`,
+  }));
+  recordExperimentRequests({ root, cycleId: "cyc", requests: authored, source: "author-02" });
+  for (const item of authored) {
+    decideExperimentRequest({ root, cycleId: "cyc", claim: item.claim_it_would_support, adopt: false, reason: "the panel is fixed" });
+  }
+  const closed = () => experimentChannelExhausted(readExperimentRequests({ root, cycleId: "cyc" }).requests);
+  assert.equal(closed().declined, EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES);
+
+  const row = registerSignificanceRequest({ root, cycleId: "cyc", request: request() });
+  assert.equal(row.status, "pending", "registered although the author's channel is closed");
+  const pending = undecidedExperimentFindings({ root, cycleId: "cyc" });
+  assert.deepEqual(pending.actions.map((action) => [action.preferred_role, action.priority, action.required_for_gate]),
+    [["lab-director", "critical", true]], "and the author is not told to bound the claim on its account");
+
+  const declined = decideExperimentRequest({
+    root, cycleId: "cyc", claim: row.claim_it_would_support, adopt: false, reason: "a released-benchmark audit is ordered instead",
+  }).request;
+  assert.equal(closed().declined, EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES, "not counted among the author's refusals");
+  assert.deepEqual(undecidedExperimentFindings({ root, cycleId: "cyc" }), { blockers: [], actions: [] });
+  assert.match(significanceHold({ significance: BELOW, venue: "RSS 2027", laneId: "followup-gatekeeper-2477", request: declined }),
+    /the lab director declined the referee's extension \(a released-benchmark audit is ordered instead\); the paper stays held until its claim rests on evidence the referee judges at the bar$/);
+});
+
+test("an adopted extension is designed by an analyst, and reported by the author until the claim has changed", () => {
+  const root = lab();
+  const row = registerSignificanceRequest({ root, cycleId: "cyc", request: request() });
+  const adopted = decideExperimentRequest({
+    root, cycleId: "cyc", claim: row.claim_it_would_support, adopt: true, reason: "the audit is the cheapest route to reach",
+  }).request;
+  assert.match(significanceHold({ significance: BELOW, venue: "RSS 2027", laneId: "followup-gatekeeper-2477", request: adopted }),
+    /the lab director adopted the extension, and the paper is read against the bar again when its claim rests on the new evidence$/);
+  const design = adoptedExperimentFollowupActions({ root, cycleId: "cyc" });
+  assert.deepEqual(design.map((action) => [action.type, action.preferred_role, action.required_for_gate]),
+    [["author_requested_experiment", "analyst", true]]);
+  assert.match(design[0].description, /^design the extension the lab director adopted to bring the result to RSS 2027's bar for significance: \(1\) Run the paired audit/);
+
+  // The run has executed: the author reports it once, on the claim it was
+  // raised for.
+  const file = path.join(root, "state", "cyc-experiment-requests.json");
+  const ledger = JSON.parse(fs.readFileSync(file, "utf8"));
+  ledger.requests[0].executed_by = [{ lane_id: "followup-runner-900", check_id: "audit", pass_fail: "pass" }];
+  fs.writeFileSync(file, JSON.stringify(ledger));
+  const report = adoptedExperimentFollowupActions({ root, cycleId: "cyc", currentClaim: "c0ffee0123456789" });
+  assert.deepEqual(report.map((action) => [action.type, action.preferred_role]), [["author_requested_experiment_answered", "author"]]);
+  assert.match(report[0].description, /^the extension the lab director adopted to bring the result to RSS 2027's bar for significance has run -- report it/);
+  assert.match(report[0].blocker_reasons[0], /state the claim at the reach the evidence now supports, wider or not: the novelty referee reads the changed claim/);
+  assert.deepEqual(adoptedExperimentFollowupActions({ root, cycleId: "cyc", currentClaim: "a-claim-that-reports-it" }), []);
+});
+
+test("a request raised on a body of evidence is reported until the paper rests on other runs, whatever its wording", () => {
+  const root = lab();
+  const row = registerSignificanceRequest({ root, cycleId: "cyc", request: significanceRequest({
+    significance: BELOW, venue: "RSS 2027", claim: "c0ffee0123456789", evidence: "e5e5e5e5e5e5e5e5",
+  }) });
+  // Reworded on the same runs: the same request, asked once.
+  registerSignificanceRequest({ root, cycleId: "cyc", request: significanceRequest({
+    significance: BELOW, venue: "RSS 2027", claim: "aaaa000000000000", evidence: "e5e5e5e5e5e5e5e5",
+  }) });
+  assert.equal(readExperimentRequests({ root, cycleId: "cyc" }).requests.length, 1);
+  decideExperimentRequest({ root, cycleId: "cyc", claim: row.claim_it_would_support, adopt: true, reason: "run it" });
+  const file = path.join(root, "state", "cyc-experiment-requests.json");
+  const ledger = JSON.parse(fs.readFileSync(file, "utf8"));
+  ledger.requests[0].executed_by = [{ lane_id: "followup-runner-900", check_id: "audit", pass_fail: "pass" }];
+  fs.writeFileSync(file, JSON.stringify(ledger));
+  const reported = (currentClaim, currentEvidence) => adoptedExperimentFollowupActions({ root, cycleId: "cyc", currentClaim, currentEvidence })
+    .map((action) => action.type);
+  assert.deepEqual(reported("a-reworded-claim", "e5e5e5e5e5e5e5e5"), ["author_requested_experiment_answered"],
+    "rewording the claim does not report the run");
+  assert.deepEqual(reported("a-reworded-claim", "f0f0f0f0f0f0f0f0"), []);
+});

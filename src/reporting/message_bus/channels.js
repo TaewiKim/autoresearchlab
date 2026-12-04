@@ -25,6 +25,7 @@ const {
   readExperimentRequests,
   unansweredExperimentRequests,
   experimentChannelExhausted,
+  isSignificanceRequest,
   EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES,
 } = require("../experiment_requests");
 
@@ -62,6 +63,9 @@ const EXPERIMENT_REQUESTS = defineChannel({
       decision: item.decision || null,
       status: item.status || "pending",
       unanswered_by: asArray(item.unanswered_by).length,
+      // The paper gate's request to extend the experiments to the venue's bar
+      // for significance travels in the same ledger and is not the author's.
+      from_paper_gate: isSignificanceRequest(item),
       source_ref: statePath(root, cycleId, "experiment-requests"),
     }));
   },
@@ -72,9 +76,12 @@ const EXPERIMENT_REQUESTS = defineChannel({
       type: "experiment_request_decision_followup",
       preferred_role: "lab-director",
       priority: ignored > 0 ? "critical" : "high",
-      description:
-        `decide the experiment the author requested: ${item.subject}`
-        + " -- adopt or decline, with a reason either way",
+      description: item.from_paper_gate
+        ? "decide the extension of the experiments the paper gate's novelty referee proposed, the result being below the"
+          + ` venue's bar for significance: ${item.subject} -- adopt it, or decline it and name the extension you are`
+          + " ordering in its place; a decline does not release the paper"
+        : `decide the experiment the author requested: ${item.subject}`
+          + " -- adopt or decline, with a reason either way",
       blocker_reasons: [item.asks_for],
     }));
   },

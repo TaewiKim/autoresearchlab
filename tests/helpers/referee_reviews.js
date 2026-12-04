@@ -37,6 +37,8 @@ function refereesAccept(root, cycleId, request, firstLane = 9700) {
         must: [], should: [], could: [], score: 7, confidence: 4, recommendation: "accept",
         // The novelty referee also scores the case the paper makes for its claim.
         ...(angle.criteria ? { criteria: Object.fromEntries(angle.criteria.map((name) => [name, angle.bar])) } : {}),
+        // And says whether the result meets the venue's bar for significance.
+        ...(angle.significance ? { venue_significance: { verdict: "meets", basis: "the evaluation has the reach the venue publishes" } } : {}),
       },
     });
   });

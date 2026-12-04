@@ -47,4 +47,8 @@ function writeLaneFloats(laneDir) {
 // (presentation standard, section 3.1).
 const CASE_AT_THE_BAR = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`A${index + 1}`, 4]));
 
-module.exports = { CASE_AT_THE_BAR, CITES_MAIN_FLOATS, MAIN_FLOATS, LANE_FLOATS, writeLaneFloats };
+// The novelty referee's verdict on the result against the venue's bar for
+// significance (document_reviews/venue_significance.js): at the bar.
+const MEETS_THE_BAR = Object.freeze({ verdict: "meets", basis: "the evaluation has the reach the venue publishes" });
+
+module.exports = { CASE_AT_THE_BAR, MEETS_THE_BAR, CITES_MAIN_FLOATS, MAIN_FLOATS, LANE_FLOATS, writeLaneFloats };

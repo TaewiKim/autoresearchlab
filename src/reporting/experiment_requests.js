@@ -280,6 +280,19 @@ function unansweredExperimentRequests({ root, cycleId, minIgnored = 3 }) {
 // question. cycle-g-v89 reached sixteen, every one of them for three experiments
 // asked over and over in new words.
 const EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES = 5;
+// The paper gate's request to extend the experiments until the result meets
+// the venue's bar for significance (document_reviews/venue_significance.js).
+//
+// OWNER DECISION 2026-12-04: when the novelty referee judges the result below
+// the venue's bar, the paper is not sent back to its writers; the request to
+// extend the experiments goes to the research side. It is not one of the
+// author's requests: it is not counted against the author's channel, a closed
+// channel does not close it, and declining it does not release the paper.
+const SIGNIFICANCE_SOURCE = "paper-gate:venue-significance";
+
+function isSignificanceRequest(item) {
+  return item?.raised_by === SIGNIFICANCE_SOURCE;
+}
 // How many decided requests the manuscript may be held for in all, adopted or
 // not. Past it, every further request is the director's to weigh at ordinary
 // priority while the paper goes on with what it has.
@@ -297,7 +310,7 @@ const EXPERIMENT_REQUEST_BUDGET = 8;
 // guide's R11 applies: the experiment cannot be run here, so the claim is
 // written at the strength in hand.
 function experimentChannelExhausted(requests) {
-  const decided = asArray(requests).filter((item) => item.decision);
+  const decided = asArray(requests).filter((item) => item.decision && !isSignificanceRequest(item));
   const declined = decided.filter((item) => item.decision?.adopt !== true);
   const adopted = decided.length - declined.length;
   if (declined.length >= EXPERIMENT_CHANNEL_EXHAUSTED_DECLINES || decided.length >= EXPERIMENT_REQUEST_BUDGET) {
@@ -328,10 +341,55 @@ function registerVenueScaleRequest({ root, cycleId, request, source }) {
   ) || null;
 }
 
+// One request per body of evidence the referee judged: the ledger keys a
+// request by the claim it would support, and that sentence carries the digest
+// of the runs the paper's numbers came from when it was judged
+// (venue_significance.js evidenceDigest). A paper that rests on the same runs
+// asks nothing new, however it is reworded and whatever the director answered.
+function registerSignificanceRequest({ root, cycleId, request }) {
+  if (!request || !usableRequest(request)) return null;
+  const find = () => asArray(readExperimentRequests({ root, cycleId }).requests)
+    .find((item) => requestKey(item) === requestKey(request)) || null;
+  const known = find();
+  if (known) return known;
+  recordExperimentRequests({ root, cycleId, requests: [request], source: SIGNIFICANCE_SOURCE });
+  return find();
+}
+
+function reportedSince(item, { currentClaim, currentEvidence }) {
+  if (item.evidence_sha256) return Boolean(currentEvidence) && item.evidence_sha256 !== currentEvidence;
+  return Boolean(currentClaim && item.claim_sha256 && item.claim_sha256 !== currentClaim);
+}
+
+function significanceDecisionAction(item) {
+  const venue = text(item.venue) || "the target venue";
+  return {
+    type: "experiment_request_decision_followup",
+    priority: "critical",
+    preferred_role: "lab-director",
+    target_rubric: "experiment_request_decision",
+    required_for_gate: true,
+    description:
+      `the paper gate's novelty referee judged the result below ${venue}'s bar for significance:`
+      + ` ${text(item.why_current_evidence_is_short).slice(0, 300)} The paper is held on it, and wording does not raise it`
+      + " (owner decision 2026-12-04). Decide the extension of the experiments the referee proposes:"
+      + ` ${text(item.experiment).slice(0, 400)} -- adopt it, and an analyst designs it; or decline it and say in your reason`
+      + " which extension you are ordering in its place. A decline does not release the paper: it stays held until its"
+      + " claim rests on evidence the referee judges at the bar. Answer in experiment_request_decisions, copying"
+      + ` claim_it_would_support verbatim ("${text(item.claim_it_would_support).slice(0, 160)}")`,
+    blocker_reasons: [text(item.claim_it_would_support)],
+    experiment_request: item,
+  };
+}
+
 function undecidedExperimentFindings({ root, cycleId }) {
   const requests = asArray(readExperimentRequests({ root, cycleId }).requests);
-  const open = requests.filter((item) => !item.decision);
-  if (!open.length) return { blockers: [], actions: [] };
+  const undecided = requests.filter((item) => !item.decision);
+  // The hold for a result below the venue's bar is the referee's verdict
+  // (document_reviews.js); the ledger supplies the director's action for it.
+  const significance = undecided.filter(isSignificanceRequest).map(significanceDecisionAction);
+  const open = undecided.filter((item) => !isSignificanceRequest(item));
+  if (!open.length) return { blockers: [], actions: significance };
 
   // The programme has answered, repeatedly, and the answer is no. Holding the
   // manuscript for one more instance of that answer is what pinned cycle-g-v89's
@@ -374,6 +432,7 @@ function undecidedExperimentFindings({ root, cycleId }) {
           blocker_reasons: [text(item.claim_it_would_support)],
           experiment_request: item,
         })),
+        ...significance,
       ],
     };
   }
@@ -401,7 +460,7 @@ function undecidedExperimentFindings({ root, cycleId }) {
     blocker_reasons: [text(item.claim_it_would_support)],
     experiment_request: item,
   }));
-  return { blockers, actions };
+  return { blockers, actions: actions.concat(significance) };
 }
 
 /**
@@ -643,7 +702,7 @@ function recordDesignAttempts({ root, cycleId, ledger }) {
   return changed;
 }
 
-function adoptedExperimentFollowupActions({ root, cycleId }) {
+function adoptedExperimentFollowupActions({ root, cycleId, currentClaim = null, currentEvidence = null }) {
   const ledger = recordExecutedExperiments({ root, cycleId });
   if (recordDesignAttempts({ root, cycleId, ledger })) {
     ensureDir(path.dirname(requestsPath(root, cycleId)));
@@ -658,6 +717,11 @@ function adoptedExperimentFollowupActions({ root, cycleId }) {
   // outcomes it just saw.
   const answered = requests
     .filter((item) => asArray(item.executed_by).length)
+    // An extension run for the venue's bar is reported once: when the paper's
+    // numbers no longer come from the runs the request was raised on (or, for
+    // a paper that binds no number, its claim has changed), the author has
+    // written it in, and the referee reads the paper again.
+    .filter((item) => !(isSignificanceRequest(item) && reportedSince(item, { currentClaim, currentEvidence })))
     .map((item) => {
       const runs = asArray(item.executed_by);
       const verdicts = runs
@@ -669,9 +733,14 @@ function adoptedExperimentFollowupActions({ root, cycleId }) {
         preferred_role: "author",
         target_rubric: "claim_strength",
         required_for_gate: true,
-        description: `the experiment you requested has run -- apply its answer to the manuscript: ${verdicts}`,
+        description: isSignificanceRequest(item)
+          ? `the extension the lab director adopted to bring the result to ${text(item.venue) || "the venue"}'s bar for significance`
+            + ` has run -- report it in the manuscript: ${verdicts}`
+          : `the experiment you requested has run -- apply its answer to the manuscript: ${verdicts}`,
         blocker_reasons: [
-          `The run you asked for is finished (${runs.map((run) => run.lane_id).join(", ")}) and measured ${verdicts}. Decide against the two outcomes you preregistered: license the claim "${text(item.claim_it_would_support)}" and say so on this evidence, or withdraw it and record it in withdrawn_claims. Asking for the experiment again is not a resolution.`,
+          isSignificanceRequest(item)
+            ? `The extension is finished (${runs.map((run) => run.lane_id).join(", ")}) and measured ${verdicts}. Report what it measured and state the claim at the reach the evidence now supports, wider or not: the novelty referee reads the changed claim against the venue's bar again. It was run because the referee found: ${text(item.why_current_evidence_is_short).slice(0, 300)}`
+            : `The run you asked for is finished (${runs.map((run) => run.lane_id).join(", ")}) and measured ${verdicts}. Decide against the two outcomes you preregistered: license the claim "${text(item.claim_it_would_support)}" and say so on this evidence, or withdraw it and record it in withdrawn_claims. Asking for the experiment again is not a resolution.`,
         ].filter(Boolean),
         experiment_request: {
           claim_it_would_support: item.claim_it_would_support,
@@ -700,7 +769,10 @@ function adoptedExperimentFollowupActions({ root, cycleId }) {
       // document work scores 9,900 in the task graph and everything else in the
       // low hundreds.
       required_for_gate: true,
-      description: `design the experiment the author requested: ${text(item.experiment).slice(0, 200)}`,
+      description: isSignificanceRequest(item)
+        ? `design the extension the lab director adopted to bring the result to ${text(item.venue) || "the venue"}'s bar for`
+          + ` significance: ${text(item.experiment).slice(0, 300)}`
+        : `design the experiment the author requested: ${text(item.experiment).slice(0, 200)}`,
       // What the manuscript cannot say until this runs, so the lane can see why
       // it is urgent rather than inferring it from a priority label.
       blocker_reasons: [text(item.claim_it_would_support)].filter(Boolean),
@@ -732,6 +804,9 @@ module.exports = {
   unansweredExperimentRequests,
   undecidedExperimentFindings,
   registerVenueScaleRequest,
+  SIGNIFICANCE_SOURCE,
+  isSignificanceRequest,
+  registerSignificanceRequest,
   adoptedExperimentFollowupActions,
   requestKey,
 };

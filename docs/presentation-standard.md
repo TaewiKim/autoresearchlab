@@ -108,6 +108,17 @@ where. Nothing here licenses a claim beyond the evidence. Every dimension is
 met with what was measured and what the published record holds, and what only
 new data would settle is recorded as a gap, not written around.
 
+**The case is not the size of the result** (owner decision 2026-12-04). A1 to
+A8 score how the paper argues for the result it has. Whether that result is
+large enough for the venue is a second judgement by the same referee: by what
+the venue asks its reviewers to score for significance, and by the reach of the
+evaluations in papers the venue accepted on the nearest topics. A result judged
+below that bar holds the paper, and no wording raises it. The referee's
+proposed extensions go to the lab director as a request to extend the
+experiments, one request for each set of runs the paper rests on, and the
+paper is read against the bar again when it rests on new runs or its claim
+changes.
+
 | | Dimension | At the bar | Signs it is under the bar |
 |---|---|---|---|
 | **A1** | The field's problem | Within the abstract's first three sentences and the introduction's first paragraph the reader can state the problem in their own vocabulary, as something they themselves do or rely on: a practice named with the works that follow it, a belief the field holds, or a capability an outside referent has and the field lacks | The paper opens on its own experiment, method or number; the problem arrives pages later in the authors' vocabulary; the reader cannot say whose problem it is |
@@ -287,8 +298,12 @@ venue, scores A1 to A8 and the venue's own review criteria, and says what would
 raise its score: a change to the writing, evidence the work already holds, or
 data only a new experiment would give. A dimension under 4 that the writers can
 raise with the first two is a required change for the author; one that only new
-data would raise is recorded as a gap and holds nothing. The referee is asked
-again only when the claim changes.
+data would raise is recorded as a gap and no writer is asked for it. The same
+referee says whether the result, however well argued, meets the venue's bar for
+significance (section 3.1); a result below it holds the paper and returns to
+the lab director as a request to extend the experiments. The referee is asked
+again only when the claim changes or, for a result below the bar, when the
+paper rests on new runs.
 
 A reviewer who gives every figure the bar without naming what was looked at has
 not reviewed. Two reviewers of one render should name the same required changes;

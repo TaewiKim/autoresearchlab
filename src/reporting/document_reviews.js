@@ -3,12 +3,13 @@
 const fs = require("fs");
 const {
   guideChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, figureTextReasons, pageLimitReasons,
-  tableAndAlgorithmReasons,
+  tableAndAlgorithmReasons, aiUseStatementReasons,
 } = require("./document_reviews/guide_checks");
 const { figureBuildReasons, unbuiltFigures, mixedStyleReasons } = require("./document_reviews/figure_build");
 const { figureDesignReasons } = require("./document_reviews/figure_design");
 const { guideReviewAssessment } = require("./document_reviews/guide_review");
-const { paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
+const { claimDigest, paperReviewState, refereeReviewAssessment, refereeStanding } = require("./document_reviews/referee_review");
+const { evidenceDigest, significanceHold, significanceRequest } = require("./document_reviews/venue_significance");
 const { paceWritingActions, writingStages } = require("./document_reviews/writing_rounds");
 const { reviewPace } = require("../policy/review_rounds");
 const path = require("path");
@@ -51,6 +52,7 @@ const {
   adoptedExperimentFollowupActions,
   experimentChannelExhausted,
   readExperimentRequests,
+  registerSignificanceRequest,
   registerVenueScaleRequest,
   undecidedExperimentFindings,
 } = require("./experiment_requests");
@@ -654,6 +656,7 @@ function paperRubric(paper) {
   const figureText = venueUsesDirectFigureInsertion(paper) ? figureTextReasons(paper) : { reasons: [], findings: 0 };
   const pageLimit = pageLimitReasons(paper);
   const tablesAndAlgorithms = tableAndAlgorithmReasons(paper);
+  const aiUse = aiUseStatementReasons(paper);
   const figureCount = venueUsesDirectFigureInsertion(paper)
     ? asArray(paper?.figures).length
     : Math.max(asArray(paper?.figure_panels).length, asArray(paper?.tables_and_figures).length);
@@ -745,6 +748,11 @@ function paperRubric(paper) {
       // (requests.js paperAuthorRubric).
       ...scoreItem("tables_and_algorithms", Math.max(0, 100 - tablesAndAlgorithms.length * 20), tablesAndAlgorithms),
       blocking: tablesAndAlgorithms.length > 0,
+    },
+    {
+      // The author's: how the paper says it was made (guide R26).
+      ...scoreItem("ai_use_statement", Math.max(0, 100 - aiUse.length * 30), aiUse),
+      blocking: aiUse.length > 0,
     },
     scoreItem(
       "data_code_availability",
@@ -914,6 +922,25 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
   const venueScaleDecision = registerVenueScaleRequest({
     root, cycleId, request: venueScaleRequest, source: VENUE_SCALE_SOURCE,
   });
+  // OWNER DECISION 2026-12-04: a result the novelty referee judges below the
+  // venue's bar for significance is not the writers' to repair. It holds the
+  // paper as a dependency, and the referee's proposed extensions go to the lab
+  // director through the ledger, one request per body of evidence judged
+  // (document_reviews/venue_significance.js). Registered before the ledger is
+  // read below, so the director's action is in this same review.
+  const significance = refereeReview.significance;
+  const significanceRow = significance?.verdict === "below"
+    ? registerSignificanceRequest({
+      root, cycleId,
+      request: significanceRequest({
+        significance, venue: significance.venue, claim: significance.claim_sha256,
+        evidence: significance.evidence_sha256, laneId: significance.lane_id,
+      }),
+    })
+    : null;
+  const significanceBlocker = significanceHold({
+    significance, venue: significance?.venue, laneId: significance?.lane_id, request: significanceRow,
+  });
   const undecided = undecidedExperimentFindings({ root, cycleId });
   const standardFindings = venueStandardFindings(paper)
     // Pending: the ledger's undecided-request blocker carries it to the
@@ -955,7 +982,7 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     figureRequests,
     threshold: standard.gate_threshold,
     standardFindings,
-    dependencyBlockers: undecided.blockers,
+    dependencyBlockers: undecided.blockers.concat(significanceBlocker ? [significanceBlocker] : []),
   });
   // A paper that passes its review as it stands is not sent back to be written
   // again; the stages are for a paper the gate is holding.
@@ -979,7 +1006,9 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     .concat(subgates.integrationGate.recommended_followup_actions)
     .concat(guideReview.actions)
     .concat(refereeReview.actions)
-    .concat(adoptedExperimentFollowupActions({ root, cycleId }))
+    .concat(adoptedExperimentFollowupActions({
+      root, cycleId, currentClaim: paper ? claimDigest(paper) : null, currentEvidence: evidenceDigest(paper),
+    }))
     .concat(undecided.actions);
   // What the reviews of this render suggested to each writer without requiring
   // it: the presentation reviewer's minor findings and the referees' SHOULD and
@@ -1022,6 +1051,16 @@ function buildPaperReview({ cwd = process.cwd(), cycleId, documentArtifacts = nu
     // What the referees said of the paper's science, as they said it: their
     // scores and recommendations are the paper's level, whatever the gate holds on.
     referee_review: refereeReview.review,
+    // Whether the result meets the venue's bar for significance, as the novelty
+    // referee judged the claim this render makes, and where the request to
+    // extend the experiments stands when it does not.
+    venue_significance: significance ? {
+      ...significance,
+      holds_paper: significance.verdict === "below",
+      extension_request: significanceRow
+        ? { status: significanceRow.status || "pending", decision: significanceRow.decision || null }
+        : null,
+    } : null,
     writing_rounds: paced.summary,
     // How many reviews this paper has had against the number the cycle aims to
     // pass within (policy/review_rounds.js). A target, not a limit: a paper

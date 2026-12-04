@@ -43,6 +43,7 @@ const fs = require("fs");
 const path = require("path");
 const { createHash } = require("crypto");
 const { guideAvailable, observedArchiveMatches } = require("./guide_review");
+const { evidenceDigest, significanceOf } = require("./venue_significance");
 
 const ANGLES = [
   {
@@ -64,6 +65,12 @@ const ANGLES = [
     // was sent to nobody. The introduction opened on the measured number and
     // never named whose practice it bears on or what a reader does next.
     criteria: ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"], bar: 4,
+    // OWNER DECISION 2026-12-04: this referee also says whether the result,
+    // however well argued, meets the venue's bar for significance
+    // (venue_significance.js). A review that does not say is not a review of
+    // the render on this angle: reviews made before the referee was asked
+    // scored the case for the claim and nothing else.
+    significance: true,
   },
   {
     key: "experiments_statistics", label: "experiments and statistics",
@@ -211,6 +218,15 @@ function reviewOf(lanes, action, render) {
   return lanes.find((lane) => lane.action_type === action && lane.render === render) || null;
 }
 
+// The first review of a render that judged everything its angle is asked to.
+// For the novelty referee that includes the venue's bar for significance: a
+// review without that verdict stays in the record, its open findings are
+// carried to the next referee, and the render is read again.
+function judgedReviewOf(lanes, angle, render) {
+  return lanes.find((lane) => lane.action_type === angle.action && lane.render === render
+    && (!angle.significance || significanceOf(lane.review))) || null;
+}
+
 // The review of the render most recently sent to this reviewer, other than the
 // current one.
 function earlierReviewOf(lanes, action, render) {
@@ -258,19 +274,36 @@ function claimOf(lane) {
   return snapshotClaims.get(file);
 }
 
+// The runs a referee's paper rested on: recorded in its request, or taken
+// from the paper snapshot its request named (requests made before it was
+// recorded).
+const snapshotEvidence = new Map();
+function evidenceOf(lane) {
+  if (lane.request && "evidence_sha256" in lane.request) return lane.request.evidence_sha256 || null;
+  const file = lane.request?.paper_json_path;
+  if (!file) return null;
+  if (!snapshotEvidence.has(file)) snapshotEvidence.set(file, evidenceDigest(readJsonIfExists(file)));
+  return snapshotEvidence.get(file);
+}
+
 // The review of an earlier render that read the same claim and left nothing
 // open: it stands for this render. One that left a MUST open does not, so the
 // writers' fix is checked by a referee who reads the new render.
-function sameClaimReview(lanes, angle, claim) {
+function sameClaimReview(lanes, angle, claim, evidence = null) {
   if (angle.reuse !== "claim" || !claim) return null;
   const same = lanes.filter((lane) => lane.action_type === angle.action && claimOf(lane) === claim);
   if (!same.length) return null;
   const newest = same.reduce((a, b) => (b.launched_ms > a.launched_ms ? b : a));
-  const lane = reviewOf(lanes, angle.action, newest.render);
+  const lane = judgedReviewOf(lanes, angle, newest.render);
   if (!lane || claimOf(lane) !== claim) return null;
   // A review made before the referee scored the case for the claim did not
   // judge it, and does not stand for a render that has to be judged on it.
   if (Object.values(criteriaOf(lane, angle) || {}).some((score) => score == null)) return null;
+  // A result judged below the venue's bar is judged again when the paper rests
+  // on other evidence, whether or not the sentences that state the claim moved.
+  if (angle.significance && significanceOf(lane.review)?.verdict === "below" && evidenceOf(lane) !== evidence) {
+    return null;
+  }
   return outstandingMusts(lane, angle, reviewOf(lanes, META_ACTION, lane.render)).length ? null : lane;
 }
 
@@ -401,6 +434,7 @@ function baseRequest({ root, cycleId, paper, guideRequest }) {
     figure_images: guideRequest.figure_images,
     ...(guideRequest.reproduction_archive && { reproduction_archive: guideRequest.reproduction_archive }),
     claim_sha256: claimDigest(paper),
+    evidence_sha256: evidenceDigest(paper),
     venue: {
       name: paper?.target_venue?.name || null,
       guidelines_url: paper?.target_venue?.guidelines_url || null,
@@ -461,6 +495,7 @@ function refereeSummary(angle, lane, { earlier, open, reused = false }) {
     // The novelty referee: the venue's own review criteria as it scored them,
     // and what would raise its score, by whether writing, evidence in hand or
     // only new data would do it.
+    ...(angle.significance && { venue_significance: significanceOf(review) }),
     ...(angle.reuse === "claim" && {
       venue_criteria: asArray(review.venue_criteria).slice(0, 6).map((item) => ({
         criterion: clip(item?.criterion, 80), scale: clip(item?.scale, 40), score: finiteOrNull(item?.score), why: clip(item?.why, 300),
@@ -486,7 +521,8 @@ function refereeAction({ angle, request, reason }) {
       // dispatcher's duplicate check reads role, source and text.
       `referee render ${request.paper_hash} of the paper (${request.paper_tex_path}) for ${angle.label}`
       + ` as a reviewer of ${request.venue.name || "its venue"} would: summary, strengths, ranked weaknesses,`
-      + " MUST/SHOULD/COULD, score, confidence and recommendation",
+      + " MUST/SHOULD/COULD, score, confidence and recommendation"
+      + (angle.significance ? ", and whether the result meets the venue's bar for significance" : ""),
     referee_review_request: request,
   };
 }
@@ -510,6 +546,7 @@ function metaAction({ request, reason }) {
 
 const INACTIVE = Object.freeze({
   active: false, items: [], actions: [], review: null, pending_blocker: null, round_anchor_ms: null, current_reviews: 0,
+  significance: null,
 });
 
 // Rubric items for the paper gate, and the actions that ask for the reviews
@@ -528,13 +565,16 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
   const base = baseRequest({ root, cycleId, paper, guideRequest });
   const meta = reviewOf(lanes, META_ACTION, render);
   const claim = claimDigest(paper);
+  const evidence = evidenceDigest(paper);
   const states = ANGLES.map((angle) => {
-    const own = reviewOf(lanes, angle.action, render);
+    const own = judgedReviewOf(lanes, angle, render);
     // A redraw of the figure set leaves the claim as it was: the review that
     // stands may come from any render of this draft (`history`).
-    const reusedLane = own ? null : sameClaimReview(history, angle, claim);
+    const reusedLane = own ? null : sameClaimReview(history, angle, claim, evidence);
     const current = own || reusedLane;
-    const earlier = current ? null : earlierReviewOf(lanes, angle.action, render);
+    // A review of this render that left part of its angle unjudged is, for
+    // what it did find, the review before the one now asked for.
+    const earlier = current ? null : reviewOf(lanes, angle.action, render) || earlierReviewOf(lanes, angle.action, render);
     return { angle, current, earlier, reused: Boolean(reusedLane) };
   });
   const missing = states.filter((state) => !state.current);
@@ -568,7 +608,8 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
       : current
         ? (unchecked ? carriedMusts(current) : outstandingMusts(current, angle, meta))
         : outstandingMusts(earlier, angle, reviewOf(lanes, META_ACTION, earlier.render));
-    const prefix = current ? "" : `[referee review of an earlier render, ${earlier.lane_id}] `;
+    const prefix = current ? ""
+      : `[referee review of ${earlier.render === render ? "this render, being read again" : "an earlier render"}, ${earlier.lane_id}] `;
     for (const must of open) reasons[must.owner].push(mustText(must, angle, prefix));
     if (!reused) for (const said of suggestionsOf(lane, angle)) suggestions[said.owner].push(prefix + said.text);
     openCount += open.length;
@@ -619,6 +660,15 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
     }));
   }
 
+  // Whether the result meets the venue's bar, from the review that stands for
+  // this render's claim. While that review is still asked for, nothing is said
+  // here and the pending review holds the paper.
+  const judging = states.find((state) => state.angle.significance && state.current);
+  const verdict = judging ? significanceOf(judging.current.review) : null;
+  const significance = verdict && {
+    ...verdict, lane_id: judging.current.lane_id, venue: base.venue.name || null, claim_sha256: claim, evidence_sha256: evidence,
+  };
+
   const checks = metaChecks(meta);
   const counted = (status) => fresh.filter((must) => statusOf(checks.get(must.id)) === status).length;
   const scores = referees.map((referee) => referee.score).filter((score) => score != null);
@@ -632,6 +682,9 @@ function refereeReviewAssessment({ root, cycleId, paper, guideRequest, freshSinc
     pending_blocker: pendingBlocker,
     actions,
     suggestions,
+    // Not an item and nobody's finding: a result below the venue's bar holds
+    // the paper as a dependency on the research side (document_reviews.js).
+    significance: significance || null,
     items: referees.length ? [
       {
         name: "referee_review_text", score: scoreOf(reasons.author), reasons: reasons.author,
@@ -671,6 +724,7 @@ function refereeStanding(review) {
     return `${label} ${referee.score == null ? "unscored" : `${referee.score}/10`}`
       + `${referee.recommendation ? ` ${referee.recommendation}` : ""}`
       + `${scores.length ? `, case for the claim lowest ${Math.min(...scores)}/5` : ""}`
+      + `${referee.venue_significance?.verdict === "below" ? ", result below the venue's bar for significance" : ""}`
       + `${gaps ? `, ${gaps} gap(s) only new data would settle` : ""}`;
   });
   return parts.length ? `referees: ${parts.join("; ")}` : "";

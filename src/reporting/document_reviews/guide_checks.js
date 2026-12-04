@@ -8,6 +8,7 @@
 // as greppable or countable are made here; each reason names its rule.
 
 const { builtPanelCount, figureBuild } = require("./figure_build");
+const { HARNESS_NAME, HARNESS_REPOSITORY_URL } = require("../../policy/provenance");
 
 function asArray(value) {
   return Array.isArray(value) ? value : value == null ? [] : [value];
@@ -48,6 +49,39 @@ function manuscriptText(paper) {
     ...flatText(paper?.supplementary_material),
   ].join("\n\n");
   return { body, all };
+}
+
+// R26 (owner decision 2026-12-04): the AI-use statement names the harness that
+// produced the paper and gives its repository. Whether it says the rest -- that
+// human intervention was minimal and what it was, where the numbers and
+// references come from -- is the independent reviewer's to read; that the name
+// and the address are printed is read here.
+function aiUseStatement(paper) {
+  const disclosure = paper?.ai_use_disclosure;
+  const fields = typeof disclosure === "string" ? [disclosure]
+    : disclosure && typeof disclosure === "object" ? Object.values(disclosure).filter((value) => typeof value === "string") : [];
+  const sections = asArray(asArray(paper?.authored_sections).length ? paper.authored_sections : paper?.sections)
+    .filter((section) => /\bAI[- ]use\b/i.test(String(section?.heading || "")))
+    .flatMap((section) => flatText(section?.text ?? section?.body));
+  // What is printed: a section the author wrote, or else the two fields
+  // (document_artifacts/venue_tex.js prints the fields only without one).
+  return (sections.length ? sections : fields).join("\n\n").trim();
+}
+
+function aiUseStatementReasons(paper) {
+  const statement = aiUseStatement(paper);
+  const rule = "R26 (owner decision 2026-12-04)";
+  const says = `it says that the study was carried out and the paper written by AI agents running in the ${HARNESS_NAME} harness`
+    + ` with minimal human intervention, and gives ${HARNESS_REPOSITORY_URL}`;
+  if (!statement) return [`${rule}: the paper carries no AI-use statement; ${says}`];
+  const reasons = [];
+  if (!statement.toLowerCase().includes(HARNESS_NAME)) {
+    reasons.push(`${rule}: the AI-use statement does not name the ${HARNESS_NAME} harness; ${says}`);
+  }
+  if (!statement.replace(/\s+/g, "").toLowerCase().includes(HARNESS_REPOSITORY_URL.toLowerCase())) {
+    reasons.push(`${rule}: the AI-use statement does not give the harness's public repository, ${HARNESS_REPOSITORY_URL}, in full`);
+  }
+  return reasons;
 }
 
 function hits(text, patterns) {
@@ -602,7 +636,7 @@ function tableAndAlgorithmReasons(paper) {
 }
 
 module.exports = {
-  tableAndAlgorithmReasons,
+  tableAndAlgorithmReasons, aiUseStatement, aiUseStatementReasons,
   guideChecks, manuscriptText, proseStatistics, figureCitationChecks, figureCompositionReasons, uncomposedFigures, uncitedFigures, uncitedPanels,
   captionPanelLetters, captionContractProblems, figureTextReasons, pageLimitReasons, RESEARCH_PROCESS,
 };

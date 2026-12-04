@@ -20,7 +20,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const test = require("node:test");
-const { CASE_AT_THE_BAR, CITES_MAIN_FLOATS, MAIN_FLOATS, LANE_FLOATS, writeLaneFloats } = require("./helpers/main_floats");
+const { CASE_AT_THE_BAR, MEETS_THE_BAR, CITES_MAIN_FLOATS, MAIN_FLOATS, LANE_FLOATS, writeLaneFloats } = require("./helpers/main_floats");
+const { AI_USE_DISCLOSURE } = require("./helpers/ai_use");
 
 const {
   MILESTONE_IDS,
@@ -50,7 +51,7 @@ const { writeFigureManifest, DESIGNED_SET, DRAWN_SET, DESIGNED_FIGURE } = requir
 const { FULL_DRAFT_ACTION, FULL_FIGURE_SET_ACTION, fullDraftKey, figureSetKey } = require("../src/reporting/document_reviews/writing_rounds");
 const { applyAuthoredDocument, collectAuthoredDocument } = require("../src/reporting/document_artifacts/authored");
 const { buildSubmissionPackage, citedArtifacts } = require("../src/reporting/submission_package");
-const { applyDirectorExperimentDecisions, recordExperimentRequests } = require("../src/reporting/experiment_requests");
+const { applyDirectorExperimentDecisions, decideExperimentRequest, recordExperimentRequests } = require("../src/reporting/experiment_requests");
 const hypothesisProgress = require("../src/reporting/hypothesis_progress");
 const { validationOfCurrentLead } = require("../src/reporting/reviews/gate/build/progress");
 const { runnerLeadMatchScore } = require("../src/agents/shared/lead_evidence_match");
@@ -489,7 +490,7 @@ test("document review keeps the integrated figure set through scoped repairs and
       ],
       figure_deck: figureDeck,
       supplementary_tables: { model_feasibility: seeds, category_background_normalized: seeds, validation_panels: primary },
-      contribution_type: "method",
+      contribution_type: "method", ai_use_disclosure: AI_USE_DISCLOSURE,
       controls_that_reproduce_the_result: [],
     }, authored);
     writeJson(paper, document);
@@ -596,7 +597,7 @@ test("document review advances when figure verdicts read the pinned inputs", (t)
       figure_id: figure.id, image_path: figure.path, source_tables: figure.source_tables,
       caption: figure.caption, detailed_explanation: figure.claim_carried,
     })),
-    contribution_type: "method", controls_that_reproduce_the_result: [], evaluation_scale: { matches_venue_norm: true },
+    contribution_type: "method", controls_that_reproduce_the_result: [], ai_use_disclosure: AI_USE_DISCLOSURE, evaluation_scale: { matches_venue_norm: true },
     manuscript: {
       title: "Paired observation cuts change the policy gap",
       abstract: { background: prose, methods: prose, results: `The 95% confidence interval was 0.06 to 0.56. ${prose}`, interpretation: prose },
@@ -749,7 +750,7 @@ test("document review keeps verified panels when citation-only work returned a r
     ],
     figure_deck: { pptx_path: file("figure-deck.pptx", "fixture"), manifest_path: manifestPath, policy: "SVG artwork" },
     supplementary_tables: { model_feasibility: seeds, category_background_normalized: paired, validation_panels: primary },
-    contribution_type: "method",
+    contribution_type: "method", ai_use_disclosure: AI_USE_DISCLOSURE,
     controls_that_reproduce_the_result: [],
   };
   const rebuild = () => applyAuthoredDocument({ ...basePaper }, collectAuthoredDocument({ root, cycleId: CYCLE }));
@@ -882,7 +883,7 @@ require("node:fs").writeFileSync(tex.replace(/\\.tex$/, ".pdf"), "PDF fixture " 
   const actionType = "paper_high_impact_followup";
   lane("followup-illustrator-49", "paper_integration_followup", 148, { figures });
   writeLaneFloats(lane("followup-author-89", actionType, 147, {
-    contribution_type: "method", controls_that_reproduce_the_result: [],
+    contribution_type: "method", controls_that_reproduce_the_result: [], ai_use_disclosure: AI_USE_DISCLOSURE,
     supplementary_material: [{ id: "S1", kind: "table", title: "Model feasibility", source_artifact: csv }],
     manuscript: {
       title,
@@ -1080,7 +1081,7 @@ test("completed document drafts leave submitted work available for the paper gat
       ],
     },
     numbers_manifest: ["0.31", "0.06", "0.56", "46 fits"].map((value) => ({ value, source_artifact: source })),
-    contribution_type: "method",
+    contribution_type: "method", ai_use_disclosure: AI_USE_DISCLOSURE,
     controls_that_reproduce_the_result: [],
   });
   lane("followup-author-179", "paper_high_impact_followup", 5, {
@@ -1261,8 +1262,7 @@ test("submitted manuscript repairs survive body edits and reach the independent 
   ].join("\n\n");
   lane("followup-illustrator-97", "paper_integration_followup", now - 65 * MINUTE, { figures, ...DRAWN_SET });
   author(182, 62, {
-    contribution_type: "method", controls_that_reproduce_the_result: [],
-    ai_use_disclosure: { writing: "AI was used for editing." },
+    contribution_type: "method", controls_that_reproduce_the_result: [], ai_use_disclosure: AI_USE_DISCLOSURE,
     manuscript: { title: "Paired policy inputs", abstract: { background: prose, methods: prose,
       results: `The rate gap was 0.5. ${prose}`, interpretation: prose },
       sections: [{ heading: "Results", body: results }],
@@ -1309,7 +1309,9 @@ test("submitted manuscript repairs survive body edits and reach the independent 
   author(206, 2, { status: "draft", data_code_availability: ["Unpublished statement."] });
   const tex = publish(rebuild());
   assert.match(tex, /\\section\{Data and Code Availability\}[\s\S]+regenerate\.py/);
-  assert.match(tex, /\\section\{AI Use Disclosure\}\s+AI was used for editing/);
+  // OWNER DECISION 2026-12-04 (writing guide R26): the statement names the
+  // harness that produced the paper and prints its repository in full.
+  assert.match(tex, /\\section\{AI Use Disclosure\}\s+The study was carried out and the paper written by AI agents running in the autoresearchlab harness \(https:\/\/github\.com\/TaewiKim\/autoresearchlab\) with minimal human intervention/);
   assert.ok(tex.includes("\\caption{\\textbf{Matched starts.} a, Comparison of paired terminal outcomes"));
   // Each float is written before the paragraph that first cites it. Nothing
   // breaks the page before the reference list (OWNER DECISION 2026-12-04: a
@@ -1417,7 +1419,7 @@ test("an author can resolve a caption finding after the full figure set has been
     { heading: "Results", body: [results, ...figures.map(({ id }) => `Figure ${id} shows the comparison.`), citesPanels(figures.length), ...Array(12).fill(prose)].join("\n\n") },
   ];
   lane("followup-author-332", FULL_DRAFT_ACTION, 100, {
-    status: "submitted", contribution_type: "method", controls_that_reproduce_the_result: [],
+    status: "submitted", contribution_type: "method", controls_that_reproduce_the_result: [], ai_use_disclosure: AI_USE_DISCLOSURE,
     manuscript: { title: "Paired observation cuts change the policy gap",
       abstract: { background: prose, methods: prose, results: `The 95% interval was 0.25 to 0.75. ${prose}`, interpretation: prose },
       sections: sections(oldResults),
@@ -1612,7 +1614,7 @@ test("the same paper can clear referee churn through its submitted reproducibili
     standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-03", acceptance_rate: 0.85,
       evaluation_norm: { described: "Matched policy comparisons" }, accepts_contribution_types: ["method"] } };
   const draft = finish("followup-author-338", FULL_DRAFT_ACTION, -65, stage(key), {
-    status: "submitted", target_venue: venue, contribution_type: "method", controls_that_reproduce_the_result: [],
+    status: "submitted", target_venue: venue, contribution_type: "method", controls_that_reproduce_the_result: [], ai_use_disclosure: AI_USE_DISCLOSURE,
     manuscript: { title: "Paired observation cuts change the policy gap",
       abstract: { background: prose, methods: prose, results: `The 95% interval was 0.25 to 0.75. ${prose}`, interpretation: prose },
       sections: [{ heading: "Results", body: [citesPanels(figures.length), ...Array(12).fill(prose)].join("\n\n") }],
@@ -1662,7 +1664,8 @@ test("the same paper can clear referee churn through its submitted reproducibili
     writeJson(path.join(dir, file), { paper_hash: request.paper_hash,
       review_evidence: { tex_sha256: request.tex_sha256, pdf_sha256: null,
         figure_sha256: request.figure_images.map(({ sha256 }) => sha256), reproduction_archive_sha256: archiveSha },
-      [kind]: data });
+      // A novelty review carries the referee's verdict on the venue's bar for significance.
+      [kind]: action === novelty ? { venue_significance: MEETS_THE_BAR, ...data } : data });
     return path.join(dir, file);
   };
   const checkedArchive = (request) => request.reproduction_archive && digest(fs.readFileSync(request.reproduction_archive.path));
@@ -1825,7 +1828,8 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
     const dir = finish(`followup-gatekeeper-${n}`, type, at, { [guideLane ? "guide_review_request" : "referee_review_request"]: req }, {}, duration);
     writeJson(path.join(dir, file), { paper_hash: req.paper_hash,
       review_evidence: { tex_sha256: req.tex_sha256, pdf_sha256: req.pdf_sha256, figure_sha256: req.figure_images.map(({ sha256 }) => sha256) },
-      [kind]: data });
+      // A novelty review carries the referee's verdict on the venue's bar for significance.
+      [kind]: type === novelty ? { venue_significance: MEETS_THE_BAR, ...data } : data });
   };
   const key = fullDraftKey({ root, cycleId: CYCLE });
   const stage = (draft_key) => ({ review_action: { writing_stage: { draft_key } } });
@@ -1833,7 +1837,7 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
     body: [citesPanels(3), "Figure 3c shows paired loading.", fixed ? "Figure 3d shows the paired endpoint changes. Each fit pair shares one training seed." : "",
       ...Array(12).fill(prose)].join("\n\n") }];
   finish("followup-author-338", FULL_DRAFT_ACTION, -150, stage(key), {
-    status: "submitted", contribution_type: "method", controls_that_reproduce_the_result: [],
+    status: "submitted", contribution_type: "method", controls_that_reproduce_the_result: [], ai_use_disclosure: AI_USE_DISCLOSURE,
     target_venue: { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines", checked_on: "2026-12-03",
       format: { figure_submission: "direct_image_files", body_page_limit: 6 },
       standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-03", acceptance_rate: 0.85,
@@ -1875,7 +1879,7 @@ test("a figure-set replacement preserves review findings and the drawing inputs"
     receipt(n, experiments, -120 + i, { ...priorExperiments, paper_hash: `earlier-${n}` }, { score: 5, must: [] });
   }
   receipt(2424, guideAction, -50, prior.writing_guide_review_request, guideVerdict(prior.writing_guide_review_request, findings));
-  receipt(2425, novelty, -42, request(prior, novelty), { score: 5, must: [], criteria: CASE_AT_THE_BAR });
+  receipt(2425, novelty, -42, request(prior, novelty), { score: 5, must: [], criteria: CASE_AT_THE_BAR, venue_significance: MEETS_THE_BAR });
   receipt(2423, concept, -44, request(prior, concept), conceptAtTheBar);
   receipt(2426, experiments, -26, priorExperiments, { score: 5, must: [
     { owner: "author", where: "Abstract", issue: "The uncertainty lacks its seed model." },
@@ -2022,7 +2026,7 @@ test("concept-review churn ends when the author's caption finding leaves artwork
     ...Array(9).fill(prose),
   ].join("\n\n") }];
   finish(338, "author", FULL_DRAFT_ACTION, -180, stage(key), {
-    status: "submitted", contribution_type: "method", controls_that_reproduce_the_result: [],
+    status: "submitted", contribution_type: "method", controls_that_reproduce_the_result: [], ai_use_disclosure: AI_USE_DISCLOSURE,
     target_venue: { name: "Image-based proceedings", guidelines_url: "https://example.invalid/guidelines", checked_on: "2026-12-03",
       format: { figure_submission: "direct_image_files", body_page_limit: 6 },
       standard: { source_url: "https://example.invalid/standard", checked_on: "2026-12-03", acceptance_rate: 0.85,
@@ -2058,7 +2062,8 @@ test("concept-review churn ends when the author's caption finding leaves artwork
     writeJson(path.join(dir, "referee-review.json"), { paper_hash: request.paper_hash, angle: request.angle,
       review_evidence: { tex_sha256: request.tex_sha256, pdf_sha256: request.pdf_sha256 },
       referee_review: { score: 6, must: [], concept_figure: "Figure 1a",
-        criteria: { ...CASE_AT_THE_BAR, ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`C${i + 1}`, 4])) } } });
+        criteria: { ...CASE_AT_THE_BAR, ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`C${i + 1}`, 4])) },
+        venue_significance: MEETS_THE_BAR } });
   };
   const guideReceipt = (n, at, request, guide_review) => {
     const dir = finish(n, "gatekeeper", "writing_guide_review", at, { guide_review_request: request });
@@ -2164,6 +2169,49 @@ test("concept-review churn ends when the author's caption finding leaves artwork
   const advanced = recordProgress({ cwd, cycleId: CYCLE, now: now + 13 * MINUTE }).progress;
   assert.equal(advanced.current_milestone, "document_complete");
   assert.equal(churn(advanced), undefined);
+  // OWNER DECISION 2026-12-04: the novelty referee's verdict reflects the
+  // venue's bar for significance, and a result below it returns to the
+  // research side as a request to extend the experiments.
+  //
+  // MEASURED ON cycle-a-20260919, 2026-12-04: review 2477 called the
+  // reach "narrow for RSS" and returned 6 of 10 weak_accept; its gaps held
+  // nothing, and the paper stood three blockers from passing on wording and
+  // one figure. Here the same paper, every writer's finding answered, with the
+  // referee saying the result is below the bar.
+  const lanesDir = path.join(root, "lanes", CYCLE);
+  for (const name of fs.readdirSync(lanesDir)) {
+    const file = path.join(lanesDir, name, "referee-review.json");
+    if (!fs.existsSync(file)) continue;
+    const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (stored.angle !== "novelty_significance") continue;
+    stored.referee_review.venue_significance = {
+      verdict: "below", basis: "Accepted papers report several tasks across benchmarks.",
+      shortfall: "One simulated task and two compact recipes.",
+      extensions: [{ experiment: "Run the paired audit on a released benchmark.", meets_bar_if: "the comparison changes there" }],
+    };
+    writeJson(file, stored);
+  }
+  const held = review();
+  assert.equal(held.paper_gate_passed, false);
+  assert.deepEqual(held.paper_blockers.map((blocker) => blocker.replace(/ \(novelty referee [^)]+\)/, "")), [
+    "the result is below Image-based proceedings's bar for significance: One simulated task and two compact recipes."
+    + " Wording does not raise it and no writer is asked to (owner decision 2026-12-04): the request to extend the experiments is with the lab director",
+  ]);
+  assert.deepEqual(held.recommended_followup_actions.map(({ type, preferred_role, required_for_gate }) => [type, preferred_role, required_for_gate]),
+    [["experiment_request_decision_followup", "lab-director", true]], "the director is asked, and no writer");
+  assert.deepEqual([held.venue_significance.verdict, held.venue_significance.holds_paper, held.venue_significance.extension_request.status],
+    ["below", true, "pending"]);
+  const asked = held.recommended_followup_actions[0].experiment_request;
+  assert.equal(asked.raised_by, "paper-gate:venue-significance");
+  // The director orders something else: the request is answered, nobody is
+  // asked again, and the paper is still held.
+  assert.equal(decideExperimentRequest({ root, cycleId: CYCLE, claim: asked.claim_it_would_support, adopt: false,
+    reason: "a second benchmark is ordered instead" }).ok, true);
+  const declined = review();
+  assert.equal(declined.paper_gate_passed, false);
+  assert.deepEqual(declined.recommended_followup_actions, []);
+  assert.match(declined.paper_blockers[0], /the lab director declined the referee's extension \(a second benchmark is ordered instead\); the paper stays held/);
+  assert.equal(declined.venue_significance.extension_request.status, "declined");
 });
 
 test("paper review consumes the Director's decision through its existing handoff", (t) => {

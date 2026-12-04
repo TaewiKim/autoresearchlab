@@ -424,3 +424,34 @@ test("a finding two reviews left open comes back as the exact replacement, or is
   assert.deepEqual(next.previous_violations.map((item) => [item.rule, item.rounds_open]), [["W6", 4], ["R5", 2], ["R18", 3]]);
   assert.equal(next.previous_violations[0].fix, replacement);
 });
+
+// OWNER DECISION 2026-12-04: the AI-use statement says that the paper was
+// produced by the autoresearchlab harness with minimal human intervention and
+// gives the harness's public repository (writing guide R26).
+//
+// MEASURED ON cycle-a-20260919, 2026-12-04: the paper printed
+// "Generative AI assisted with editorial work. The authors inspected the
+// manuscript" on a study the harness's lanes produced end to end, as the
+// guide's rule then asked.
+test("the AI-use statement names the harness that produced the paper and gives its repository", () => {
+  const { aiUseStatementReasons } = require("../src/reporting/document_reviews/guide_checks");
+  const { HARNESS_REPOSITORY_URL } = require("../src/policy/provenance");
+  const { AI_USE_DISCLOSURE } = require("./helpers/ai_use");
+  assert.equal(HARNESS_REPOSITORY_URL, "https://github.com/TaewiKim/autoresearchlab");
+  assert.match(aiUseStatementReasons({})[0], /^R26 \(owner decision 2026-12-04\): the paper carries no AI-use statement/);
+  const old = aiUseStatementReasons({ ai_use_disclosure: {
+    writing: "Generative AI assisted with editorial work. The authors inspected the manuscript.",
+    code: "Generative AI assisted with parts of the analysis code.",
+  } });
+  assert.equal(old.length, 2);
+  assert.match(old[0], /does not name the autoresearchlab harness/);
+  assert.match(old[1], /does not give the harness's public repository, https:\/\/github\.com\/TaewiKim\/autoresearchlab, in full/);
+  assert.deepEqual(aiUseStatementReasons({ ai_use_disclosure: AI_USE_DISCLOSURE }), []);
+  // The statement the author wrote as a section is the one read, and a name
+  // without the address is half of it.
+  const section = (text) => ({ ai_use_disclosure: AI_USE_DISCLOSURE, authored_sections: [{ heading: "AI Use Disclosure", text }] });
+  assert.deepEqual(aiUseStatementReasons(section(AI_USE_DISCLOSURE.writing)), []);
+  assert.equal(aiUseStatementReasons(section("Generative AI assisted with editorial work.")).length, 2,
+    "the section is what is printed, whatever the fields beside it say");
+  assert.equal(aiUseStatementReasons({ authored_sections: [{ heading: "AI Use Disclosure", text: "Written by agents in the autoresearchlab harness." }] }).length, 1);
+});

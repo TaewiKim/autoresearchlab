@@ -96,7 +96,11 @@ fn the_mechanically_checkable_rules_are_written_to_be_checked() {
     // Statistics and disclosure.
     assert!(c.contains("Clopper-Pearson"));
     assert!(c.contains("exact McNemar"));
-    assert!(c.contains("limited to writing and code"));
+    // Owner decision 2026-12-04: the statement says the harness made the paper
+    // and gives its repository, and no longer describes two assisted uses.
+    assert!(c.contains("AI agents running in the autoresearchlab harness with minimal human intervention"));
+    assert!(c.contains("https://github.com/TaewiKim/autoresearchlab"));
+    assert!(!c.contains("limited to writing and code"));
 }
 
 #[test]

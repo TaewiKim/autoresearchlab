@@ -9,6 +9,7 @@ const {
   ANGLES, META_ACTION, claimDigest, paperReviewState, refereeReviewAssessment, refereeStanding,
 } = require("../src/reporting/document_reviews/referee_review");
 const { paceWritingActions } = require("../src/reporting/document_reviews/writing_rounds");
+const { evidenceDigest } = require("../src/reporting/document_reviews/venue_significance");
 const { pastWritingStages } = require("./helpers/writing_stage");
 
 // OWNER DECISION 2026-12-03: the gate must judge the paper's quality.
@@ -73,7 +74,7 @@ function lab({ guide = true, concept = true } = {}) {
   const seen = new Set();
   // Each render claims something of its own unless a test says it repeats
   // a claim (`title`): the novelty referee reads a claim once.
-  const assess = (hash, { title = `t ${hash}`, ...extra } = {}) => {
+  const assess = (hash, { title = `t ${hash}`, numbers_manifest = null, ...extra } = {}) => {
     if (concept && !seen.has(hash)) {
       seen.add(hash);
       lane(`followup-gatekeeper-${9000 + seen.size}`, {
@@ -82,17 +83,23 @@ function lab({ guide = true, concept = true } = {}) {
         review: { summary: "s", concept_figure: "Figure 1a", criteria: AT_THE_BAR, must: [] },
       });
     }
-    return refereeReviewAssessment({ root, cycleId: "cyc", paper: { ...paper, title }, guideRequest: render(hash), ...extra });
+    return refereeReviewAssessment({
+      root, cycleId: "cyc", paper: { ...paper, title, ...(numbers_manifest && { numbers_manifest }) }, guideRequest: render(hash), ...extra,
+    });
   };
   // Run the dispatcher's part: open a lane for an action the assessment asked for.
   const answer = (name, action, at, review, extra = {}) => lane(name, { action: action.type, request: action.referee_review_request, at, review, ...extra });
   return { project, root, paper, render, lane, assess, answer };
 }
 
+// The result as the novelty referee judges it against the venue's bar for
+// significance (venue_significance.js): at the bar unless a test says otherwise.
+// A review without the verdict is not a novelty review of the render.
+const MEETS_THE_BAR = { verdict: "meets", basis: "the evaluation has the reach the venue publishes" };
 const must = (issue, extra = {}) => ({ where: "Results", issue, evidence: "runs.csv row 3", fix: "state it at the measured strength", owner: "author", ...extra });
 const review = (extra = {}) => ({
   summary: "s", strengths: ["a"], weaknesses: ["w"], must: [], should: ["x"], could: [], score: 6, confidence: 4,
-  recommendation: "weak_accept", criteria: CASE_AT_THE_BAR, ...extra,
+  recommendation: "weak_accept", criteria: CASE_AT_THE_BAR, venue_significance: MEETS_THE_BAR, ...extra,
 });
 
 test("without the owner's guide, or a render published as a snapshot, there is no referee review", () => {
@@ -522,4 +529,104 @@ test("the concept figure has a reviewer of its own, whose findings hold without 
   const second = assess("h2");
   assert.deepEqual(second.items.map((item) => item.reasons.length), [0, 1]);
   assert.match(second.items[1].reasons[0], /^\[unfixed from the previous review\] referee \(the concept figure\) MUST \(Figure 1a\): the angle/);
+});
+
+// OWNER DECISION 2026-12-04: the novelty referee's verdict reflects the
+// venue's bar for significance, and a result below it is not sent back to the
+// writers: it returns to the research side as a request to extend the
+// experiments.
+//
+// MEASURED ON cycle-a-20260919, 2026-12-04: novelty referee 2477
+// wrote "The empirical reach is narrow for RSS", set the paper beside accepted
+// papers with 12 tasks in four benchmarks, and returned 6 of 10 weak_accept
+// with A1 to A8 all at 4; its two experiment gaps held nothing, and the paper
+// was three blockers from passing on wording and one figure.
+test("a well-argued result below the venue's bar for significance is no writer's finding, and is reported apart from the case", () => {
+  assert.equal(NOVELTY.significance, true);
+  assert.equal(EXPERIMENTS.significance, undefined);
+  const { assess, answer, paper } = lab();
+  const asked = assess("h1").actions;
+  assert.match(asked[0].description, /and whether the result meets the venue's bar for significance$/);
+  assert.doesNotMatch(asked[1].description, /bar for significance/);
+  const below = {
+    verdict: "below",
+    basis: "Accepted policy papers at this venue report several tasks across benchmarks; this result is one simulated task and two recipes.",
+    shortfall: "One simulated task, one demonstration bank and two compact recipes.",
+    comparators: [{ paper: "Diffusion Policy", evaluation: "12 tasks in four benchmarks" }, "3D Diffusion Policy: 72 simulated and four physical tasks"],
+    extensions: [
+      { experiment: "Run the paired audit on a released state-input benchmark with its own reset weights.",
+        establishes: "how often the convention changes a published comparison",
+        meets_bar_if: "the comparison changes on an independently defined workload",
+        does_not_if: "the change is confined to the constructed panel" },
+      "Cross the wrap with an encoded-distance-matched control.",
+    ],
+  };
+  // The case is made (A1 to A8 at the bar, no MUST) and the result is small.
+  answer("followup-gatekeeper-3301", asked[0], T0, review({ score: 4, recommendation: "weak_reject", venue_significance: below }));
+  answer("followup-gatekeeper-3302", asked[1], T0 + MIN, review());
+  const judged = assess("h1");
+  assert.equal(judged.pending_blocker, null);
+  assert.deepEqual(judged.actions, [], "no MUST, so no meta-review, and nothing for a writer");
+  assert.deepEqual(judged.items.map((item) => [item.name, item.blocking, item.reasons.length]),
+    [["referee_review_text", false, 0], ["referee_review_figures", false, 0]]);
+  assert.deepEqual([judged.significance.verdict, judged.significance.lane_id, judged.significance.venue],
+    ["below", "followup-gatekeeper-3301", "RSS 2027"]);
+  assert.equal(judged.significance.claim_sha256, claimDigest({ ...paper, title: "t h1" }));
+  assert.deepEqual(judged.significance.comparators,
+    ["Diffusion Policy: 12 tasks in four benchmarks", "3D Diffusion Policy: 72 simulated and four physical tasks"]);
+  assert.deepEqual(judged.significance.extensions.map((item) => [item.experiment.slice(0, 20), Boolean(item.meets_bar_if)]),
+    [["Run the paired audit", true], ["Cross the wrap with ", false]]);
+  const [novelty, experiments] = judged.review.referees;
+  assert.equal(novelty.venue_significance.verdict, "below");
+  assert.equal("venue_significance" in experiments, false, "the other referee is not asked");
+  assert.match(refereeStanding(judged.review), /novelty and significance 4\/10 weak_reject, case for the claim lowest 4\/5, result below the venue's bar for significance/);
+
+  // A redraw leaves the claim as it was, and the verdict with it.
+  const redrawn = assess("h2", { title: "t h1" });
+  assert.deepEqual(redrawn.actions.map((action) => action.type), [EXPERIMENTS.action]);
+  assert.deepEqual([redrawn.significance.verdict, redrawn.significance.lane_id], ["below", "followup-gatekeeper-3301"]);
+  // A claim that changed is judged again: until it is, nothing is said here
+  // and the review that is asked for holds the paper.
+  const changed = assess("h3", { title: "a wider claim" });
+  assert.equal(changed.significance, null);
+  assert.match(changed.pending_blocker, /novelty and significance/);
+  // So is a result below the bar that now rests on new runs, though the
+  // sentences that state the claim did not move: the extension is what the
+  // verdict asked for.
+  const runs = [{ value: "+12.0", source_artifact: "audit/released-benchmark.csv", lane_id: "followup-runner-900" }];
+  const extended = assess("h4", { title: "t h1", numbers_manifest: runs });
+  assert.equal(extended.significance, null);
+  const reread = extended.actions.find((action) => action.type === NOVELTY.action);
+  assert.ok(reread, "the novelty referee reads the extended paper");
+  assert.equal(reread.referee_review_request.evidence_sha256, evidenceDigest({ numbers_manifest: runs }));
+});
+
+test("a novelty review that does not judge the result against the venue's bar is not a review of the render", () => {
+  const { assess, answer } = lab();
+  const asked = assess("h1").actions;
+  // As every review before the referee was asked: the case scored, a MUST
+  // named, and nothing about the bar.
+  answer("followup-gatekeeper-3401", asked[0], T0, review({
+    venue_significance: undefined, must: [must("the closest prior work is not cited")],
+  }));
+  answer("followup-gatekeeper-3402", asked[1], T0 + MIN, review());
+  const unjudged = assess("h1");
+  assert.match(unjudged.pending_blocker, /no independent referee review \(novelty and significance\)/);
+  assert.equal(unjudged.significance, null);
+  assert.deepEqual(unjudged.actions.map((action) => action.type), [NOVELTY.action]);
+  // What it did find is carried, as a review before the one now asked for.
+  const request = unjudged.actions[0].referee_review_request;
+  assert.equal(request.previous_review_lane, "followup-gatekeeper-3401");
+  assert.deepEqual(request.previous_musts.map((item) => item.issue), ["the closest prior work is not cited"]);
+  assert.match(unjudged.items[0].reasons[0], /^\[referee review of this render, being read again, followup-gatekeeper-3401\] /);
+
+  // It does not stand for a later render that repeats its claim either.
+  assert.deepEqual(assess("h2", { title: "t h1" }).actions.map((action) => action.type), [NOVELTY.action, EXPERIMENTS.action]);
+
+  // The review that judges it is the render's review.
+  answer("followup-gatekeeper-3403", unjudged.actions[0], T0 + 30 * MIN, review({ prior_checks: [{ id: "P1", status: "fixed" }] }));
+  const judged = assess("h1");
+  assert.equal(judged.pending_blocker, null);
+  assert.deepEqual([judged.significance.verdict, judged.significance.lane_id], ["meets", "followup-gatekeeper-3403"]);
+  assert.equal(judged.items[0].blocking, false);
 });
